@@ -1,0 +1,500 @@
+import SwiftUI
+
+struct LibraryScreen: View {
+    @Environment(ListeningSession.self) private var session
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var query = ""
+    @State private var isNarrow = false
+
+    let kind: MediaKind
+
+    private var compactMusicLayout: Bool { kind == .music && isNarrow && dynamicTypeSize <= .large }
+
+    var body: some View {
+        let catalog = LibraryCatalog(session: session, kind: kind)
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        VStack(spacing: 0) {
+            TabHeader(title: kind.title, query: $query, showsNeptune: true)
+
+            LibraryScroll(compact: compactMusicLayout) {
+                if catalog.items.isEmpty {
+                    ListeningEmptyState(
+                        "No \(kind.title.lowercased()) yet",
+                        systemImage: kind.icon,
+                        message: "Saved \(kind.title.lowercased()) will appear here."
+                    )
+                } else if term.isEmpty {
+                    libraryContent(catalog)
+                } else {
+                    LibrarySearchResults(
+                        items: catalog.items,
+                        links: catalog.searchLinks(for: kind),
+                        term: term,
+                        source: catalog.source(for:)
+                    )
+                }
+            }
+        }
+        .background(NeptoneTheme(colorScheme).background.ignoresSafeArea())
+        .navigationTitle(kind.title)
+        .toolbarVisibility(.hidden, for: .navigationBar)
+        .onGeometryChange(for: Bool.self) { geometry in
+            geometry.size.width <= 380
+        } action: { isNarrow = $0 }
+    }
+
+    @ViewBuilder
+    private func libraryContent(_ catalog: LibraryCatalog) -> some View {
+        switch kind {
+        case .music:
+            LibraryLinkRows(links: catalog.musicLinks, compact: compactMusicLayout)
+
+            if let featured = catalog.playlists.first {
+                LibraryPreviewSection(
+                    title: featured.title,
+                    items: featured.items,
+                    source: .playlist(featured.id),
+                    compact: compactMusicLayout
+                )
+            }
+        case .podcasts:
+            LibraryPreviewSection(
+                title: "Up Next",
+                items: catalog.items(in: .upNext),
+                source: .upNext,
+                emptyMessage: "New episodes from your channels will appear here."
+            )
+
+            VStack(alignment: .leading, spacing: 12) {
+                SectionTitle("Channels")
+                LibraryGrid(links: catalog.channels)
+            }
+        case .audiobooks:
+            if let book = session.audiobookToResume {
+                let source = catalog.source(for: book)
+                AudiobookResumeSection(
+                    book: book,
+                    source: source,
+                    upcomingBooks: source.upcomingItems(after: book, in: catalog.items(in: source))
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 12) {
+                SectionTitle("Authors")
+                LibraryLinkRows(links: catalog.authors)
+            }
+        }
+    }
+}
+
+extension View {
+    func libraryDestinations(in tab: AppTab) -> some View {
+        navigationDestination(for: LibraryRoute.self) {
+            LibraryDestination(route: $0, tab: tab)
+        }
+    }
+}
+
+private struct LibraryDestination: View {
+    @Environment(AppRouter.self) private var router
+    @Environment(ListeningSession.self) private var session
+
+    let route: LibraryRoute
+    let tab: AppTab
+
+    var body: some View {
+        Group {
+            switch route {
+            case .index(let index):
+                if let kind = route.browseKind {
+                    LibraryIndexScreen(index: index, kind: kind)
+                }
+            case .collection(let collection):
+                if let kind = route.browseKind {
+                    LibraryCollectionScreen(collection: collection, kind: kind)
+                } else if case .single(let id) = collection,
+                          let item = session.library.first(where: { $0.id == id }) {
+                    LibraryCollectionScreen(collection: collection, kind: item.kind)
+                }
+            case .item(let id, let collection):
+                if let item = session.library.first(where: { $0.id == id }) {
+                    let catalog = LibraryCatalog(session: session, kind: item.kind)
+                    MediaDetailScreen(
+                        item: item,
+                        collection: catalog.items(in: collection),
+                        librarySource: collection
+                    )
+                }
+            }
+        }
+        .onAppear { router.recordLibraryRoute(route, in: tab) }
+    }
+}
+
+struct MediaDetailScreen: View {
+    @Environment(ListeningSession.self) private var session
+    @Environment(AppRouter.self) private var router
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var query = ""
+    @State private var isNarrow = false
+
+    let item: MediaItem
+    let collection: [MediaItem]
+    var queueKind: MediaKind? = nil
+    var librarySource: LibraryCollection? = nil
+
+    private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
+    private var compactLayout: Bool { isNarrow && dynamicTypeSize <= .large }
+    private var searchTerm: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var position: TimeInterval { session.position(for: item) }
+    private var isCurrent: Bool { session.currentItem?.id == item.id }
+    private var usesCurrentQueue: Bool { isCurrent && queueKind == nil }
+    private var upcomingItems: [MediaItem] {
+        librarySource?.upcomingItems(after: item, in: collection) ?? collection
+    }
+    private var isQueued: Bool { session.queue.contains { $0.id == item.id } }
+    private var playTitle: String {
+        if usesCurrentQueue && session.isPlaying { return "Now Playing" }
+        return position > 0 && position < item.duration ? "Resume" : "Play"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let librarySource {
+                PinnedSearchBar(prompt: searchPrompt(for: librarySource), query: $query)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: 650)
+                    .frame(maxWidth: .infinity)
+                    .background(theme.background)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: compactLayout ? 14 : 20) {
+                    if searchTerm.isEmpty {
+                        detailContent
+                    } else {
+                        if let librarySource {
+                            LibrarySearchResults(
+                                items: collection,
+                                term: searchTerm,
+                                source: { _ in librarySource },
+                                currentItem: item,
+                                clearQuery: { query = "" }
+                            )
+                        }
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, compactLayout ? 12 : 16)
+                .padding(.bottom, 16)
+                .frame(maxWidth: 650)
+                .frame(maxWidth: .infinity)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .background(theme.background.ignoresSafeArea())
+        .onGeometryChange(for: Bool.self) { geometry in
+            geometry.size.width <= 380
+        } action: { isNarrow = $0 }
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarVisibility(.visible, for: .navigationBar)
+    }
+
+    private func searchPrompt(for source: LibraryCollection) -> String {
+        switch source {
+        case .album: "Search album"
+        case .playlist: "Search playlist"
+        case .channel, .upNext: "Search episodes"
+        case .series: "Search books and chapters"
+        case .songs: "Search songs"
+        case .single: "Search chapters"
+        }
+    }
+
+    @ViewBuilder
+    private var detailContent: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            MediaCover(name: item.artwork, radius: 24)
+                .frame(maxWidth: compactLayout ? 224 : 330)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, compactLayout ? 6 : 14)
+
+            ScreenTitle(item.title, pointSize: compactLayout ? 34 : 46)
+            MediaByline(item: item)
+                .font(compactLayout ? .body : .title3)
+            if item.duration > 0 {
+                Text(Duration.seconds(item.duration).formatted(.units(allowed: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2)))
+                    .font(.subheadline)
+                    .foregroundStyle(theme.secondary)
+            }
+        }
+
+        if position > 0, position < item.duration {
+            ProgressView(value: session.progress(for: item))
+                .tint(theme.accent)
+                .accessibilityLabel("Listening progress")
+        }
+
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 10))
+            : AnyLayout(HStackLayout(spacing: 10))
+        layout {
+            playButton
+            if isQueued || session.canEnqueue(item) {
+                queueButton
+            }
+        }
+
+        if !item.chapters.isEmpty {
+            SectionTitle("Chapters")
+            VStack(spacing: 8) {
+                ForEach(item.chapters) { chapter in
+                    Button {
+                        if usesCurrentQueue {
+                            session.play(item)
+                        } else {
+                            session.play(item, queue: upcomingItems, queueKind: queueKind)
+                        }
+                        session.selectChapter(chapter)
+                    } label: {
+                        ChapterRow(chapter: chapter, isCurrent: session.currentItem?.id == item.id && session.currentChapter?.id == chapter.id)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var playButton: some View {
+        let isPlaying = usesCurrentQueue && session.isPlaying
+        return ListeningActionButton(playTitle, icon: isPlaying ? "headphones" : "play.fill") {
+            if isPlaying {
+                router.openPlayer()
+            } else if usesCurrentQueue {
+                session.play(item)
+            } else {
+                session.play(item, queue: upcomingItems, queueKind: queueKind)
+            }
+        }
+    }
+
+    private var queueButton: some View {
+        Button {
+            session.enqueue(item)
+        } label: {
+            Label(isQueued ? "Queued" : "Add to queue", systemImage: isQueued ? "checkmark" : "text.line.first.and.arrowtriangle.forward")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(theme.foreground)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .listeningSurface(radius: 25, theme: theme)
+        }
+        .buttonStyle(.plain)
+        .disabled(isQueued)
+    }
+}
+
+struct MediaRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let item: MediaItem
+    var trailingIcon: String? = "chevron.right"
+    var context: String?
+    var showsDuration = false
+
+    private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 12))
+
+        layout {
+            MediaCover(name: item.artwork, radius: 10)
+                .frame(width: 54, height: 54)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title)
+                    .font(.headline)
+                    .foregroundStyle(theme.foreground)
+                Text(item.subtitle)
+                    .font(.subheadline)
+                    .foregroundStyle(theme.secondary)
+                if let context {
+                    Text(context)
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(theme.accent)
+                }
+                if showsDuration && dynamicTypeSize.isAccessibilitySize {
+                    durationLabel
+                }
+            }
+
+            if !dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: 2)
+
+                if showsDuration {
+                    durationLabel
+                }
+
+                if let trailingIcon {
+                    Image(systemName: trailingIcon)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(theme.icon)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .padding(.trailing, 6)
+        .contentShape(.rect)
+        .listeningSurface(radius: 15, theme: theme)
+        .accessibilityElement(children: .combine)
+    }
+
+    private var durationLabel: some View {
+        Text(formatTime(item.duration))
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(theme.secondary)
+    }
+}
+
+struct ChapterRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let chapter: Chapter
+    var isCurrent = false
+
+    private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
+
+    var body: some View {
+        let layout = dynamicTypeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 10))
+
+        layout {
+            if !dynamicTypeSize.isAccessibilitySize || isCurrent {
+                Image(systemName: isCurrent ? "speaker.wave.2.fill" : "bookmark")
+                    .foregroundStyle(isCurrent ? theme.accent : theme.icon)
+                    .accessibilityHidden(true)
+            }
+            Text(chapter.title)
+                .foregroundStyle(theme.foreground)
+            if !dynamicTypeSize.isAccessibilitySize {
+                Spacer(minLength: 2)
+            }
+            Text(formatTime(chapter.start))
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(theme.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 48)
+        .contentShape(.rect)
+        .listeningSurface(radius: 14, theme: theme, highlighted: isCurrent)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isCurrent ? .isSelected : [])
+    }
+}
+
+struct MediaCover: View {
+    let name: String
+    var radius: CGFloat
+
+    var body: some View {
+        Rectangle()
+            .fill(.clear)
+            .aspectRatio(1, contentMode: .fit)
+            .overlay { Artwork(name) }
+            .clipShape(.rect(cornerRadius: radius))
+            .accessibilityHidden(true)
+    }
+}
+
+struct ListeningActionButton: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let title: String
+    let icon: String
+    let action: () -> Void
+
+    init(_ title: String, icon: String, action: @escaping () -> Void) {
+        self.title = title
+        self.icon = icon
+        self.action = action
+    }
+
+    private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
+
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.headline)
+                .foregroundStyle(theme.onAccent)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(theme.accent, in: .capsule)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+struct ListeningEmptyState: View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    let title: String
+    let systemImage: String
+    var message: String?
+
+    init(_ title: String, systemImage: String, message: String? = nil) {
+        self.title = title
+        self.systemImage = systemImage
+        self.message = message
+    }
+
+    private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
+
+    var body: some View {
+        VStack(spacing: 9) {
+            Image(systemName: systemImage)
+                .font(.largeTitle)
+                .foregroundStyle(theme.icon)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(theme.foreground)
+            if let message {
+                Text(message)
+                    .font(.subheadline)
+                    .foregroundStyle(theme.secondary)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(24)
+        .listeningSurface(radius: 18, theme: theme)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+extension View {
+    func listeningSurface(radius: CGFloat, theme: NeptoneTheme, highlighted: Bool = false) -> some View {
+        background(theme.surface, in: .rect(cornerRadius: radius))
+            .overlay {
+                RoundedRectangle(cornerRadius: radius)
+                    .strokeBorder(highlighted ? theme.accent : theme.border, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+    }
+}

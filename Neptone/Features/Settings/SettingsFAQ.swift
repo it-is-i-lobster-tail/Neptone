@@ -1,0 +1,215 @@
+import SwiftUI
+
+enum FAQTopic: String, CaseIterable, Identifiable {
+    case sources = "Sources"
+    case listening = "Listening"
+    case customization = "Customization"
+
+    var id: String { rawValue }
+    var title: String { rawValue }
+
+    static let entries: [FAQEntry] = [
+        FAQEntry(
+            topic: .sources,
+            question: "How do I add a source?",
+            answer: "Open Settings › Sources › Add Source. Choose a provider, then edit the example information or keep the suggested details. Tap Add Demo Source to see it in your list.",
+            keywords: "connect server setup import local demo"
+        ),
+        FAQEntry(
+            topic: .sources,
+            question: "Which sources can I try?",
+            answer: "Try a Navidrome or OpenSubsonic music server, a Jellyfin library, Audiobookshelf, a Direct RSS podcast feed, or a Local Files folder. Each option has sample details ready to edit.",
+            keywords: "self hosted providers open subsonic audio book shelf mp3 folder"
+        ),
+        FAQEntry(
+            topic: .sources,
+            question: "What is Podcast Index?",
+            answer: "Podcast Index is a directory for discovering public podcasts. To try adding a specific podcast feed, use Direct RSS under Settings › Sources.",
+            keywords: "discovery discover catalogue search podcast directory find shows"
+        ),
+        FAQEntry(
+            topic: .sources,
+            question: "Where are my demo sources saved?",
+            answer: "Demo sources are kept for your current app session and reset when you close the app. To remove one sooner, open it in Settings › Sources and tap Remove Demo Source.",
+            keywords: "delete remove storage reset preview sample persist"
+        ),
+        FAQEntry(
+            topic: .listening,
+            question: "How do I open Now Playing?",
+            answer: "Tap the mini player above the tab bar to open Now Playing. The mini player appears when something is playing or queued.",
+            keywords: "miniplayer current song controls playback player music audiobook podcast"
+        ),
+        FAQEntry(
+            topic: .listening,
+            question: "Where can I find my queue?",
+            answer: "Open Now Playing from the mini player, then tap the queue button to see what’s up next.",
+            keywords: "up next upcoming playback track songs episodes list playlist"
+        ),
+        FAQEntry(
+            topic: .listening,
+            question: "Where can I find Neptune?",
+            answer: "Tap Neptune’s portrait at the top of Music, Podcasts, or Audiobooks. If you’ve hidden all three listening tabs, turn one back on in Settings › Tabs.",
+            keywords: "neptune assistant companion cabin mascot chat recommendations"
+        ),
+        FAQEntry(
+            topic: .customization,
+            question: "Can I hide a listening tab?",
+            answer: "Open Settings › Tabs and switch off Music, Podcasts, or Audiobooks to hide that tab. You can turn any of them back on here.",
+            keywords: "customize disable enable navigation tab bar toggle"
+        ),
+        FAQEntry(
+            topic: .customization,
+            question: "How do I switch between light and dark?",
+            answer: "Open Settings › Appearance. Choose Lamplight for the light appearance, Observatory for the dark appearance, or System to follow the setting on your iPhone.",
+            keywords: "theme night mode colors display automatic"
+        )
+    ]
+
+    static func matches(_ search: SettingsSearch) -> [FAQEntry] {
+        let matching = entries.filter { search.matches($0.question, $0.answer, $0.keywords) }
+        let questionMatches = matching.filter { search.matches($0.question) }
+        return questionMatches + matching.filter { !questionMatches.contains($0) }
+    }
+}
+
+struct FAQEntry: Identifiable, Hashable {
+    let topic: FAQTopic
+    let question: String
+    let answer: String
+    let keywords: String
+
+    var id: String { question }
+}
+
+struct SettingsFAQScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var query = ""
+    @State private var expanded: FAQEntry?
+    private let opening: FAQEntry?
+
+    init(opening: FAQEntry? = nil) {
+        self.opening = opening
+        _expanded = State(initialValue: opening)
+    }
+
+    var body: some View {
+        let theme = NeptoneTheme(colorScheme)
+        let search = SettingsSearch(query)
+        let entries = search.isEmpty ? FAQTopic.entries : FAQTopic.matches(search)
+
+        VStack(spacing: 0) {
+            SettingsPageSearchBar(prompt: "Search FAQ", query: $query)
+
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 24) {
+                        if entries.isEmpty {
+                            ContentUnavailableView.search(text: search.text)
+                        } else {
+                            ForEach(FAQTopic.allCases) { topic in
+                                let questions = entries.filter { $0.topic == topic }
+                                if !questions.isEmpty {
+                                    topicSection(topic, questions: questions, theme: theme)
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .task {
+                    if let opening {
+                        reader.scrollTo(opening.id, anchor: .top)
+                    }
+                }
+            }
+        }
+        .background(theme.background)
+        .settingsPage("FAQ")
+        .onChange(of: query) { _, _ in
+            expanded = nil
+        }
+    }
+
+    private func topicSection(_ topic: FAQTopic, questions: [FAQEntry], theme: NeptoneTheme) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(topic.title)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(theme.secondary)
+                .padding(.horizontal, 16)
+                .accessibilityAddTraits(.isHeader)
+
+            VStack(spacing: 0) {
+                ForEach(questions) { entry in
+                    if entry != questions.first {
+                        Divider()
+                            .overlay(theme.border)
+                            .padding(.leading, 16)
+                    }
+                    SettingsFAQRow(entry: entry, expanded: $expanded, theme: theme)
+                        .id(entry.id)
+                }
+            }
+            .background(theme.surface, in: .rect(cornerRadius: 18))
+        }
+    }
+}
+
+private struct SettingsFAQRow: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let entry: FAQEntry
+    @Binding var expanded: FAQEntry?
+    let theme: NeptoneTheme
+
+    private var isExpanded: Bool { entry == expanded }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
+                    expanded = isExpanded ? nil : entry
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Text(entry.question)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(theme.foreground)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                    Image(systemName: "chevron.down")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(theme.accent)
+                        .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 13)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+            .accessibilityHint(isExpanded ? "Hides the answer" : "Shows the answer")
+
+            Text(entry.answer)
+                .font(.subheadline)
+                .foregroundStyle(theme.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+                .frame(height: isExpanded ? nil : 0, alignment: .top)
+                .clipped()
+                .opacity(isExpanded ? 1 : 0)
+                .accessibilityHidden(!isExpanded)
+        }
+    }
+}
+
+#Preview("FAQ") {
+    NavigationStack {
+        SettingsFAQScreen()
+    }
+}
