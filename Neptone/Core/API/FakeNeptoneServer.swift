@@ -481,6 +481,8 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
     /// `kind:item` of each download request still on the server.
     func downloadRequests() -> [String] { ensureSeeded(); return downloads.values.map { "\($0.kind):\($0.itemID)" }.sorted() }
     func downloadCount() -> Int { ensureSeeded(); return downloads.count }
+    /// `GET /me/downloads` calls so far.
+    private(set) var listDownloadCalls = 0
     func audioBytes(_ id: String) -> Data? { ensureSeeded(); return audio[id] }
 
     /// Saves a position as another device would.
@@ -831,6 +833,9 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         }
         if method == .post, Self.match(route, ["me", "downloads"]) != nil {
             return createDownloads(object)
+        }
+        if method == .get, Self.match(route, ["me", "downloads"]) != nil {
+            return listDownloads(query: query)
         }
         if method == .get, let captures = Self.match(route, ["me", "downloads", "*"]) {
             let id = captures[0]
@@ -1250,6 +1255,27 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             created.append(download(job))
         }
         return encoded(Schemas.DownloadsCreated(downloads: created), status: 201)
+    }
+
+    /// `GET /me/downloads`: this device's downloads, newest first, paged by an offset cursor.
+    private func listDownloads(query: [String: String]) -> Reply {
+        let all = downloads.values.sorted { ($0.created, $0.id) > ($1.created, $1.id) }
+        let start = query["cursor"].flatMap(Int.init) ?? 0
+        let limit = min(max(query["limit"].flatMap(Int.init) ?? 50, 1), 100)
+        let page = all.dropFirst(start).prefix(limit)
+        let next = start + page.count < all.count ? String(start + page.count) : ""
+        let summaries: [[String: Any]] = page.map { job in
+            let download = download(job)
+            return [
+                "id": job.id, "device_id": deviceID, "kind": job.kind, "item_id": job.itemID, "profile": job.profile,
+                "state": download.state.rawValue, "revision": job.revision, "files_total": download.filesTotal,
+                "files_ready": download.filesReady, "estimated_bytes": download.estimatedBytes, "bytes": download.bytes as Any? ?? NSNull(),
+                "failure_code": NSNull(), "created_at": timestamp(job.created), "updated_at": timestamp(),
+                "offline_until": job.confirmed.map { timestamp($0.addingTimeInterval(30 * 86_400)) } as Any? ?? NSNull()
+            ]
+        }
+        listDownloadCalls += 1
+        return json(["downloads": summaries, "next_cursor": next])
     }
 
     private func fileState(_ job: DownloadJob) -> Schemas.DownloadState {

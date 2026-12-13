@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import Neptone
 
@@ -387,5 +388,74 @@ struct SyncContactTests {
         let contacts = Recorder<Date>()
         _ = try await engine(database, remote, contacts).sync()
         #expect(await contacts.values.isEmpty)
+    }
+}
+
+/// Changes sent while an account-state pull is on its way.
+@Suite("Pull and push overlap")
+struct PullPushOverlapTests {
+    /// Holds `fetchAccountState` until opened, then answers the snapshot taken before.
+    actor GatedRemote: RemoteAPI {
+        let inner = FakeRemoteAPI()
+        var snapshot = AccountSnapshot()
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+        private var isOpen = false
+        private(set) var isWaiting = false
+
+        func set(_ snapshot: AccountSnapshot) { self.snapshot = snapshot }
+        func open() {
+            isOpen = true
+            waiters.forEach { $0.resume() }
+            waiters.removeAll()
+        }
+
+        func fetchChanges(since cursor: String?, limit: Int) async throws -> ChangePage {
+            try await inner.fetchChanges(since: cursor, limit: limit)
+        }
+
+        func send(_ mutation: OutboxMutation, idempotencyKey: UUID) async throws -> MutationReceipt {
+            try await inner.send(mutation, idempotencyKey: idempotencyKey)
+        }
+
+        func fetchAccountState() async throws -> AccountSnapshot {
+            let taken = snapshot
+            if !isOpen {
+                isWaiting = true
+                await withCheckedContinuation { waiters.append($0) }
+            }
+            return taken
+        }
+    }
+
+    @Test func aFavouriteSentDuringAPullDoesNotFlickerOff() async throws {
+        let database = try AppDatabase.inMemory()
+        let remote = GatedRemote()
+        let song = MediaRef(.music, "tr_1")
+        await remote.set(AccountSnapshot(favorites: []))
+        let engine = SyncEngine(database: database, remote: remote)
+
+        let pull = Task { try await engine.pull() }
+        for _ in 0..<200 where !(await remote.isWaiting) { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await remote.isWaiting)
+
+        // Favourited and sent while the (older) snapshot is on its way.
+        try await database.writer.write { db in
+            try FavoriteRecord(kind: song.kind, itemID: song.id, createdAt: Date()).insert(db)
+            try OutboxEntry.enqueue(.setFavorite(ref: song, isFavorite: true), in: db)
+        }
+        #expect(await engine.push().sent == 1)
+        #expect(try database.outboxEntries().isEmpty)
+
+        await remote.open()
+        _ = try await pull.value
+        let kept = try await database.writer.read { db in try FavoriteRecord.fetchCount(db) }
+        #expect(kept == 1, "the favourite stays while the snapshot predates it")
+
+        // The next pull's snapshot is authoritative again.
+        await remote.set(AccountSnapshot(favorites: [song]))
+        _ = try await engine.pull()
+        await remote.set(AccountSnapshot(favorites: []))
+        _ = try await engine.pull()
+        #expect(try await database.writer.read { db in try FavoriteRecord.fetchCount(db) } == 0, "removed elsewhere later: it goes")
     }
 }

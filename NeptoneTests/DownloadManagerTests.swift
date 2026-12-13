@@ -203,6 +203,68 @@ struct DownloadManagerTests {
         #expect(await harness.wait { $0.first?.state == .waitingForWiFi })
     }
 
+    // MARK: Quality of the network the transfer starts on
+
+    @Test func waitingItemFetchesAtCellularQualityOnceCellularIsAllowed() async throws {
+        let harness = try DownloadHarness(content: [song: DownloadFixtures.bytes(20_000)], network: .cellular)
+        try await harness.manager.enqueue(DownloadFixtures.request(song))
+        #expect(await harness.wait { $0.first?.state == .waitingForWiFi })
+        var settings = await harness.manager.settings()
+        settings.musicOverCellular = true
+        settings.musicCellularProfile = .low
+        await harness.manager.updateSettings(settings)
+        #expect(await harness.wait { $0.first?.state == .completed })
+        #expect(harness.fetcher.profiles == [AudioProfile("96")])
+        #expect(await harness.record(song)?.profile == AudioProfile("96"))
+    }
+
+    @Test func itemQueuedOnCellularUsesWiFiQualityWhenItRunsOnWiFi() async throws {
+        let harness = try DownloadHarness(content: [song: DownloadFixtures.bytes(20_000)], network: .cellular)
+        try await harness.manager.enqueue(DownloadFixtures.request(song))
+        #expect(await harness.wait { $0.first?.state == .waitingForWiFi })
+        harness.network.set(.wifi)
+        #expect(await harness.wait { $0.first?.state == .completed })
+        let wifi = DownloadSettings().profile(for: .music, onCellular: false)
+        #expect(harness.fetcher.profiles == [wifi])
+        #expect(await harness.record(song)?.profile == wifi)
+    }
+
+    @Test func failedThenResumedOnTheOtherNetworkUsesThatNetworksQuality() async throws {
+        let harness = try DownloadHarness(content: [song: DownloadFixtures.bytes(20_000)])
+        var settings = await harness.manager.settings()
+        settings.musicOverCellular = true
+        settings.musicCellularProfile = .low
+        await harness.manager.updateSettings(settings)
+        harness.fetcher.script(.failAfter(bytes: 0))
+        try await harness.manager.enqueue(DownloadFixtures.request(song))
+        #expect(await harness.wait { $0.first?.state == .failed })
+        harness.network.set(.cellular)
+        await harness.manager.resume(song)
+        #expect(await harness.wait { $0.first?.state == .completed })
+        #expect(harness.fetcher.profiles == [DownloadSettings().profile(for: .music, onCellular: false), AudioProfile("96")])
+    }
+
+    @Test func partlyTransferredItemRestartsCleanlyAtTheNewProfile() async throws {
+        let wifi = DownloadSettings().profile(for: .music, onCellular: false)
+        let wifiData = DownloadFixtures.bytes(400_000, seed: 1)
+        let cellularData = DownloadFixtures.bytes(300_000, seed: 2)
+        let fetcher = FakeDownloadFetcher(content: [:], byProfile: [wifi: [song: wifiData], AudioProfile("96"): [song: cellularData]], delay: .milliseconds(5))
+        let harness = try DownloadHarness(content: [:], fetcher: fetcher)
+        var settings = await harness.manager.settings()
+        settings.musicOverCellular = true
+        settings.musicCellularProfile = .low
+        await harness.manager.updateSettings(settings)
+        try await harness.manager.enqueue(DownloadFixtures.request(song))
+        #expect(await harness.wait { ($0.first?.receivedBytes ?? 0) > 50_000 })
+        await harness.manager.pause(song)
+        harness.network.set(.cellular)
+        await harness.manager.resume(song)
+        #expect(await harness.wait { $0.first?.state == .completed })
+        #expect(fetcher.profiles.last == AudioProfile("96"))
+        #expect(fetcher.requestedOffsets.last == 0, "the new profile starts from the first byte")
+        #expect(try await harness.decrypted(song) == cellularData, "no bytes of the Wi-Fi file mixed in")
+    }
+
     @Test func storageCapHoldsDownloadsUntilRaised() async throws {
         let data = DownloadFixtures.bytes(300_000)
         let harness = try DownloadHarness(content: [book: data])

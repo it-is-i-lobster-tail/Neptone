@@ -78,6 +78,23 @@ struct ServerDownloadTests {
         #expect(info.isByteRangeAccessSupported)
     }
 
+    @Test func removeAllListsServerDownloadsOnceAndDeletesEveryProfile() async throws {
+        let server = FakeNeptoneServer()
+        let harness = try harness(server)
+        let tracks = FakeNeptoneServer.trackIDs.prefix(3).map { MediaRef(.music, $0) }
+        for track in tracks { try await harness.manager.enqueue(request(track)) }
+        #expect(await harness.wait { $0.count == 3 && $0.allSatisfy { $0.state == .completed } })
+        // An earlier run asked for the first track at another profile.
+        let earlier = ServerDownloadFetcher(http: server, rangeSize: 8 * 1_024, pollSeconds: 0)
+        _ = try await earlier.contentInfo(for: tracks[0], profile: AudioProfile("96"))
+        #expect(await server.downloadCount() == 4)
+
+        let listsBefore = await server.listDownloadCalls
+        await harness.manager.removeAll()
+        #expect(await harness.waitFor { await server.downloadCount() == 0 }, "every server download of every item, whatever its profile")
+        #expect(await server.listDownloadCalls - listsBefore == 1, "one listing for the whole Remove All")
+    }
+
     @Test func removingADownloadDeletesTheServerRequest() async throws {
         let server = FakeNeptoneServer()
         let harness = try harness(server)
@@ -304,5 +321,16 @@ struct StreamingProfileTests {
         #expect(AudioQuality.standard.resolve(for: .music, offered: offered) == AudioProfile("96"))
         #expect(AudioQuality.low.resolve(for: .podcasts, offered: offered) == AudioProfile("24"))
         #expect(AudioQuality.high.resolve(for: .music, offered: [.original]) == .original)
+    }
+
+    @Test func dataSaverTakesTheSmallestLossyAboveItRatherThanTheOriginal() {
+        // Nothing at or below 24 kbps: the smallest lossy profile above it, never the original.
+        let offered = [AudioProfile.original, AudioProfile("160"), AudioProfile("96")]
+        #expect(AudioProfile("24").resolve(offered: offered) == AudioProfile("96"))
+        #expect(AudioQuality.low.resolve(for: .podcasts, offered: [.original, AudioProfile("64"), AudioProfile("32")]) == AudioProfile("32"))
+        // The original only when nothing lossy is offered.
+        #expect(AudioProfile("24").resolve(offered: [.original]) == .original)
+        #expect(AudioProfile("24").resolve(offered: [.original, .flac]) == .original)
+        #expect(AudioProfile.flac.resolve(offered: [.original, AudioProfile("320"), AudioProfile("96")]) == AudioProfile("320"))
     }
 }

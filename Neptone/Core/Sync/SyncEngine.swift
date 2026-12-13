@@ -102,6 +102,11 @@ actor SyncEngine {
     /// Positions and lists outside the change feed, reconciled table by table.
     private func pullAccountState() async throws -> [MediaRef] {
         let snapshot: AccountSnapshot
+        activePulls += 1
+        defer {
+            activePulls -= 1
+            if activePulls == 0 { sentDuringPull = [] }
+        }
         do {
             snapshot = try await remote.fetchAccountState()
         } catch let error as RemoteAPIError {
@@ -109,6 +114,9 @@ actor SyncEngine {
             throw error
         }
         latestServerTime = Self.later(latestServerTime, snapshot.serverTime)
+        // Changes sent while the snapshot was on its way may be missing from it: they count as
+        // unsent until the next pull, so a favourite doesn't flicker off and on.
+        let sentDuringPull = sentDuringPull
         return try await database.writer.write { db -> [MediaRef] in
             var removed: [MediaRef] = []
             if let books = snapshot.books {
@@ -153,7 +161,7 @@ actor SyncEngine {
                 }
             }
             if let favorites = snapshot.favorites {
-                let pending = Set(try OutboxEntry.filter(Column("coalesceKey").like("favorite:%")).fetchAll(db).compactMap(\.coalesceKey))
+                let pending = Set(try OutboxEntry.filter(Column("coalesceKey").like("favorite:%")).fetchAll(db).compactMap(\.coalesceKey)).union(sentDuringPull)
                 func isPending(_ ref: MediaRef) -> Bool {
                     pending.contains(OutboxMutation.setFavorite(ref: ref, isFavorite: true).coalesceKey ?? "")
                 }
@@ -166,7 +174,7 @@ actor SyncEngine {
                 }
             }
             if let favorites = snapshot.collectionFavorites {
-                let pending = Set(try OutboxEntry.filter(Column("coalesceKey").like("favorite:%")).fetchAll(db).compactMap(\.coalesceKey))
+                let pending = Set(try OutboxEntry.filter(Column("coalesceKey").like("favorite:%")).fetchAll(db).compactMap(\.coalesceKey)).union(sentDuringPull)
                 func isPending(_ favorite: CollectionFavorite) -> Bool {
                     pending.contains(OutboxMutation.setCollectionFavorite(collection: favorite.collection, id: favorite.id, isFavorite: true).coalesceKey ?? "")
                 }
@@ -416,6 +424,7 @@ actor SyncEngine {
                 let receipt = try await remote.send(entry.mutation, idempotencyKey: entry.id)
                 latestServerTime = Self.later(latestServerTime, receipt.serverTime)
                 try? await database.writer.write { db in try Self.acknowledge(entry, receipt: receipt, in: db) }
+                if activePulls > 0, let key = entry.coalesceKey { sentDuringPull.insert(key) }
                 report.sent += 1
             } catch let error as RemoteAPIError {
                 switch error {
@@ -469,6 +478,9 @@ actor SyncEngine {
 
     /// The newest server time seen since the last report.
     private var latestServerTime: Date?
+    /// Account-state pulls in progress, and the coalesce keys of changes sent meanwhile.
+    private var activePulls = 0
+    private var sentDuringPull = Set<String>()
 
     private func reportContact() async {
         guard let serverTime = latestServerTime else { return }

@@ -550,18 +550,22 @@ struct LibraryLinkRows: View {
                                 .font(.caption)
                                 .foregroundStyle(theme.secondary)
                         }
-                    }
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if !dynamicTypeSize.isAccessibilitySize {
-                        if let count = link.count {
+                        // At accessibility sizes the count moves under the title.
+                        if dynamicTypeSize.isAccessibilitySize, let count = link.count {
                             Text(count, format: .number)
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(theme.secondary)
                         }
-                        LibraryChevron()
                     }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if !dynamicTypeSize.isAccessibilitySize, let count = link.count {
+                        Text(count, format: .number)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(theme.secondary)
+                    }
+                    LibraryChevron()
                 }
                 .padding(.horizontal, 13)
                 .padding(.vertical, 8)
@@ -776,15 +780,13 @@ private struct LibraryMediaLabel: View {
                 LibraryDownloadBadge(record: download)
             }
 
-            if !dynamicTypeSize.isAccessibilitySize {
-                if item.kind != .audiobooks {
-                    Text(formatTime(item.duration))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(theme.secondary)
-                }
-                if item.kind != .music {
-                    LibraryChevron()
-                }
+            if !dynamicTypeSize.isAccessibilitySize, item.kind != .audiobooks {
+                Text(formatTime(item.duration))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(theme.secondary)
+            }
+            if item.kind != .music {
+                LibraryChevron()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

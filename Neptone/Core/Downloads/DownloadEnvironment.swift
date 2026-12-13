@@ -23,11 +23,18 @@ protocol DownloadFetcher: Sendable {
     func confirm(_ ref: MediaRef, group: DownloadGroup?, profile: AudioProfile, digest: String) async
     /// The whole group is no longer wanted (book removed, playlist snapshot replaced).
     func release(group: DownloadGroup) async
+    /// Remove All: every listed item and group at once.
+    func releaseAll(refs: [MediaRef], groups: [DownloadGroup]) async
 }
 
 extension DownloadFetcher {
     func confirm(_ ref: MediaRef, profile: AudioProfile, digest: String) async {}
     func release(_ ref: MediaRef) async {}
+
+    func releaseAll(refs: [MediaRef], groups: [DownloadGroup]) async {
+        for group in groups { await release(group: group) }
+        for ref in refs { await release(ref) }
+    }
 
     func contentInfo(for ref: MediaRef, group: DownloadGroup?, profile: AudioProfile) async throws -> MediaContentInfo {
         try await contentInfo(for: ref, profile: profile)

@@ -9,6 +9,9 @@ final class DownloadsModel {
     private(set) var availability: OfflineAvailability = .available(daysRemaining: 30)
     @ObservationIgnored private var repository: (any DownloadsRepository)?
     @ObservationIgnored private var observation: Task<Void, Never>?
+    /// The latest settings write; each waits for the one before it.
+    @ObservationIgnored private var settingsWrite: Task<Void, Never>?
+    @ObservationIgnored private var pendingSettingsWrites = 0
 
     func bind(_ repository: any DownloadsRepository) async {
         guard self.repository == nil else { return }
@@ -27,7 +30,9 @@ final class DownloadsModel {
     func reload() async {
         guard let repository else { return }
         downloads = await repository.downloads()
-        settings = await repository.settings()
+        // A reload between a change and its write would show the older stored settings.
+        let stored = await repository.settings()
+        if pendingSettingsWrites == 0 { settings = stored }
         availability = await repository.offlineAvailability()
     }
 
@@ -40,7 +45,14 @@ final class DownloadsModel {
         change(&updated)
         settings = updated
         let repository = repository
-        Task { await repository?.updateSettings(updated) }
+        // One write after another, in the order of the changes: the last change wins.
+        let previous = settingsWrite
+        pendingSettingsWrites += 1
+        settingsWrite = Task {
+            await previous?.value
+            await repository?.updateSettings(updated)
+            pendingSettingsWrites -= 1
+        }
     }
 
     func download(_ item: MediaItem) {
@@ -112,8 +124,10 @@ extension DownloadState {
 }
 
 enum ByteCount {
+    /// Binary units, like the storage limit choices (10 GiB reads "10 GB", not "10.74 GB"),
+    /// so the space used and the limit compare directly.
     static func format(_ bytes: Int64) -> String {
-        bytes.formatted(.byteCount(style: .file))
+        bytes.formatted(.byteCount(style: .memory))
     }
 
     static func capTitle(_ cap: Int64?) -> String {
