@@ -232,7 +232,7 @@ struct LiveRemoteAPI: RemoteAPI {
                     let mark = value.episodeBookmark
                     upserts.append(.bookmark(BookmarkRecord(id: mark.id, kind: .podcasts, itemID: mark.episodeId, position: CatalogMapping.seconds(mark.positionMs), note: mark.label, createdAt: clock())))
                 case .episodeQueue(let value):
-                    upserts.append(.episodeQueue(revision: value.episodeQueue.revision))
+                    upserts.append(.episodeQueue(revision: value.episodeQueue.revision, episodeIDs: value.episodeQueue.episodeIds))
                 case .playlist(let value):
                     let detail = playlists[value.playlist.id] ?? nil
                     upserts.append(.playlist(detail.map(CatalogMapping.playlist) ?? CatalogMapping.playlist(value.playlist, entries: nil)))
@@ -607,24 +607,31 @@ struct LiveRemoteAPI: RemoteAPI {
             }
 
         case .replaceEpisodeQueue(let ids, let base):
-            let (output, capture) = try await api.call { client in
-                try await client.replaceEpisodeQueue(
-                    headers: .init(ifMatch: base.map(Self.etag), ifNoneMatch: base == nil ? ._ast_ : nil, idempotencyKey: key),
-                    body: .json(.init(episodeIds: ids))
-                )
+            // The queue is one list per account: the listener's latest change on this device
+            // wins. A stale revision (another device wrote since) is retried once against the
+            // current revision, under a fresh key since the payload's precondition differs.
+            return try await retryingStaleQueue(base: base, key: key, current: { try await episodeQueueRevision() }) { revision, key in
+                let (output, capture) = try await api.call { client in
+                    try await client.replaceEpisodeQueue(
+                        headers: .init(ifMatch: revision.map(Self.etag), ifNoneMatch: revision == nil ? ._ast_ : nil, idempotencyKey: key),
+                        body: .json(.init(episodeIds: ids))
+                    )
+                }
+                guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
+                return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag), serverTime: capture.serverDate)
             }
-            guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
-            return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag), serverTime: capture.serverDate)
 
         case .replaceMusicQueue(let ids, let index, let positionMs, let base):
-            let (output, capture) = try await api.call { client in
-                try await client.replaceMusicQueue(
-                    headers: .init(ifMatch: base.map(Self.etag), ifNoneMatch: base == nil ? ._ast_ : nil, idempotencyKey: key),
-                    body: .json(.init(trackIds: ids, currentIndex: ids.isEmpty ? nil : index, positionMs: positionMs, shuffle: false, _repeat: .off))
-                )
+            return try await retryingStaleQueue(base: base, key: key, current: { try await musicQueueRevision() }) { revision, key in
+                let (output, capture) = try await api.call { client in
+                    try await client.replaceMusicQueue(
+                        headers: .init(ifMatch: revision.map(Self.etag), ifNoneMatch: revision == nil ? ._ast_ : nil, idempotencyKey: key),
+                        body: .json(.init(trackIds: ids, currentIndex: ids.isEmpty ? nil : index, positionMs: positionMs, shuffle: false, _repeat: .off))
+                    )
+                }
+                guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
+                return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag), serverTime: capture.serverDate)
             }
-            guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
-            return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag), serverTime: capture.serverDate)
 
         case .createBookmark(let ref, let position, let note, _):
             let body: Schemas.BookmarkCreate
@@ -764,6 +771,30 @@ struct LiveRemoteAPI: RemoteAPI {
     }
 
     /// A 412 on a playlist reports the server's current revision so the edit can be rebased.
+    private func retryingStaleQueue(
+        base: Revision?, key: String,
+        current: () async throws -> Revision?,
+        write: (Revision?, String) async throws -> MutationReceipt
+    ) async throws -> MutationReceipt {
+        do {
+            return try await write(base, key)
+        } catch RemoteAPIError.staleRevision {
+            return try await write(try await current(), NeptoneAPI.newIdempotencyKey())
+        }
+    }
+
+    private func episodeQueueRevision() async throws -> Revision? {
+        let (output, capture) = try await api.call { client in try await client.getEpisodeQueue() }
+        guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
+        return ok.headers.eTag.map(Self.revision(fromETag:))
+    }
+
+    private func musicQueueRevision() async throws -> Revision? {
+        let (output, capture) = try await api.call { client in try await client.getMusicQueue() }
+        guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
+        return ok.headers.eTag.map(Self.revision(fromETag:))
+    }
+
     private func playlistFailure(_ capture: ResponseCapture, id: Playlist.ID) async throws -> RemoteAPIError {
         guard capture.status == 412 else { return NeptoneAPI.failure(capture) }
         let current = try? await playlistDetail(id)

@@ -32,6 +32,10 @@ protocol PodcastRepository: Sendable {
     /// Shows ordered by most recent listening, newest first.
     func recentShowIDs() async throws -> [Show.ID]
     func noteListened(toShow showID: Show.ID) async throws
+    /// Mark as played (read and completed) or unplayed (`PATCH /me/episodes/{id}`).
+    func setPlayed(_ episodeID: Episode.ID, _ played: Bool) async throws
+    /// Follow or unfollow a show (`PUT`/`DELETE /me/follows/{id}`).
+    func setFollowing(_ showID: Show.ID, _ following: Bool) async throws
     func changes() -> AsyncStream<Void>
 }
 
@@ -51,6 +55,15 @@ protocol ListeningStateRepository: Sendable {
     func saveProgress(_ ref: MediaRef, position: TimeInterval, isFinished: Bool, sync: Bool) async throws
     func queue() async throws -> [MediaRef]
     func saveQueue(_ refs: [MediaRef]) async throws
+    /// Podcast Up Next, synced with the server's episode queue (`PUT /me/queue`, feed
+    /// `episode_queue`).
+    func upNext() async throws -> [Episode.ID]
+    /// Saves Up Next and, when it changed, queues it for the server.
+    func saveUpNext(_ episodeIDs: [Episode.ID]) async throws
+    /// Queues the music queue for `PUT /me/music-queue` when its tracks changed.
+    func saveMusicQueue(_ trackIDs: [Track.ID], currentIndex: Int, position: TimeInterval) async throws
+    /// Pings when Up Next may have changed (another device's change arrived).
+    func upNextChanges() -> AsyncStream<Void>
     func favorites() async throws -> Set<MediaRef>
     func setFavorite(_ ref: MediaRef, _ isFavorite: Bool) async throws
     /// Favourite albums and artists (kept locally and synced like item favourites).

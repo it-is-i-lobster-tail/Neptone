@@ -240,8 +240,18 @@ actor SyncEngine {
             case .playlist(let value):
                 guard !editedPlaylists.contains(value.id) else { continue }
                 try value.save(db)
-            case .show(let value): try value.save(db)
-            case .episode(let value): try value.save(db)
+            case .show(var value):
+                if try hasPending(in: db, where: { if case .setFollowing(let id, _) = $0 { id == value.id } else { false } }),
+                   let local = try Show.fetchOne(db, key: value.id) {
+                    value.isFollowed = local.isFollowed
+                }
+                try value.save(db)
+            case .episode(var value):
+                if try hasPending(in: db, where: { if case .setEpisodeState(let id, _, _, _) = $0 { id == value.id } else { false } }),
+                   let local = try Episode.fetchOne(db, key: value.id) {
+                    value.isNew = local.isNew
+                }
+                try value.save(db)
             case .book(let value): try value.save(db)
             case .progress(let value): try applyServerProgress(value, in: db)
             case .favorite(let ref):
@@ -257,10 +267,15 @@ actor SyncEngine {
                     if case .deleteBookmark(let id) = entry.mutation { id == bookmark.id } else { false }
                 }
                 if !deleting { try bookmark.save(db) }
-            case .episodeQueue(let revision):
-                // An unsent local reorder keeps its own base revision (it conflicts at push time).
+            case .episodeQueue(let revision, let ids):
+                // An unsent local change keeps its own base revision and order; it's sent first.
                 let pending = try OutboxEntry.fetchAll(db).contains { if case .replaceEpisodeQueue = $0.mutation { true } else { false } }
-                if !pending { try AppDatabase.setValue(revision, for: .episodeQueueRevision, in: db) }
+                if !pending {
+                    try AppDatabase.setValue(revision, for: .episodeQueueRevision, in: db)
+                    if try AppDatabase.codable([Episode.ID].self, for: .episodeQueue, in: db) != ids {
+                        try AppDatabase.setCodable(ids, for: .episodeQueue, in: db)
+                    }
+                }
             }
         }
         var deleted: [MediaRef] = []
@@ -309,6 +324,12 @@ actor SyncEngine {
         }
         try AppDatabase.setValue(page.nextCursor, for: .syncCursor, in: db)
         return deleted
+    }
+
+    /// Whether an unsent (or conflicted) local write matches; its value wins over the feed's
+    /// until it's sent.
+    private static func hasPending(in db: Database, where match: (OutboxMutation) -> Bool) throws -> Bool {
+        try OutboxEntry.filter(Column("state") != OutboxState.failed.rawValue).fetchAll(db).contains { match($0.mutation) }
     }
 
     static func playlistsWithLocalEdits(in db: Database) throws -> Set<Playlist.ID> {

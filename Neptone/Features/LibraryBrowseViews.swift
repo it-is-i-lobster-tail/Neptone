@@ -173,6 +173,7 @@ struct LibraryCollectionScreen: View {
     @Environment(ListeningSession.self) private var session
     @Environment(\.dependencies) private var dependencies
     @State private var downloads = DownloadsModel()
+    @State private var isEditingUpNext = false
 
     let collection: LibraryCollection
     let kind: MediaKind
@@ -191,7 +192,7 @@ struct LibraryCollectionScreen: View {
                         title: title,
                         summary: summary,
                         creatorItem: showsCreator ? first : nil,
-                        artwork: collection == .upNext ? nil : first.artwork,
+                        artwork: collection == .upNext || collection == .newEpisodes ? nil : first.artwork,
                         symbol: collection.previewSymbol,
                         play: canPlayCollection ? {
                             session.play(first, queue: collection.upcomingItems(after: first, in: items))
@@ -219,8 +220,37 @@ struct LibraryCollectionScreen: View {
                     PlaylistToolbarMenu(playlistID: id)
                 }
             }
+            if case .channel(let name) = collection, let show = session.libraryModel.shows.first(where: { $0.title == name }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(show.isFollowed ? "Following" : "Follow") {
+                        session.libraryModel.setFollowing(show.id, !show.isFollowed)
+                    }
+                    .accessibilityLabel(show.isFollowed ? "Unfollow \(name)" : "Follow \(name)")
+                    .accessibilityValue(show.isFollowed ? "Following" : "Not following")
+                    .accessibilityIdentifier("show.follow")
+                }
+            }
+            if collection == .upNext, !items.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Edit") { isEditingUpNext = true }
+                        .accessibilityLabel("Edit Up Next")
+                        .accessibilityIdentifier("upNext.edit")
+                }
+            }
         }
         .task { await downloads.bind(dependencies.downloads) }
+        .sheet(isPresented: $isEditingUpNext) {
+            MediaListEditorSheet(
+                title: "Up Next",
+                emptyMessage: "Up Next is empty.",
+                items: { session.upNextItems },
+                move: { session.moveUpNext(from: $0, to: $1) },
+                delete: { offsets in
+                    let items = session.upNextItems
+                    for index in offsets where items.indices.contains(index) { session.removeFromUpNext(items[index]) }
+                }
+            )
+        }
     }
 
     /// Albums and playlists download as the server's `album` / `playlist` downloads.
@@ -237,7 +267,7 @@ struct LibraryCollectionScreen: View {
 
     private var canPlayCollection: Bool {
         switch collection {
-        case .album, .playlist, .channel, .upNext, .recentlyAdded, .continueListening: true
+        case .album, .playlist, .channel, .upNext, .newEpisodes, .recentlyAdded, .continueListening: true
         default: false
         }
     }
@@ -253,7 +283,7 @@ struct LibraryCollectionScreen: View {
         switch collection {
         case .album, .playlist:
             countLabel(count, singular: "song")
-        case .channel, .upNext:
+        case .channel, .upNext, .newEpisodes:
             countLabel(count, singular: "episode")
         case .series:
             countLabel(count, singular: "book")
@@ -573,6 +603,9 @@ struct LibraryMediaRows: View {
                     mediaLabel(for: item, in: collection)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    SpokenItemActions(item: item)
+                }
             }
         }
     }

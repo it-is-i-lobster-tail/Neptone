@@ -37,7 +37,7 @@ enum CatalogEntity: Hashable, Sendable {
     /// A bookmark in a book or episode (feed `book_bookmark` / `episode_bookmark`).
     case bookmark(BookmarkRecord)
     /// The episode queue's revision (feed `episode_queue`), for the next conditional write.
-    case episodeQueue(revision: Revision)
+    case episodeQueue(revision: Revision, episodeIDs: [Episode.ID])
 }
 
 struct EntityKey: Hashable, Sendable {

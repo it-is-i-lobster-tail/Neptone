@@ -165,3 +165,60 @@ struct BookmarksPanelContent: View {
         }
     }
 }
+
+/// Context menu for an episode or book: Up Next, played state, finishing, download.
+struct SpokenItemActions: View {
+    @Environment(ListeningSession.self) private var session
+
+    let item: MediaItem
+
+    var body: some View {
+        if item.kind == .podcasts {
+            Button {
+                session.queueEpisode(item, next: true)
+            } label: {
+                Label("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward")
+            }
+            .disabled(session.currentItem?.id == item.id)
+
+            if session.isInUpNext(item) {
+                Button {
+                    session.removeFromUpNext(item)
+                } label: {
+                    Label("Remove from Up Next", systemImage: "minus.circle")
+                }
+            } else {
+                Button {
+                    session.queueEpisode(item, next: false)
+                } label: {
+                    Label("Add to Up Next", systemImage: "text.badge.plus")
+                }
+                .disabled(session.currentItem?.id == item.id)
+            }
+
+            if item.isNew {
+                Button {
+                    session.libraryModel.setPlayed(item, true)
+                } label: {
+                    Label("Mark as Played", systemImage: "checkmark.circle")
+                }
+            } else {
+                Button {
+                    session.libraryModel.setPlayed(item, false)
+                } label: {
+                    Label("Mark as Unplayed", systemImage: "circle")
+                }
+            }
+        }
+
+        if session.isInProgress(item) {
+            Button {
+                session.markFinished(item)
+            } label: {
+                Label("Mark as Finished", systemImage: "flag.checkered")
+            }
+        }
+
+        DownloadMenuButton(item: item)
+    }
+}

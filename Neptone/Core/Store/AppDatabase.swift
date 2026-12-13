@@ -344,6 +344,13 @@ extension AppDatabase {
         /// Episode and music queue revisions (`If-Match` for `PUT /me/queue`, `/me/music-queue`).
         case episodeQueueRevision
         case musicQueueRevision
+        /// Podcast Up Next (JSON array of episode ids): the server's `episode_queue`, or this
+        /// device's newer version while that is being sent.
+        case episodeQueue
+        /// The music queue last queued for `PUT /me/music-queue` (JSON array of track ids).
+        case musicQueue
+        /// `GET /me/inbox` episode ids (JSON array), for New Episodes offline.
+        case episodeInbox
         /// `PlaybackQuality` (JSON): streaming quality choices.
         case playbackQuality
         /// Sync kinds the change feed has been seen to carry (JSON array). Kinds listed here
@@ -385,6 +392,11 @@ extension AppDatabase {
         return try JSONDecoder().decode(T.self, from: Data(text.utf8))
     }
 
+    static func setCodable<T: Encodable>(_ value: T?, for key: Key, in db: Database) throws {
+        let text = try value.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        try setValue(text, for: key, in: db)
+    }
+
     func codable<T: Decodable>(_ type: T.Type, for key: Key) throws -> T? {
         guard let text = try value(for: key) else { return nil }
         return try JSONDecoder().decode(T.self, from: Data(text.utf8))
@@ -407,7 +419,8 @@ extension AppDatabase {
                           "progress", "favorite", "collectionFavorite", "queueEntry", "recent", "outbox", "bookmark"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
-            for key in [Key.syncCursor, .offlineClock, .home, .episodeQueueRevision, .musicQueueRevision, .feedKinds] {
+            for key in [Key.syncCursor, .offlineClock, .home, .episodeQueueRevision, .musicQueueRevision, .feedKinds,
+                        .listOnlyKinds, .snapshotProbe, .episodeQueue, .musicQueue, .episodeInbox] {
                 try Self.setValue(nil, for: key, in: db)
             }
         }
@@ -456,7 +469,9 @@ extension AppDatabase {
                 case .collectionFavorite(let favorite):
                     try CollectionFavoriteRecord(collection: favorite.collection, itemID: favorite.id, createdAt: Date()).insert(db, onConflict: .ignore)
                 case .bookmark(let bookmark): try bookmark.save(db)
-                case .episodeQueue(let revision): try Self.setValue(revision, for: .episodeQueueRevision, in: db)
+                case .episodeQueue(let revision, let ids):
+                    try Self.setValue(revision, for: .episodeQueueRevision, in: db)
+                    try Self.setCodable(ids, for: .episodeQueue, in: db)
                 }
             }
         }

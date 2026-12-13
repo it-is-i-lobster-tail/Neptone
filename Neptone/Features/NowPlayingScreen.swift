@@ -374,9 +374,12 @@ private struct PlayerPanelScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
+    @State private var isEditingQueue = false
+
     let panel: PlayerPanel
 
     private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
+    private var queueTitle: String { session.currentItem?.kind == .podcasts ? "Up Next" : "Playing Next" }
 
     var body: some View {
         NavigationStack {
@@ -400,10 +403,27 @@ private struct PlayerPanelScreen: View {
             .navigationTitle(panel.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if panel == .queue, !session.queue.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Edit") { isEditingQueue = true }
+                            .tint(theme.accent)
+                            .accessibilityLabel("Edit \(queueTitle)")
+                            .accessibilityIdentifier("queue.edit")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .tint(theme.accent)
                 }
+            }
+            .sheet(isPresented: $isEditingQueue) {
+                MediaListEditorSheet(
+                    title: queueTitle,
+                    emptyMessage: "Nothing is queued.",
+                    items: { session.queue },
+                    move: { session.moveQueue(from: $0, to: $1) },
+                    delete: { session.removeFromQueue(at: $0) }
+                )
             }
         }
         .presentationDetents([.medium, .large])

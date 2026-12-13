@@ -287,3 +287,68 @@ private struct PlaylistEditorErrors: ViewModifier {
         }
     }
 }
+
+/// Reorder (drag) and remove (swipe or −) for Up Next and the playback queue.
+struct MediaListEditorSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+
+    let title: String
+    let emptyMessage: String
+    let items: () -> [MediaItem]
+    let move: (IndexSet, Int) -> Void
+    let delete: (IndexSet) -> Void
+
+    var body: some View {
+        let theme = NeptoneTheme(colorScheme)
+        let rows = items()
+        NavigationStack {
+            List {
+                if rows.isEmpty {
+                    Text(emptyMessage)
+                        .foregroundStyle(theme.secondary)
+                } else {
+                    ForEach(rows) { item in
+                        MediaEditorRow(item: item)
+                    }
+                    .onMove(perform: move)
+                    .onDelete(perform: delete)
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("listEditor.done")
+                }
+            }
+        }
+    }
+}
+
+private struct MediaEditorRow: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let item: MediaItem
+
+    var body: some View {
+        let theme = NeptoneTheme(colorScheme)
+        HStack(spacing: 12) {
+            if !dynamicTypeSize.isAccessibilitySize {
+                MediaCover(artwork: item.artwork, radius: 6)
+                    .frame(width: 36, height: 36)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.title)
+                    .foregroundStyle(theme.foreground)
+                Text(item.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(theme.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}

@@ -10,7 +10,7 @@ enum LibraryRoute: Hashable {
         case .index(.artists), .index(.albums), .index(.playlists), .index(.artist), .index(.favorites),
              .collection(.songs), .collection(.album), .collection(.playlist):
             .music
-        case .collection(.channel), .collection(.upNext):
+        case .collection(.channel), .collection(.upNext), .collection(.newEpisodes):
             .podcasts
         case .index(.author), .collection(.series):
             .audiobooks
@@ -44,7 +44,10 @@ enum LibraryIndex: Hashable {
 
 enum LibraryCollection: Hashable {
     case songs
+    /// The podcast queue (the server's episode queue).
     case upNext
+    /// Unplayed episodes of every show (the episode inbox).
+    case newEpisodes
     /// From the server's home: newest additions and items in progress, per kind.
     case recentlyAdded(MediaKind)
     case continueListening(MediaKind)
@@ -56,7 +59,8 @@ enum LibraryCollection: Hashable {
 
     var previewSymbol: String {
         switch self {
-        case .upNext: MediaKind.podcasts.icon
+        case .upNext: "text.line.first.and.arrowtriangle.forward"
+        case .newEpisodes: MediaKind.podcasts.icon
         case .recentlyAdded: "sparkles"
         case .continueListening: "play.circle"
         default: "music.note.list"
@@ -89,6 +93,8 @@ struct LibraryCatalog {
     var favorites: Set<CollectionFavorite> = []
     var recentlyAdded: [MediaItem] = []
     var continueListening: [MediaItem] = []
+    var upNext: [MediaItem] = []
+    var newEpisodes: [MediaItem] = []
 
     var musicLinks: [LibraryLink] {
         var links = [
@@ -213,6 +219,7 @@ struct LibraryCatalog {
         switch collection {
         case .songs: "Songs"
         case .upNext: "Up Next"
+        case .newEpisodes: "New Episodes"
         case .recentlyAdded: "Recently Added"
         case .continueListening: "Continue Listening"
         case .album(_, let title), .channel(let title), .series(_, let title): title
@@ -226,7 +233,9 @@ struct LibraryCatalog {
         case .songs:
             items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
         case .upNext:
-            items.filter(\.isNew).sorted { $0.releaseOrder > $1.releaseOrder }
+            upNext
+        case .newEpisodes:
+            newEpisodes
         case .recentlyAdded:
             recentlyAdded
         case .continueListening:
@@ -325,7 +334,10 @@ extension LibraryCatalog {
             recentChannels: kind == .podcasts ? session.recentChannels : [],
             favorites: kind == .music ? session.libraryModel.collectionFavorites : [],
             recentlyAdded: session.libraryModel.home.map { session.libraryModel.homeItems($0.recentlyAdded, kind: kind) } ?? [],
-            continueListening: session.libraryModel.home.map { session.libraryModel.homeItems($0.continueListening.map(\.ref), kind: kind) } ?? []
+            continueListening: (session.libraryModel.home.map { session.libraryModel.homeItems($0.continueListening.map(\.ref), kind: kind) } ?? [])
+                .filter { session.libraryModel.progress[$0.ref]?.isFinished != true },
+            upNext: kind == .podcasts ? session.upNextItems : [],
+            newEpisodes: kind == .podcasts ? session.libraryModel.newEpisodes : []
         )
     }
 }

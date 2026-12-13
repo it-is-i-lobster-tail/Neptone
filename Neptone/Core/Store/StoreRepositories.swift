@@ -58,6 +58,24 @@ struct StorePodcastRepository: PodcastRepository {
         }
     }
 
+    func setPlayed(_ episodeID: Episode.ID, _ played: Bool) async throws {
+        try await database.writer.write { db in
+            guard var episode = try Episode.fetchOne(db, key: episodeID) else { return }
+            episode.isNew = !played
+            try episode.update(db)
+            try OutboxEntry.enqueue(.setEpisodeState(episodeID: episodeID, read: played, pinned: nil, completed: played), in: db)
+        }
+    }
+
+    func setFollowing(_ showID: Show.ID, _ following: Bool) async throws {
+        try await database.writer.write { db in
+            guard var show = try Show.fetchOne(db, key: showID), show.isFollowed != following else { return }
+            show.isFollowed = following
+            try show.update(db)
+            try OutboxEntry.enqueue(.setFollowing(showID: showID, isFollowing: following), in: db)
+        }
+    }
+
     func changes() -> AsyncStream<Void> {
         database.changes(tracking: ["show", "episode", "recent"])
     }
@@ -134,6 +152,39 @@ struct StoreListeningStateRepository: ListeningStateRepository {
                 try QueueEntryRecord(position: index, kind: ref.kind, itemID: ref.id).insert(db)
             }
         }
+    }
+
+    func upNext() async throws -> [Episode.ID] {
+        try await database.writer.read { db in try AppDatabase.codable([Episode.ID].self, for: .episodeQueue, in: db) ?? [] }
+    }
+
+    func saveUpNext(_ episodeIDs: [Episode.ID]) async throws {
+        let now = clock.now()
+        try await database.writer.write { db in
+            let current = try AppDatabase.codable([Episode.ID].self, for: .episodeQueue, in: db) ?? []
+            guard current != episodeIDs else { return }
+            try AppDatabase.setCodable(episodeIDs, for: .episodeQueue, in: db)
+            let revision = try AppDatabase.value(for: .episodeQueueRevision, in: db)
+            try OutboxEntry.enqueue(.replaceEpisodeQueue(episodeIDs: episodeIDs, baseRevision: revision), in: db, now: now)
+        }
+    }
+
+    func saveMusicQueue(_ trackIDs: [Track.ID], currentIndex: Int, position: TimeInterval) async throws {
+        let now = clock.now()
+        try await database.writer.write { db in
+            let current = try AppDatabase.codable([Track.ID].self, for: .musicQueue, in: db)
+            guard current != trackIDs else { return }
+            try AppDatabase.setCodable(trackIDs, for: .musicQueue, in: db)
+            let revision = try AppDatabase.value(for: .musicQueueRevision, in: db)
+            try OutboxEntry.enqueue(.replaceMusicQueue(
+                trackIDs: trackIDs, currentIndex: currentIndex,
+                positionMs: Int64(max(0, position) * 1000), baseRevision: revision
+            ), in: db, now: now)
+        }
+    }
+
+    func upNextChanges() -> AsyncStream<Void> {
+        database.changes(tracking: ["keyValue"])
     }
 
     func favorites() async throws -> Set<MediaRef> {

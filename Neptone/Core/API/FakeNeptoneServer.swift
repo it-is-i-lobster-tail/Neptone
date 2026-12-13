@@ -86,6 +86,8 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
     }
     private var bookProgress: [String: JSON] = [:]
     private var bookmarks: [String: (kind: String, json: JSON)] = [:]
+    private var episodeQueue: (ids: [String], revision: String)?
+    private var musicQueue: JSON?
     private var bookmarkOrder: [String] = []
     private var episodeProgress: [String: JSON] = [:]
     private var episodeState: [String: (read: Bool, completed: Bool)] = [:]
@@ -401,6 +403,39 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         let entries = playlist["entries"] as? [JSON] ?? []
         return PlaylistState(name: playlist["name"] as? String ?? "", revision: playlist["revision"] as? String ?? "", trackIDs: entries.compactMap { $0["track_id"] as? String })
     }
+    /// The episode queue as another device (or this one) wrote it: a new revision, in the feed.
+    func setEpisodeQueue(_ ids: [String]) {
+        ensureSeeded()
+        episodeQueue = (ids, nextRevision())
+        if spokenInFeed {
+            log(["op": "upsert", "kind": "episode_queue", "id": "queue", "reason": "changed", "item": ["kind": "episode_queue", "episode_queue": episodeQueueState()]])
+        }
+    }
+
+    /// Unfinished books, as `GET /me/continue` lists them.
+    func continueBookIDs() -> [String] {
+        ensureSeeded()
+        return bookProgress.filter { $0.value["completed"] as? Bool != true }.keys.sorted()
+    }
+
+    func episodeQueueIDs() -> [String] { ensureSeeded(); return episodeQueue?.ids ?? [] }
+    func musicQueueTrackIDs() -> [String] { ensureSeeded(); return musicQueue?["track_ids"] as? [String] ?? [] }
+
+    private func episodeQueueState() -> JSON {
+        ["episode_ids": episodeQueue?.ids ?? [], "revision": episodeQueue?.revision ?? "0", "updated_at": timestamp()]
+    }
+
+    /// `If-Match` the current revision, or `If-None-Match: *` before the first write.
+    private func queuePrecondition(_ headers: HTTPFields, revision: String?) -> Reply? {
+        if let ifMatch = headers[.ifMatch] {
+            return ifMatch == "\"\(revision ?? "")\"" ? nil : problemReply(412, "stale_revision")
+        }
+        if headers[.ifNoneMatch] == "*" {
+            return revision == nil ? nil : problemReply(412, "stale_revision")
+        }
+        return problemReply(428, "precondition_required")
+    }
+
     /// Bookmark ids with their labels, in creation order.
     func bookmarkLabels() -> [String: String] {
         ensureSeeded()
@@ -651,6 +686,12 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             let id = captures[0]
             return putEpisodeProgress(id, object, headers)
         }
+        if method == .get, Self.match(route, ["me", "inbox"]) != nil {
+            let list = episodes.values.filter { item in
+                visible(item) && follows.contains(item.json["show_id"] as? String ?? "") && !(episodeState[item.json["id"] as? String ?? ""]?.read ?? false)
+            }.map { episodeJSON($0.json) }
+            return json(["episodes": list.sorted { ($0["published_at"] as? String ?? "") > ($1["published_at"] as? String ?? "") }, "next_cursor": ""])
+        }
         if method == .patch, let captures = Self.match(route, ["me", "episodes", "*"]) {
             let id = captures[0]
             var state = episodeState[id] ?? (false, false)
@@ -703,14 +744,24 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             }
             return json(["accepted": accepted, "duplicates": duplicates, "rejected": []])
         }
-        if method == .put, Self.match(route, ["me", "queue"]) != nil {
-            return json(["episode_ids": object["episode_ids"] ?? []])
+        if Self.match(route, ["me", "queue"]) != nil {
+            if method == .get { return json(episodeQueueState(), etag: episodeQueue?.revision) }
+            if method == .put {
+                if let failure = queuePrecondition(headers, revision: episodeQueue?.revision) { return failure }
+                setEpisodeQueue(object["episode_ids"] as? [String] ?? [])
+                return json(episodeQueueState(), etag: episodeQueue?.revision)
+            }
         }
-        if method == .put, Self.match(route, ["me", "music-queue"]) != nil {
-            var queue = object
-            queue["revision"] = nextRevision()
-            queue["updated_at"] = timestamp()
-            return json(queue)
+        if Self.match(route, ["me", "music-queue"]) != nil {
+            if method == .get { return json(musicQueue ?? ["track_ids": [], "revision": NSNull()], etag: musicQueue?["revision"] as? String) }
+            if method == .put {
+                if let failure = queuePrecondition(headers, revision: musicQueue?["revision"] as? String) { return failure }
+                var queue = object
+                queue["revision"] = nextRevision()
+                queue["updated_at"] = timestamp()
+                musicQueue = queue
+                return json(queue, etag: queue["revision"] as? String)
+            }
         }
         if method == .get, Self.match(route, ["me", "bookmarks"]) != nil {
             let marks = bookmarkOrder.compactMap { bookmarks[$0] }
@@ -876,6 +927,9 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
                 guard let episode = episodes[id], visible(episode), let state = episodeProgressState(id) else { continue }
                 result.append(["op": "upsert", "kind": "episode_progress", "id": id, "reason": "changed", "item": ["kind": "episode_progress", "episode_progress": state]])
             }
+            if episodeQueue != nil {
+                result.append(["op": "upsert", "kind": "episode_queue", "id": "queue", "reason": "changed", "item": ["kind": "episode_queue", "episode_queue": episodeQueueState()]])
+            }
             for id in bookmarkOrder {
                 guard let mark = bookmarks[id] else { continue }
                 result.append(["op": "upsert", "kind": mark.kind, "id": id, "reason": "changed", "item": ["kind": mark.kind, mark.kind: mark.json]])
@@ -907,12 +961,12 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
 
     private func continueListening() -> Reply {
         var bookItems: [JSON] = []
-        for (id, progress) in bookProgress.sorted(by: { $0.key < $1.key }) {
+        for (id, progress) in bookProgress.sorted(by: { $0.key < $1.key }) where progress["completed"] as? Bool != true {
             guard let book = books[id], visible(book) else { continue }
             bookItems.append(["book_id": id, "title": book.json["title"] ?? "", "available": true, "chapter": "", "position": progress.filter { $0.key != "updated_at" }])
         }
         var episodeItems: [JSON] = []
-        for (id, progress) in episodeProgress.sorted(by: { $0.key < $1.key }) {
+        for (id, progress) in episodeProgress.sorted(by: { $0.key < $1.key }) where progress["completed"] as? Bool != true {
             guard let episode = episodes[id], visible(episode) else { continue }
             episodeItems.append(["episode_id": id, "show_id": Self.showID, "title": episode.json["title"] ?? "", "available": true, "position": progress.filter { $0.key != "updated_at" }])
         }
@@ -925,7 +979,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             "recently_added": recent.map { ["kind": "music_track", "track": $0.json] },
             "recently_played": [],
             "continue_listening": bookProgress.compactMap { id, progress -> JSON? in
-                guard let book = books[id], visible(book) else { return nil }
+                guard let book = books[id], visible(book), progress["completed"] as? Bool != true else { return nil }
                 return ["item": ["kind": "book", "book": book.json.filter { $0.key != "tracks" }], "track_id": progress["track_id"] ?? NSNull(), "position_ms": progress["position_ms"] ?? 0, "updated_at": progress["updated_at"] ?? timestamp()]
             },
         ])

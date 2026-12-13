@@ -18,6 +18,12 @@ final class LibraryModel {
     private(set) var collectionFavorites: Set<CollectionFavorite> = []
     /// Audiobook and episode bookmarks.
     private(set) var bookmarks: [BookmarkRecord] = []
+    /// `GET /me/inbox` (new episodes of followed shows); nil when the server can't say.
+    private(set) var inboxIDs: [Episode.ID]?
+    /// Podcast Up Next (the server's episode queue), in order.
+    private(set) var upNextIDs: [Episode.ID] = []
+    /// Called when Up Next changed in the store (another device's order arrived).
+    @ObservationIgnored var onUpNextChange: (([Episode.ID]) -> Void)?
     /// `GET /v1/me/home` (cached); nil without a server.
     private(set) var home: HomeSnapshot?
     @ObservationIgnored private var homeFetchedAt: Date?
@@ -48,7 +54,11 @@ final class LibraryModel {
         observe(dependencies.podcasts.changes()) { await $0.reloadPodcasts() }
         observe(dependencies.audiobooks.changes()) { await $0.reloadAudiobooks() }
         observe(dependencies.listening.changes()) { await $0.reloadProgress() }
-        if let catalog = dependencies.catalogService { home = catalog.cachedHome() }
+        observe(dependencies.listening.upNextChanges()) { await $0.reloadUpNext() }
+        if let catalog = dependencies.catalogService {
+            home = catalog.cachedHome()
+            inboxIDs = catalog.cachedInbox()
+        }
         await reloadAll()
         Task { await refreshHome() }
     }
@@ -59,6 +69,7 @@ final class LibraryModel {
         if !force, let homeFetchedAt, Date().timeIntervalSince(homeFetchedAt) < interval { return }
         homeFetchedAt = Date()
         if let snapshot = await catalog.home() { home = snapshot }
+        if let inbox = await catalog.inbox() { inboxIDs = inbox }
     }
 
     /// Home's items of one kind that are in the library, in the server's order.
@@ -71,6 +82,7 @@ final class LibraryModel {
         await reloadPodcasts()
         await reloadAudiobooks()
         await reloadProgress()
+        await reloadUpNext()
         hasLoaded = true
     }
 
@@ -261,6 +273,45 @@ final class LibraryModel {
         } catch {
             loadError = error.localizedDescription
         }
+    }
+
+    private func reloadUpNext() async {
+        guard let ids = try? await dependencies.listening.upNext(), ids != upNextIDs else { return }
+        upNextIDs = ids
+        onUpNextChange?(ids)
+    }
+
+    /// New Episodes: the server's inbox when known, else every unplayed episode. Episodes
+    /// marked played here leave it at once.
+    var newEpisodes: [MediaItem] {
+        let episodes = items.filter { $0.kind == .podcasts && $0.isNew }
+        guard let inboxIDs else { return episodes.sorted { $0.releaseOrder > $1.releaseOrder } }
+        let byID = Dictionary(episodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return inboxIDs.compactMap { byID[$0] }
+    }
+
+    func setPlayed(_ item: MediaItem, _ played: Bool) {
+        guard item.kind == .podcasts else { return }
+        if let index = items.firstIndex(where: { $0.id == item.id && $0.kind == .podcasts }) { items[index].isNew = !played }
+        let podcasts = dependencies.podcasts
+        Task { try? await podcasts.setPlayed(item.id, played) }
+    }
+
+    func setFollowing(_ showID: Show.ID, _ following: Bool) {
+        if let index = shows.firstIndex(where: { $0.id == showID }) { shows[index].isFollowed = following }
+        let podcasts = dependencies.podcasts
+        Task {
+            try? await podcasts.setFollowing(showID, following)
+            await refreshHome(force: true)
+        }
+    }
+
+    /// Saves a new Up Next (applied here at once, then synced).
+    func saveUpNext(_ ids: [Episode.ID]) {
+        guard ids != upNextIDs else { return }
+        upNextIDs = ids
+        let listening = dependencies.listening
+        Task { try? await listening.saveUpNext(ids) }
     }
 
     private func reloadProgress() async {

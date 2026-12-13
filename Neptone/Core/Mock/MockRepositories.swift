@@ -79,6 +79,8 @@ actor MockPodcastRepository: PodcastRepository {
     }
 
     func shows() -> [Show] { isEmpty ? [] : MockCatalog.shows }
+    func setPlayed(_ episodeID: Episode.ID, _ played: Bool) {}
+    func setFollowing(_ showID: Show.ID, _ following: Bool) {}
     func episodes() -> [Episode] { isEmpty ? [] : MockCatalog.episodes }
     func recentShowIDs() -> [Show.ID] { recent }
 
@@ -145,6 +147,16 @@ actor MockListeningStateRepository: ListeningStateRepository {
 
     func queue() -> [MediaRef] { storedQueue }
     func saveQueue(_ refs: [MediaRef]) { storedQueue = refs }
+    private var storedUpNext: [Episode.ID] = []
+    private let upNextBroadcaster = Broadcaster<Void>()
+    func upNext() -> [Episode.ID] { storedUpNext }
+    func saveUpNext(_ episodeIDs: [Episode.ID]) {
+        guard storedUpNext != episodeIDs else { return }
+        storedUpNext = episodeIDs
+        upNextBroadcaster.send()
+    }
+    func saveMusicQueue(_ trackIDs: [Track.ID], currentIndex: Int, position: TimeInterval) {}
+    nonisolated func upNextChanges() -> AsyncStream<Void> { upNextBroadcaster.stream() }
     func favorites() -> Set<MediaRef> { storedFavorites }
 
     func setFavorite(_ ref: MediaRef, _ isFavorite: Bool) {
