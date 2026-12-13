@@ -33,7 +33,12 @@ struct NeptoneApp: App {
                 .environment(\.dependencies, dependencies)
                 .environment(\.artworkResolver, dependencies.artwork)
                 .preferredColorScheme(colorScheme)
-                .task { await session.libraryModel.start() }
+                .task {
+                    if session.systemIntegration == nil {
+                        session.systemIntegration = SystemPlaybackIntegration(session: session, artwork: dependencies.artwork)
+                    }
+                    await session.libraryModel.start()
+                }
         }
     }
 

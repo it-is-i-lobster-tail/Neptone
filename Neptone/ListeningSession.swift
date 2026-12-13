@@ -25,6 +25,10 @@ final class ListeningSession {
     @ObservationIgnored private let listening: any ListeningStateRepository
     @ObservationIgnored private let showPlayer: () -> Void
     @ObservationIgnored private var loadGeneration = 0
+    /// Lock screen, remote commands and interruptions. Attached by the app; nil in tests.
+    @ObservationIgnored var systemIntegration: SystemPlaybackIntegration? {
+        didSet { publishNowPlaying() }
+    }
 
     init(
         dependencies: AppDependencies,
@@ -129,6 +133,7 @@ final class ListeningSession {
         } else {
             isPlaying = true
             engine.play()
+            publishNowPlaying()
         }
     }
 
@@ -137,6 +142,7 @@ final class ListeningSession {
         isPlaying = false
         engine.pause()
         reporter.record(currentItem.ref, position: currentPosition, duration: currentItem.duration, force: true)
+        publishNowPlaying()
     }
 
     func resume() {
@@ -150,6 +156,7 @@ final class ListeningSession {
         libraryModel.applyLocalProgress(currentItem.ref, position: currentPosition, isFinished: false)
         engine.seek(to: currentPosition)
         reporter.record(currentItem.ref, position: currentPosition, duration: currentItem.duration, force: true)
+        publishNowPlaying()
     }
 
     func skip(by interval: TimeInterval) {
@@ -159,6 +166,7 @@ final class ListeningSession {
     func setPlaybackRate(_ rate: Float) {
         playbackRate = PlaybackRate.clamp(rate)
         engine.setRate(playbackRate)
+        publishNowPlaying()
     }
 
     func playNext() {
@@ -257,6 +265,9 @@ final class ListeningSession {
     // MARK: Engine events
 
     private func handle(_ event: PlaybackEvent) {
+        defer {
+            if case .time = event {} else { publishNowPlaying() }
+        }
         switch event {
         case .time(let ref, let time):
             guard let currentItem, ref == currentItem.ref else { return }
@@ -320,6 +331,7 @@ final class ListeningSession {
         libraryModel.noteListened(to: item)
         reporter.record(item.ref, position: time, duration: item.duration, force: true)
         queueDidChange()
+        publishNowPlaying()
 
         loadGeneration += 1
         let generation = loadGeneration
@@ -357,6 +369,27 @@ final class ListeningSession {
         let refs = queue.map(\.ref)
         let listening = listening
         Task { try? await listening.saveQueue(refs) }
+    }
+
+    private func publishNowPlaying() {
+        guard let systemIntegration else { return }
+        guard let item = currentItem else {
+            systemIntegration.update(nil)
+            return
+        }
+        systemIntegration.update(NowPlayingSnapshot(
+            title: item.title,
+            artist: item.creator.isEmpty ? item.subtitle : item.creator,
+            album: item.collectionTitle,
+            chapter: currentChapter?.title,
+            artwork: item.artwork,
+            duration: item.duration,
+            position: currentPosition,
+            rate: playbackRate,
+            isPlaying: isPlaying,
+            isSpokenAudio: item.kind.isSpokenAudio,
+            canGoNext: !queue.isEmpty || (item.kind == .audiobooks && !item.chapters.isEmpty)
+        ))
     }
 
     private func playbackItem(for item: MediaItem, source: PlayableSource) -> PlaybackItem {

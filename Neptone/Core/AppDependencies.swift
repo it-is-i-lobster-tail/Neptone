@@ -5,6 +5,9 @@ import SwiftUI
 enum PlaybackConfiguration: Sendable {
     /// No audio; a clock walks through catalog durations. Used with the demo catalog.
     case simulated
+    /// Real output through `AVPlaybackEngine`. Remote bytes come from `provider`; downloads
+    /// are decrypted through `encryptedFileSource`.
+    case audio(provider: any MediaDataProvider, encryptedFileSource: (@Sendable (URL) -> any ByteSource)?)
 }
 
 /// Every service the UI depends on, injected through the environment.
@@ -56,7 +59,7 @@ struct AppDependencies: Sendable {
             enrollment: FakeEnrollmentService(),
             artwork: ArtworkCache(directory: caches.appending(path: "Artwork", directoryHint: .isDirectory)),
             sources: RemoteSourceResolver(),
-            playback: .simulated
+            playback: .audio(provider: UnavailableMediaDataProvider(), encryptedFileSource: nil)
         )
     }
 
@@ -68,6 +71,8 @@ struct AppDependencies: Sendable {
         switch playback {
         case .simulated:
             SimulatedPlaybackEngine()
+        case .audio(let provider, let encryptedFileSource):
+            AVPlaybackEngine(dataProvider: provider, encryptedFileSource: encryptedFileSource)
         }
     }
 }
