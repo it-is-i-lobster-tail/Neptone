@@ -14,6 +14,10 @@ final class ListeningSession {
     private(set) var isPlaying = false
     private(set) var queue: [MediaItem] = []
     private(set) var playbackRate: Float = 1
+    private(set) var sleepTimer: SleepTimer?
+    /// Listening time left on a `.minutes` sleep timer.
+    private(set) var sleepRemaining: TimeInterval?
+    @ObservationIgnored private var sleepChapterEnd: TimeInterval?
     /// Live position of `currentItem`, updated from engine events.
     private(set) var currentPosition: TimeInterval = 0
 
@@ -169,6 +173,46 @@ final class ListeningSession {
         publishNowPlaying()
     }
 
+    // MARK: Sleep timer
+
+    func setSleepTimer(_ timer: SleepTimer?) {
+        sleepTimer = timer
+        sleepRemaining = nil
+        sleepChapterEnd = nil
+        switch timer {
+        case .minutes(let minutes):
+            sleepRemaining = TimeInterval(minutes * 60)
+        case .endOfChapter:
+            guard let currentItem else { break }
+            sleepChapterEnd = currentItem.chapters.first { $0.start > currentPosition + 0.5 }?.start ?? currentItem.duration
+        case .endOfItem, nil:
+            break
+        }
+    }
+
+    private func sleepTimerFired() {
+        setSleepTimer(nil)
+        pause()
+    }
+
+    /// Advances the sleep timer for playback that moved from `old` to `new`.
+    private func advanceSleepTimer(from old: TimeInterval, to new: TimeInterval) {
+        guard isPlaying, let timer = sleepTimer else { return }
+        switch timer {
+        case .minutes:
+            let delta = new - old
+            guard delta > 0, let remaining = sleepRemaining else { return }
+            sleepRemaining = remaining - delta / Double(max(playbackRate, 0.1))
+            if (sleepRemaining ?? 0) <= 0 { sleepTimerFired() }
+        case .endOfChapter:
+            guard let end = sleepChapterEnd, new >= end else { return }
+            sleepTimerFired()
+            seek(to: end)
+        case .endOfItem:
+            break
+        }
+    }
+
     func playNext() {
         guard let next = queue.first else { return }
         playQueued(next)
@@ -271,7 +315,9 @@ final class ListeningSession {
         switch event {
         case .time(let ref, let time):
             guard let currentItem, ref == currentItem.ref else { return }
+            let previous = currentPosition
             currentPosition = min(time, currentItem.duration)
+            advanceSleepTimer(from: previous, to: currentPosition)
             reporter.record(ref, position: currentPosition, duration: currentItem.duration, force: false)
         case .status(let status):
             switch status {
@@ -282,7 +328,10 @@ final class ListeningSession {
         case .finished(let ref):
             guard let currentItem, ref == currentItem.ref else { return }
             finish(currentItem)
-            if queue.isEmpty {
+            if sleepTimer == .endOfItem {
+                setSleepTimer(nil)
+                isPlaying = false
+            } else if queue.isEmpty {
                 isPlaying = false
             } else {
                 playNext()
@@ -297,6 +346,8 @@ final class ListeningSession {
             libraryModel.noteListened(to: next)
             prepareGaplessNext()
             queueDidChange()
+            if sleepTimer == .endOfItem { sleepTimerFired() }
+            if sleepTimer == .endOfChapter { setSleepTimer(nil) }
         case .failed(let ref, _):
             guard ref == currentItem?.ref else { return }
             isPlaying = false
@@ -321,6 +372,7 @@ final class ListeningSession {
     }
 
     private func start(_ item: MediaItem, at time: TimeInterval) {
+        if sleepTimer == .endOfChapter, currentItem?.id != item.id { setSleepTimer(nil) }
         if let previous = currentItem, previous.id != item.id {
             reporter.record(previous.ref, position: currentPosition, duration: previous.duration, force: true)
         }

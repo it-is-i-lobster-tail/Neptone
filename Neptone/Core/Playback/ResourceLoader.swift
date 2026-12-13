@@ -15,8 +15,25 @@ final class ResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
     /// Callbacks and responses all happen on this serial queue.
     let queue = DispatchQueue(label: "com.brendonstanley.Neptone.resource-loader")
     // Mutated only on `queue`.
-    private var tasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+    private var tasks: [ObjectIdentifier: (token: UUID, task: Task<Void, Never>)] = [:]
     private var cachedInfo: MediaContentInfo?
+    private var counters = Diagnostics()
+
+    /// Request bookkeeping, for tests and diagnostics.
+    struct Diagnostics: Hashable, Sendable {
+        var received = 0
+        var cancelled = 0
+        var completed = 0
+        var active = 0
+    }
+
+    func diagnostics() -> Diagnostics {
+        queue.sync {
+            var snapshot = counters
+            snapshot.active = tasks.count
+            return snapshot
+        }
+    }
 
     init(source: any ByteSource, sliceSize: Int64 = 256 * 1_024) {
         self.source = source
@@ -44,16 +61,28 @@ final class ResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
         guard loadingRequest.request.url?.scheme == Self.scheme else { return false }
         let request = UncheckedRequest(loadingRequest)
         let id = ObjectIdentifier(loadingRequest)
-        tasks[id] = Task { [weak self] in
+        // A token guards against a finished request's cleanup removing a newer request that
+        // reused the same object address.
+        let token = UUID()
+        counters.received += 1
+        let task = Task { [weak self] in
             guard let self else { return }
             await self.serve(request)
-            self.queue.async { [weak self] in self?.tasks[id] = nil }
+            self.queue.async { [weak self] in
+                guard let self, self.tasks[id]?.token == token else { return }
+                self.tasks[id] = nil
+                self.counters.completed += 1
+            }
         }
+        tasks[id] = (token, task)
         return true
     }
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel loadingRequest: AVAssetResourceLoadingRequest) {
-        tasks.removeValue(forKey: ObjectIdentifier(loadingRequest))?.cancel()
+        if let entry = tasks.removeValue(forKey: ObjectIdentifier(loadingRequest)) {
+            entry.task.cancel()
+            counters.cancelled += 1
+        }
     }
 
     // MARK: Serving

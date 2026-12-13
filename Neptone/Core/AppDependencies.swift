@@ -12,8 +12,8 @@ enum PlaybackConfiguration: Sendable {
 
 /// Every service the UI depends on, injected through the environment.
 ///
-/// Build one with `.mock()` for previews, tests and `-useMockData`, or `.live()` for the real
-/// on-device store. Nothing below the UI reaches for a singleton.
+/// Build one with `.live()` for the real on-device store, or (debug builds only) `.mock()` for
+/// previews, tests and `-useMockData`. Nothing below the UI reaches for a singleton.
 struct AppDependencies: Sendable {
     var music: any MusicRepository
     var podcasts: any PodcastRepository
@@ -28,7 +28,11 @@ struct AppDependencies: Sendable {
     var neptuneUnavailable = false
     /// The connection to the NeptoneD server; nil for the demo catalog.
     var transport: Transport?
+    /// Set when the app had to start without its saved library (e.g. a database written by a
+    /// newer version). The UI explains it; the files on disk are left untouched.
+    var startupIssue: String?
 
+    #if DEBUG
     static func mock(emptyLibrary: Bool = false, neptuneUnavailable: Bool = false) -> AppDependencies {
         AppDependencies(
             music: MockMusicRepository(empty: emptyLibrary),
@@ -44,13 +48,16 @@ struct AppDependencies: Sendable {
             neptuneUnavailable: neptuneUnavailable
         )
     }
+    #endif
 
     /// The real app: everything reads from the on-device store, which `SyncEngine` fills, and
     /// media comes from the NeptoneD server through `Transport`.
     static func live(
         database: AppDatabase? = nil,
         secrets: any SecretStore = KeychainSecretStore(),
-        transport: Transport? = nil
+        transport: Transport? = nil,
+        enrollment: (any EnrollmentService)? = nil,
+        downloadsDirectory: URL? = nil
     ) throws -> AppDependencies {
         let database = try database ?? AppDatabase.openShared()
         let transport = transport ?? Transport(secrets: secrets)
@@ -58,10 +65,14 @@ struct AppDependencies: Sendable {
         let fileManager = FileManager.default
         let caches = try fileManager.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let downloadsDirectory = downloadsDirectory ?? support.appending(path: "Neptone/Downloads", directoryHint: .isDirectory)
+        if database.isNewlyCreated {
+            forgetPreviousInstall(secrets: secrets, downloadsDirectory: downloadsDirectory)
+        }
         let keyring = DownloadKeyring(secrets: secrets)
         let downloads = DownloadManager(
             database: database,
-            directory: support.appending(path: "Neptone/Downloads", directoryHint: .isDirectory),
+            directory: downloadsDirectory,
             fetcher: TransportDownloadFetcher(transport: transport, media: mediaData),
             keyring: keyring,
             network: SystemNetworkMonitor()
@@ -77,7 +88,7 @@ struct AppDependencies: Sendable {
                 await downloads.eraseAll()
             }),
             downloads: downloads,
-            enrollment: TransportEnrollmentService(transport: transport),
+            enrollment: enrollment ?? TransportEnrollmentService(transport: transport),
             artwork: ArtworkCache(directory: caches.appending(path: "Artwork", directoryHint: .isDirectory)),
             sources: DownloadAwareSourceResolver(downloads: downloads, fallback: RemoteSourceResolver()),
             playback: .audio(provider: mediaData, encryptedFileSource: { url in
@@ -87,9 +98,30 @@ struct AppDependencies: Sendable {
         )
     }
 
+    /// The Keychain survives deleting the app; the database doesn't. When the database is new,
+    /// secrets left by an earlier install (device credential, download master key) belong to
+    /// nothing and are removed, along with any stray download files.
+    static func forgetPreviousInstall(secrets: any SecretStore, downloadsDirectory: URL) {
+        try? CredentialStore(secrets: secrets).eraseAll() // current, pending, renewal key, conflict
+        try? secrets.set(nil, for: Transport.enrollmentKeyAccount)
+        try? DownloadKeyring(secrets: secrets).destroyMasterKey()
+        if let files = try? FileManager.default.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: nil) {
+            files.forEach { try? FileManager.default.removeItem(at: $0) }
+        }
+    }
+
+    /// An empty live store that touches nothing on disk or in the Keychain: used when the real
+    /// store can't be opened, so the saved library stays exactly as it was.
+    static func isolated() -> AppDependencies? {
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "neptone-isolated-\(UUID().uuidString)", directoryHint: .isDirectory)
+        guard let database = try? AppDatabase.inMemory() else { return nil }
+        return try? live(database: database, secrets: InMemorySecretStore(), downloadsDirectory: scratch)
+    }
+
     /// The sync engine for a connected transport, wired to downloads and the account: deleted
-    /// items lose their downloads, each server contact renews the offline window, and a
-    /// revoked device signs out (erasing content and downloads).
+    /// items lose their downloads, each authenticated server exchange renews the offline window
+    /// (stamped with the server's time), and a revoked device signs out (erasing content and
+    /// downloads).
     func makeSyncEngine(database: AppDatabase, remote: any RemoteAPI) -> SyncEngine {
         let downloads = downloads as? DownloadManager
         let account = account
@@ -97,13 +129,10 @@ struct AppDependencies: Sendable {
             database: database,
             remote: remote,
             onItemsDeleted: { refs in await downloads?.purge(Set(refs)) },
-            onServerContact: { await downloads?.noteServerContact() },
+            onServerContact: { serverTime in await downloads?.noteServerContact(serverTime: serverTime) },
             onRevoked: { await account.markRevoked() }
         )
     }
-
-    /// Shared instance for SwiftUI previews.
-    static let preview = AppDependencies.mock()
 
     /// Long-running background work for the live store: downloads and their account rules, and
     /// the transport (start, account-level server answers, automatic certificate renewal).
@@ -114,7 +143,8 @@ struct AppDependencies: Sendable {
             }
             if let transport {
                 let account = account
-                group.addTask { await Self.followTransport(transport, account: account) }
+                let downloads = downloads as? DownloadManager
+                group.addTask { await Self.followTransport(transport, account: account, downloads: downloads) }
                 group.addTask { await Self.renewPeriodically(transport) }
             }
         }
@@ -122,9 +152,11 @@ struct AppDependencies: Sendable {
 
     /// Server answers that change the account: revoked devices are erased, expired ones must
     /// sign in again.
-    private static func followTransport(_ transport: Transport, account: any AccountRepository) async {
+    private static func followTransport(_ transport: Transport, account: any AccountRepository,
+                                        downloads: DownloadManager?) async {
         for await event in transport.events() {
             switch event {
+            case .serverContact(let serverTime): await downloads?.noteServerContact(serverTime: serverTime)
             case .deviceDenied: await account.markRevoked()
             case .credentialExpired: await account.markExpired()
             case .accountDisabled, .renewed, .renewalConflict: break // shown by the account screen
@@ -143,6 +175,20 @@ struct AppDependencies: Sendable {
         }
     }
 
+    #if DEBUG
+    /// Shared instance for SwiftUI previews.
+    static let preview = AppDependencies.mock()
+    #endif
+
+    /// The environment default before the app injects its own.
+    static let environmentDefault: AppDependencies = {
+        #if DEBUG
+        preview
+        #else
+        isolated()!
+        #endif
+    }()
+
     @MainActor
     func makePlaybackEngine() -> any PlaybackEngine {
         switch playback {
@@ -155,5 +201,5 @@ struct AppDependencies: Sendable {
 }
 
 extension EnvironmentValues {
-    @Entry var dependencies: AppDependencies = .preview
+    @Entry var dependencies: AppDependencies = .environmentDefault
 }

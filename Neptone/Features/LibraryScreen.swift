@@ -21,11 +21,7 @@ struct LibraryScreen: View {
             LibraryScroll(compact: compactMusicLayout) {
                 if catalog.items.isEmpty {
                     if session.hasLoadedLibrary {
-                        ListeningEmptyState(
-                            "No \(kind.title.lowercased()) yet",
-                            systemImage: kind.icon,
-                            message: "Saved \(kind.title.lowercased()) will appear here."
-                        )
+                        LibraryEmptyState(kind: kind)
                     }
                 } else if term.isEmpty {
                     libraryContent(catalog)
@@ -464,6 +460,50 @@ struct ListeningActionButton: View {
                 .background(theme.accent, in: .capsule)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// An empty library: signed out, it offers sign-in; signed in, the server simply has nothing
+/// of this kind yet.
+private struct LibraryEmptyState: View {
+    @Environment(\.dependencies) private var dependencies
+    @Environment(AppRouter.self) private var router
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var account = AccountModel()
+    let kind: MediaKind
+
+    var body: some View {
+        VStack(spacing: 14) {
+            switch account.state {
+            case .signedIn:
+                ListeningEmptyState(
+                    "No \(kind.title.lowercased()) yet",
+                    systemImage: kind.icon,
+                    message: "Saved \(kind.title.lowercased()) will appear here."
+                )
+            case .signedOut, .revoked:
+                ListeningEmptyState(
+                    "Not signed in",
+                    systemImage: kind.icon,
+                    message: "Sign in to your NeptoneD server to see your \(kind.title.lowercased())."
+                )
+                ListeningActionButton("Sign in to NeptoneD", icon: "qrcode.viewfinder") {
+                    router.openSignIn()
+                }
+                .accessibilityIdentifier("library.signIn")
+            case .expired:
+                ListeningEmptyState(
+                    "Sign-in expired",
+                    systemImage: kind.icon,
+                    message: "Sign in to your NeptoneD server again with a new code."
+                )
+                ListeningActionButton("Sign in to NeptoneD", icon: "qrcode.viewfinder") {
+                    router.openSignIn()
+                }
+                .accessibilityIdentifier("library.signIn")
+            }
+        }
+        .task { await account.bind(dependencies.account) }
     }
 }
 

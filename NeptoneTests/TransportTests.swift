@@ -120,7 +120,7 @@ struct TransportErrorTests {
     }
 }
 
-@Suite("Transport lifecycle and renewal")
+@Suite("Transport lifecycle and renewal", .timeLimit(.minutes(1)))
 struct TransportRenewalTests {
     let secrets = InMemorySecretStore()
     let server = FakeTransportServer()
@@ -215,7 +215,7 @@ struct TransportRenewalTests {
         // The old key no longer authenticates.
         #expect(server.with { $0.acceptedKeys } == [current.publicKey])
         var iterator = events.makeAsyncIterator()
-        #expect(await iterator.next() == .renewed(notAfter: current.notAfter))
+        #expect(await nextAccountEvent(&iterator) == .renewed(notAfter: current.notAfter))
         // The renewal CSR has no attributes and a fresh key.
         #expect(keys.count == 2)
     }
@@ -260,7 +260,7 @@ struct TransportRenewalTests {
         #expect(try CredentialStore(secrets: secrets).renewalKey() == nil)
         #expect(await transport.renewalConflict() != nil)
         var iterator = events.makeAsyncIterator()
-        #expect(await iterator.next() == .renewalConflict)
+        #expect(await nextAccountEvent(&iterator) == .renewalConflict)
         _ = try await transport.me() // the current key still works
         let posts = server.with { $0.renewalPosts.count }
         let old = try #require(await transport.credential())
@@ -278,7 +278,7 @@ struct TransportRenewalTests {
         server.with { $0.upstreamFailure = ("credential_expired", "remote error: tls: expired certificate") }
         await #expect(throws: TransportError.credentialExpired) { _ = try await transport.me() }
         var iterator = events.makeAsyncIterator()
-        #expect(await iterator.next() == .credentialExpired)
+        #expect(await nextAccountEvent(&iterator) == .credentialExpired)
     }
 
     @Test func locallyExpiredCredentialIsNotSent() async throws {
@@ -368,13 +368,29 @@ struct TransportRenewalTests {
         _ = try await relaunched.me()
     }
 
+    @Test func meReportsServerContactWithServerTime() async throws {
+        let transport = try await enrolled()
+        let events = transport.events()
+        _ = try await transport.me()
+        var iterator = events.makeAsyncIterator()
+        #expect(await iterator.next() == .serverContact(serverTime: Date(timeIntervalSince1970: 1_797_152_400)))
+        let response = try await transport.send(.init("GET", "/v1/me"))
+        #expect(response.serverTime == Date(timeIntervalSince1970: 1_797_152_400))
+    }
+
+    @Test func parsesHTTPDates() {
+        #expect(Transport.parseHTTPDate("Sun, 13 Dec 2026 09:00:00 GMT") == Date(timeIntervalSince1970: 1_797_152_400))
+        #expect(Transport.parseHTTPDate("Thu, 01 Jan 1970 00:00:00 GMT") == Date(timeIntervalSince1970: 0))
+        #expect(Transport.parseHTTPDate("yesterday") == nil)
+    }
+
     @Test func revocationIsReportedOnce() async throws {
         let transport = try await enrolled()
         let events = transport.events()
         server.with { $0.denied = true }
         await #expect(throws: TransportError.deviceDenied) { _ = try await transport.me() }
         var iterator = events.makeAsyncIterator()
-        #expect(await iterator.next() == .deviceDenied)
+        #expect(await nextAccountEvent(&iterator) == .deviceDenied)
     }
 
     @Test func expiredCredentialIsNotStarted() async throws {
@@ -390,7 +406,7 @@ struct TransportRenewalTests {
         server.with { $0.expired = true }
         await #expect(throws: TransportError.credentialExpired) { _ = try await transport.me() }
         var iterator = events.makeAsyncIterator()
-        #expect(await iterator.next() == .credentialExpired)
+        #expect(await nextAccountEvent(&iterator) == .credentialExpired)
     }
 
     @Test func loopbackFailureRestartsTheProxyOnce() async throws {
@@ -445,4 +461,13 @@ struct MediaRouteTests {
         #expect(MediaRoute.contentType("audio/mpeg; charset=binary") == "public.mp3")
         #expect(MediaRoute.contentType(nil) == "public.audio")
     }
+}
+
+/// The next event other than routine server contact.
+func nextAccountEvent(_ iterator: inout AsyncStream<Transport.Event>.Iterator) async -> Transport.Event? {
+    while let event = await iterator.next() {
+        if case .serverContact = event { continue }
+        return event
+    }
+    return nil
 }

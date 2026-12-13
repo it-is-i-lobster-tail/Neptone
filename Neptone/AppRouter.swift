@@ -35,6 +35,14 @@ final class AppRouter {
         sheet = .player
     }
 
+    /// Settings › NeptoneD with the sign-in sheet open.
+    func openSignIn() {
+        selectedTab = .settings
+        var path = NavigationPath()
+        path.append(SettingsPage.account(opensSignIn: true))
+        settingsPath = path
+    }
+
     func dismissPlayer() {
         sheet = nil
     }

@@ -23,6 +23,10 @@ struct NowPlayingScreen: View {
                     timeline(for: item)
                     transport
 
+                    if item.kind.isSpokenAudio {
+                        spokenControls(for: item)
+                    }
+
                     if let chapter = session.currentChapter {
                         chaptersButton(chapter)
                     }
@@ -168,6 +172,50 @@ struct NowPlayingScreen: View {
         .frame(maxWidth: .infinity)
     }
 
+    /// Speed and sleep timer, for podcasts and audiobooks.
+    private func spokenControls(for item: MediaItem) -> some View {
+        HStack(spacing: 10) {
+            Menu {
+                Picker("Playback Speed", selection: Binding(get: { session.playbackRate }, set: { session.setPlaybackRate($0) })) {
+                    ForEach(PlaybackRate.presets, id: \.self) { rate in
+                        Text(PlaybackRate.title(rate)).tag(rate)
+                    }
+                }
+            } label: {
+                PlayerOptionLabel(icon: "gauge.with.dots.needle.67percent", title: "Speed", value: PlaybackRate.title(session.playbackRate))
+            }
+            .accessibilityLabel("Playback speed")
+            .accessibilityValue(PlaybackRate.title(session.playbackRate))
+            .accessibilityIdentifier("player.speed")
+
+            Menu {
+                Button("Off") { session.setSleepTimer(nil) }
+                ForEach(SleepTimer.minuteChoices, id: \.self) { minutes in
+                    Button(SleepTimer.minutes(minutes).title) { session.setSleepTimer(.minutes(minutes)) }
+                }
+                if !item.chapters.isEmpty {
+                    Button(SleepTimer.endOfChapter.title) { session.setSleepTimer(.endOfChapter) }
+                }
+                Button(item.kind == .audiobooks ? "End of Book" : SleepTimer.endOfItem.title) { session.setSleepTimer(.endOfItem) }
+            } label: {
+                PlayerOptionLabel(icon: session.sleepTimer == nil ? "moon.zzz" : "moon.zzz.fill", title: "Sleep", value: sleepTimerValue(for: item))
+            }
+            .accessibilityLabel("Sleep timer")
+            .accessibilityValue(sleepTimerValue(for: item))
+            .accessibilityIdentifier("player.sleepTimer")
+        }
+    }
+
+    private func sleepTimerValue(for item: MediaItem) -> String {
+        switch session.sleepTimer {
+        case nil: "Off"
+        case .minutes:
+            "\(max(1, Int(((session.sleepRemaining ?? 0) / 60).rounded(.up)))) min"
+        case .endOfChapter: "End of chapter"
+        case .endOfItem: item.kind == .audiobooks ? "End of book" : "End of episode"
+        }
+    }
+
     private func chaptersButton(_ chapter: Chapter) -> some View {
         Button {
             panel = .chapters
@@ -205,6 +253,40 @@ struct NowPlayingScreen: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier("player.chapters")
+    }
+}
+
+/// A compact option pill in the style of the chapters button.
+private struct PlayerOptionLabel: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let icon: String
+    let title: String
+    let value: String
+
+    var body: some View {
+        let theme = NeptoneTheme(colorScheme)
+        HStack(spacing: 9) {
+            Image(systemName: icon)
+                .font(.title3)
+                .foregroundStyle(theme.icon)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(theme.foreground)
+                Text(value)
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(theme.secondary)
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.horizontal, 13)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 52)
+        .contentShape(.rect)
+        .listeningSurface(radius: 15, theme: theme)
     }
 }
 

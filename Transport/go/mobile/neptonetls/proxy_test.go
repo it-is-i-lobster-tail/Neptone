@@ -83,6 +83,9 @@ func TestProxyStrictMTLS(t *testing.T) {
 	if r.StatusCode != 200 || !strings.Contains(body, "urn:neptone:device:test-phone") || !strings.Contains(body, "X25519MLKEM768") {
 		t.Fatalf("%d %s", r.StatusCode, body)
 	}
+	if d := r.Header.Get("X-Neptone-Server-Date"); d == "" || d != r.Header.Get("Date") {
+		t.Fatalf("server date %q, Date %q", d, r.Header.Get("Date"))
+	}
 	if r, body = get(t, base+"/_t/"+res.Token+"/v1/x", ""); r.StatusCode != 200 || !strings.Contains(body, `"/v1/x"`) {
 		t.Fatalf("capability URL: %d %s", r.StatusCode, body)
 	}

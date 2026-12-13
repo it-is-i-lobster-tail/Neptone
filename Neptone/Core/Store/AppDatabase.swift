@@ -15,6 +15,22 @@ import GRDB
 /// the sync cursor and the outbox of unsent mutations.
 final class AppDatabase: Sendable {
     let writer: any DatabaseWriter
+    /// True when this open created the database file: a fresh install (or a reinstall, since
+    /// the Keychain outlives the app's files).
+    let isNewlyCreated: Bool
+
+    enum OpenError: Error, Equatable, LocalizedError {
+        /// The file has migrations this build doesn't know: it was written by a newer version.
+        /// Nothing is migrated or modified; the user must update the app.
+        case createdByNewerVersion(unknownMigrations: [String])
+
+        var errorDescription: String? {
+            switch self {
+            case .createdByNewerVersion:
+                "Your library was saved by a newer version of Neptone. Update Neptone to open it; nothing has been changed."
+            }
+        }
+    }
 
     /// Opens the shared database file, applying migrations.
     ///
@@ -31,6 +47,7 @@ final class AppDatabase: Sendable {
         try Self.protect(folder)
 
         let url = folder.appending(path: "neptone.sqlite")
+        let existed = fileManager.fileExists(atPath: url.path)
         var configuration = Self.configuration()
         configuration.prepareDatabase { db in
             // Applied each time a connection opens, so files SQLite recreates stay protected.
@@ -47,7 +64,7 @@ final class AppDatabase: Sendable {
         }
         // DatabasePool always runs in WAL mode.
         let pool = try DatabasePool(path: url.path, configuration: configuration)
-        return try AppDatabase(pool)
+        return try AppDatabase(pool, isNewlyCreated: !existed)
     }
 
     /// An in-memory database for tests and previews.
@@ -55,8 +72,16 @@ final class AppDatabase: Sendable {
         try AppDatabase(DatabaseQueue(configuration: configuration()), migrateUpTo: target)
     }
 
-    init(_ writer: any DatabaseWriter, migrateUpTo target: String? = nil) throws {
+    init(_ writer: any DatabaseWriter, migrateUpTo target: String? = nil, isNewlyCreated: Bool = false) throws {
         self.writer = writer
+        self.isNewlyCreated = isNewlyCreated
+        // Downgrade guard: never run an older migrator over a newer schema.
+        let unknown = try writer.read { db -> [String] in
+            guard try db.tableExists("grdb_migrations") else { return [] }
+            let applied = try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations")
+            return applied.filter { !Self.migrationIdentifiers.contains($0) }.sorted()
+        }
+        guard unknown.isEmpty else { throw OpenError.createdByNewerVersion(unknownMigrations: unknown) }
         if let target {
             try Self.migrator.migrate(writer, upTo: target)
         } else {
@@ -247,8 +272,9 @@ final class AppDatabase: Sendable {
 extension AppDatabase {
     enum Key: String {
         case syncCursor
-        case lastSuccessfulServerCheck
-        case clockHighWaterMark
+        /// `OfflineClockState` (JSON): server time of the last contact and the clock high-water
+        /// mark used by the 30-day offline rule.
+        case offlineClock
         case account
         case downloadSettings
     }
@@ -297,6 +323,7 @@ extension AppDatabase {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
             try Self.setValue(nil, for: .syncCursor, in: db)
+            try Self.setValue(nil, for: .offlineClock, in: db)
         }
     }
 }

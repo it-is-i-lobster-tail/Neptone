@@ -128,7 +128,8 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
                  "grants":[{"library_id":"books","media_kinds":["audiobook"]},{"library_id":"mix","media_kinds":["podcast","music"]}],
                  "certificate":{"not_after":1900000000,"renew_after":\(Int(s.renewAfter.timeIntervalSince1970.clamped)),"renewal_available":\(s.renewalAvailable)}}
                 """
-                return (200, ["Content-Type": "application/json"], Data(body.utf8))
+                return (200, ["Content-Type": "application/json", "Date": "Sun, 13 Dec 2026 09:00:00 GMT",
+                              "X-Neptone-Server-Date": "Sun, 13 Dec 2026 09:00:00 GMT"], Data(body.utf8))
             case ("POST", "/v1/me/certificate"):
                 guard let body = request.httpBody,
                       let json = try? JSONSerialization.jsonObject(with: body) as? [String: String],

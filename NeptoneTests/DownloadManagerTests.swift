@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import Neptone
 
@@ -253,7 +254,7 @@ struct DownloadManagerTests {
         let manager = harness.manager
         let engine = SyncEngine(database: database, remote: remote,
                                 onItemsDeleted: { await manager.purge(Set($0)) },
-                                onServerContact: { await manager.noteServerContact() })
+                                onServerContact: { await manager.noteServerContact(serverTime: $0) })
         _ = try await engine.sync()
         await remote.delete([EntityKey(type: .track, id: "tr_1")])
         _ = try await engine.sync()
@@ -271,7 +272,7 @@ struct DownloadManagerTests {
         #expect(await harness.wait { $0.first?.state == .completed })
         #expect(await harness.manager.playableFile(for: song) == nil, "never contacted the server")
 
-        await harness.manager.noteServerContact()
+        await harness.contact()
         #expect(await harness.manager.playableFile(for: song) != nil)
         harness.clock.advance(by: 29 * 86_400)
         #expect(await harness.manager.offlineAvailability() == .available(daysRemaining: 1))
@@ -283,8 +284,85 @@ struct DownloadManagerTests {
         harness.clock.advance(by: -30 * 86_400)
         #expect(await harness.manager.offlineAvailability() == .lockedUntilReconnect)
 
-        await harness.manager.noteServerContact()
+        await harness.contact()
         #expect(await harness.manager.playableFile(for: song) != nil)
+    }
+
+    /// The tester's bypass: wind the clock forward, sync, wind it back, then listen offline for
+    /// 100 days. Contacts are stamped with the server's (true) time.
+    @Test func forwardSyncBackScenarioNeverExtendsTheWindow() async throws {
+        let day: TimeInterval = 86_400
+        let harness = try DownloadHarness(content: [song: DownloadFixtures.bytes(20_000)])
+        try await harness.manager.enqueue(DownloadFixtures.request(song))
+        #expect(await harness.wait { $0.first?.state == .completed })
+        let realStart = harness.clock.now()
+        var real = realStart
+
+        // Wind forward 100 days and sync: the server says it's really `real`.
+        harness.clock.advance(by: 100 * day)
+        _ = await harness.manager.offlineAvailability()
+        await harness.contact(at: real)
+        #expect(await harness.manager.offlineAvailability() == .lockedUntilReconnect, "a forward clock fails closed")
+
+        // Wind back to the true time: still closed until the next real contact.
+        harness.clock.set(real)
+        #expect(await harness.manager.offlineAvailability() == .lockedUntilReconnect)
+        real += 60
+        harness.clock.set(real)
+        await harness.contact(at: real)
+        #expect(await harness.manager.offlineAvailability() == .available(daysRemaining: 30))
+
+        // Now live offline for 100 real days, winding the clock back now and then.
+        for elapsedDays in stride(from: 5, through: 100, by: 5) {
+            harness.clock.set(real + TimeInterval(elapsedDays) * day)
+            harness.monotonic.advance(by: 5 * day)
+            let availability = await harness.manager.offlineAvailability()
+            if elapsedDays < 30 {
+                #expect(availability != .lockedUntilReconnect, "day \(elapsedDays)")
+            } else {
+                #expect(availability == .lockedUntilReconnect, "day \(elapsedDays)")
+            }
+            // Wind back to the contact moment: never more time.
+            harness.clock.set(real)
+            let wound = await harness.manager.offlineAvailability()
+            if elapsedDays >= 30 { #expect(wound == .lockedUntilReconnect, "rolled back on day \(elapsedDays)") }
+        }
+        #expect(await harness.manager.playableFile(for: song) == nil)
+    }
+
+    @Test func rollbackWithoutObservationIsCaughtByTheBootClock() async throws {
+        let harness = try DownloadHarness(content: [:])
+        await harness.contact()
+        // 40 real days pass while the app isn't running, and the wall clock is set back so it
+        // claims only one day passed. Same boot: the monotonic clock knows better.
+        harness.monotonic.advance(by: 40 * 86_400)
+        harness.clock.advance(by: 86_400)
+        #expect(await harness.manager.offlineAvailability() == .lockedUntilReconnect)
+    }
+
+    @Test func reinstallStartsLockedWithNoSecrets() async throws {
+        // A previous install left a credential and a master key in the Keychain.
+        let secrets = InMemorySecretStore()
+        try secrets.set(Data([1]), for: StoreAccountRepository.credentialAccount)
+        _ = try DownloadKeyring(secrets: secrets).masterKey(createIfMissing: true)
+        let directory = DownloadFixtures.temporaryDirectory()
+        try Data("stale".utf8).write(to: directory.appending(path: "old.npte"))
+
+        let database = try AppDatabase(DatabaseQueue(), isNewlyCreated: true)
+        let dependencies = try AppDependencies.live(database: database, secrets: secrets, downloadsDirectory: directory)
+        #expect(try secrets.data(for: StoreAccountRepository.credentialAccount) == nil)
+        #expect(try secrets.data(for: DownloadKeyring.masterKeyAccount) == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        #expect(await dependencies.account.state() == .signedOut)
+        #expect(await dependencies.downloads.offlineAvailability() == .lockedUntilReconnect)
+    }
+
+    @Test func existingDatabaseKeepsSecrets() async throws {
+        let secrets = InMemorySecretStore()
+        try secrets.set(Data([1]), for: StoreAccountRepository.credentialAccount)
+        let database = try AppDatabase(DatabaseQueue(), isNewlyCreated: false)
+        _ = try AppDependencies.live(database: database, secrets: secrets, downloadsDirectory: DownloadFixtures.temporaryDirectory())
+        #expect(try secrets.data(for: StoreAccountRepository.credentialAccount) == Data([1]))
     }
 
     @Test func downloadedCopyIsPreferredOverStreaming() async throws {
@@ -293,7 +371,7 @@ struct DownloadManagerTests {
         #expect(await resolver.source(for: song) == .remote(song, profile: .original))
         try await harness.manager.enqueue(DownloadFixtures.request(song))
         #expect(await harness.wait { $0.first?.state == .completed })
-        await harness.manager.noteServerContact()
+        await harness.contact()
         guard case .encryptedFile(let url) = await resolver.source(for: song) else {
             Issue.record("expected the downloaded file")
             return
@@ -304,25 +382,52 @@ struct DownloadManagerTests {
 
 @Suite("Offline policy")
 struct OfflinePolicyTests {
-    let contact = Date(timeIntervalSince1970: 1_800_000_000)
+    let server = Date(timeIntervalSince1970: 1_800_000_000)
+    let day: TimeInterval = 86_400
+
+    func state(server: Date? = nil, wall: Date? = nil, mono: MonotonicReading? = nil) -> OfflineClockState {
+        OfflinePolicy.contact(serverTime: server ?? self.server, wallClock: wall ?? server ?? self.server, monotonic: mono)
+    }
 
     @Test func windowCountsDaysRemaining() {
-        #expect(OfflinePolicy.availability(lastServerContact: contact, highWaterMark: contact, now: contact) == .available(daysRemaining: 30))
-        #expect(OfflinePolicy.availability(lastServerContact: contact, highWaterMark: nil, now: contact + 10.5 * 86_400) == .available(daysRemaining: 20))
-        #expect(OfflinePolicy.availability(lastServerContact: contact, highWaterMark: nil, now: contact + 30 * 86_400) == .lockedUntilReconnect)
-        #expect(OfflinePolicy.availability(lastServerContact: nil, highWaterMark: nil, now: contact) == .lockedUntilReconnect)
+        let s = state()
+        #expect(OfflinePolicy.availability(state: s, wallClock: server, monotonic: nil) == .available(daysRemaining: 30))
+        #expect(OfflinePolicy.availability(state: s, wallClock: server + 10.5 * day, monotonic: nil) == .available(daysRemaining: 20))
+        #expect(OfflinePolicy.availability(state: s, wallClock: server + 30 * day, monotonic: nil) == .lockedUntilReconnect)
+        #expect(OfflinePolicy.availability(state: nil, wallClock: server, monotonic: nil) == .lockedUntilReconnect)
     }
 
-    @Test func clockRollbackUsesHighWaterMark() {
-        let mark = contact + 31 * 86_400
-        #expect(OfflinePolicy.availability(lastServerContact: contact, highWaterMark: mark, now: contact + 86_400) == .lockedUntilReconnect)
-        #expect(OfflinePolicy.effectiveNow(wallClock: contact, highWaterMark: mark) == mark)
-        #expect(OfflinePolicy.effectiveNow(wallClock: mark + 1, highWaterMark: mark) == mark + 1)
+    @Test func clockBehindServerAtContactIsCorrected() {
+        // Device clock wound back 100 days before syncing: it gains nothing.
+        let s = state(wall: server - 100 * day)
+        #expect(OfflinePolicy.availability(state: s, wallClock: server - 100 * day + 29 * day, monotonic: nil) == .available(daysRemaining: 1))
+        #expect(OfflinePolicy.availability(state: s, wallClock: server - 100 * day + 31 * day, monotonic: nil) == .lockedUntilReconnect)
     }
 
-    @Test func clockBeforeLastContactIsNotExtraTime() {
-        // A clock set before the last contact (with no newer mark) counts as zero elapsed.
-        #expect(OfflinePolicy.availability(lastServerContact: contact, highWaterMark: contact, now: contact - 5 * 86_400) == .available(daysRemaining: 30))
+    @Test func clockAheadOfServerFailsClosed() {
+        let s = state(wall: server + 100 * day)
+        #expect(OfflinePolicy.availability(state: s, wallClock: server + 100 * day, monotonic: nil) == .lockedUntilReconnect)
+        // Putting the clock right without contacting the server doesn't unlock either: the
+        // high-water mark remembers the forward time once observed.
+        let observed = OfflinePolicy.observe(s, wallClock: server + 100 * day)
+        #expect(OfflinePolicy.availability(state: observed, wallClock: server + day, monotonic: nil) == .lockedUntilReconnect)
+    }
+
+    @Test func rollbackAfterContactIsCaughtByHighWaterMark() {
+        var s = state()
+        s = OfflinePolicy.observe(s, wallClock: server + 31 * day)
+        #expect(OfflinePolicy.availability(state: s, wallClock: server + day, monotonic: nil) == .lockedUntilReconnect)
+    }
+
+    @Test func monotonicFloorCatchesUnobservedRollback() {
+        let start = MonotonicReading(bootID: "b1", uptime: 100)
+        let s = state(mono: start)
+        let later = MonotonicReading(bootID: "b1", uptime: 100 + 31 * day)
+        // The wall clock claims only a day passed, but the boot clock says 31.
+        #expect(OfflinePolicy.availability(state: s, wallClock: server + day, monotonic: later) == .lockedUntilReconnect)
+        // After a reboot the floor no longer applies (different boot).
+        let rebooted = MonotonicReading(bootID: "b2", uptime: 5)
+        #expect(OfflinePolicy.availability(state: s, wallClock: server + day, monotonic: rebooted) == .available(daysRemaining: 29))
     }
 }
 
@@ -335,7 +440,7 @@ struct EncryptedPlaybackTests {
         let harness = try DownloadHarness(content: [ref: tone])
         try await harness.manager.enqueue(DownloadFixtures.request(ref))
         #expect(await harness.wait { $0.first?.state == .completed })
-        await harness.manager.noteServerContact()
+        await harness.contact()
         let url = try #require(await harness.manager.playableFile(for: ref))
         let keyring = harness.keyring
 

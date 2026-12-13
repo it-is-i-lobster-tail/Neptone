@@ -221,6 +221,7 @@ protocol EnrollmentService: Sendable {
     func enroll(_ payload: EnrollmentPayload, deviceName: String) async throws -> EnrollmentResult
 }
 
+#if DEBUG
 /// Stand-in for previews and `-useMockData`. Accepts any unexpired code except those
 /// beginning with `bad`, which it rejects, so the failure path can be exercised by hand.
 struct FakeEnrollmentService: EnrollmentService {
@@ -241,3 +242,4 @@ struct FakeEnrollmentService: EnrollmentService {
         return EnrollmentResult(account: account, credential: Data(UUID().uuidString.utf8))
     }
 }
+#endif

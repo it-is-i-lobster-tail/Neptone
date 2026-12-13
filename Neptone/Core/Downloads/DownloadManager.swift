@@ -27,6 +27,7 @@ actor DownloadManager: DownloadsRepository {
     private let network: any NetworkMonitoring
     private let storage: any StorageInspecting
     private let clock: any WallClock
+    private let monotonic: any MonotonicClock
     private let syncInterval: Int64
     private let broadcaster = Broadcaster<Void>()
 
@@ -42,6 +43,7 @@ actor DownloadManager: DownloadsRepository {
         network: any NetworkMonitoring,
         storage: (any StorageInspecting)? = nil,
         clock: any WallClock = SystemWallClock(),
+        monotonic: any MonotonicClock = SystemMonotonicClock(),
         syncInterval: Int64 = 1_024 * 1_024
     ) {
         self.database = database
@@ -51,6 +53,7 @@ actor DownloadManager: DownloadsRepository {
         self.network = network
         self.storage = storage ?? SystemStorageInspector(directory: directory)
         self.clock = clock
+        self.monotonic = monotonic
         self.syncInterval = syncInterval
     }
 
@@ -70,6 +73,13 @@ actor DownloadManager: DownloadsRepository {
             save(record)
         }
         removeOrphanedFiles()
+        if !keyring.hasMasterKey() {
+            // The Keychain lost the master key (reset, restore to another device…): whatever
+            // is on disk can never be decrypted again.
+            for record in allRecords() where record.receivedBytes > 0 || record.state == .completed {
+                markUnreadable(record)
+            }
+        }
         let updates = network.updates()
         networkObservation = Task { [weak self] in
             for await _ in updates { await self?.networkChanged() }
@@ -149,33 +159,41 @@ actor DownloadManager: DownloadsRepository {
     }
 
     func offlineAvailability() -> OfflineAvailability {
-        let mark = observeClock()
-        return OfflinePolicy.availability(lastServerContact: date(for: .lastSuccessfulServerCheck), highWaterMark: mark, now: clock.now())
+        let state = observeClock()
+        return OfflinePolicy.availability(state: state, wallClock: clock.now(), monotonic: monotonic.reading())
     }
 
     // MARK: Integration
 
-    /// Called after every successful exchange with the server: restarts the 30-day window.
-    ///
-    /// The contact is stamped at the clock high-water mark when the wall clock is behind it,
-    /// so a clock that was wound back can't make the window look older (and lock early) or
-    /// newer (and run long) than it is.
-    func noteServerContact() {
-        let mark = OfflinePolicy.effectiveNow(wallClock: clock.now(), highWaterMark: date(for: .clockHighWaterMark))
-        setDate(mark, for: .lastSuccessfulServerCheck)
-        setDate(mark, for: .clockHighWaterMark)
+    /// Called after every successful authenticated exchange with the server, with the server's
+    /// own time for that exchange (HTTP `Date` or a server timestamp): restarts the 30-day
+    /// window and resets the clock high-water mark to the server's time.
+    func noteServerContact(serverTime: Date) {
+        let state = OfflinePolicy.contact(serverTime: serverTime, wallClock: clock.now(), monotonic: monotonic.reading())
+        try? database.setCodable(state, for: .offlineClock)
         broadcaster.send()
     }
 
-    /// The encrypted file for a finished download, if the offline rule allows playing it.
+    /// The encrypted file for a finished download, if the offline rule allows playing it and
+    /// the file can actually be decrypted on this device.
     func playableFile(for ref: MediaRef) -> URL? {
         guard let record = record(ref), record.state == .completed,
               case .available = offlineAvailability() else { return nil }
         let url = fileURL(record.fileName)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            markUnreadable(record)
+            return nil
+        }
+        do {
+            _ = try EncryptedFileReader(url: url, keyring: keyring)
+        } catch {
+            markUnreadable(record)
+            return nil
+        }
+        return url
     }
 
-    func byteSource(forEncryptedFile url: URL) -> any ByteSource {
+    func byteSource(forEncryptedFile url: URL) -> EncryptedFileByteSource {
         EncryptedFileByteSource(url: url, keyring: keyring)
     }
 
@@ -281,7 +299,9 @@ actor DownloadManager: DownloadsRepository {
                 schedule()
             }
         }
-        guard var record = record(ref) else { return }
+        // pause/cancel/Wi-Fi hold may have run between scheduling and now: never resurrect
+        // a record they already moved on.
+        guard !Task.isCancelled, var record = record(ref), record.state == .queued else { return }
         do {
             record.state = .downloading
             save(record)
@@ -301,11 +321,19 @@ actor DownloadManager: DownloadsRepository {
                 return
             }
 
+            guard EncryptedFileFormat.isValidContentType(info.contentType) else {
+                record.state = .failed
+                record.failureReason = "The server sent this item in a format Neptone can't store."
+                save(record)
+                return
+            }
+
             let url = fileURL(record.fileName)
             let writer: EncryptedFileWriter
             if FileManager.default.fileExists(atPath: url.path),
                let resumed = try? EncryptedFileWriter.resume(at: url, keyring: keyring),
-               resumed.header.contentType == info.contentType {
+               resumed.header.contentType == info.contentType,
+               resumed.durableLength <= info.length {
                 writer = resumed
             } else {
                 writer = try EncryptedFileWriter.create(at: url, keyring: keyring, contentType: info.contentType)
@@ -313,19 +341,23 @@ actor DownloadManager: DownloadsRepository {
             record.receivedBytes = writer.durableLength
             save(record)
 
-            var unsynced: Int64 = 0
-            for try await data in fetcher.bytes(for: ref, profile: record.profile, from: writer.durableLength, length: info.length) {
-                try Task.checkCancellation()
-                try writer.append(data)
-                unsynced += Int64(data.count)
-                if unsynced >= syncInterval {
-                    record.receivedBytes = try writer.synchronize()
-                    save(record)
-                    unsynced = 0
+            // A file that already ends in a final chunk (stopped during verification, or paused
+            // after the last byte) goes straight to verification: appending to it would break it.
+            if !writer.isFinalized {
+                var unsynced: Int64 = 0
+                for try await data in fetcher.bytes(for: ref, profile: record.profile, from: writer.durableLength, length: info.length) {
+                    try Task.checkCancellation()
+                    try writer.append(data)
+                    unsynced += Int64(data.count)
+                    if unsynced >= syncInterval {
+                        record.receivedBytes = try writer.synchronize()
+                        save(record)
+                        unsynced = 0
+                    }
                 }
+                try Task.checkCancellation()
+                try writer.finish()
             }
-            try Task.checkCancellation()
-            try writer.finish()
             record.receivedBytes = info.length
             record.state = .verifying
             save(record)
@@ -378,6 +410,7 @@ actor DownloadManager: DownloadsRepository {
         case MediaDataError.notConnected: "Not connected to NeptoneD."
         case MediaDataError.outOfRange: "The server sent an incomplete file."
         case is EncryptedFileFormat.FormatError: "The download couldn't be stored."
+        case DownloadKeyring.KeyringError.missingMasterKey: Self.unreadableReason
         default: "The download didn't finish."
         }
     }
@@ -413,6 +446,23 @@ actor DownloadManager: DownloadsRepository {
         broadcaster.send()
     }
 
+    static let unreadableReason = "This download can no longer be read on this iPhone. Download it again."
+
+    /// The file can't be decrypted (master key gone, file damaged or missing): delete it and
+    /// leave a failed record whose Resume downloads it again under a new key.
+    private func markUnreadable(_ record: DownloadRecord) {
+        tasks.removeValue(forKey: record.ref)?.cancel()
+        try? FileManager.default.removeItem(at: fileURL(record.fileName))
+        var updated = record
+        updated.receivedBytes = 0
+        updated.attempts = 0
+        if record.state == .completed || record.state == .verifying {
+            updated.state = .failed
+            updated.failureReason = Self.unreadableReason
+        }
+        save(updated)
+    }
+
     private func removeOrphanedFiles() {
         let known = Set(allRecords().map(\.fileName))
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
@@ -421,20 +471,12 @@ actor DownloadManager: DownloadsRepository {
         }
     }
 
-    /// Advances the persisted clock high-water mark and returns it.
-    private func observeClock() -> Date {
-        let now = clock.now()
-        if let mark = date(for: .clockHighWaterMark), mark >= now { return mark }
-        setDate(now, for: .clockHighWaterMark)
-        return now
-    }
-
-    private func date(for key: AppDatabase.Key) -> Date? {
-        (try? database.value(for: key)).flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
-    }
-
-    private func setDate(_ date: Date, for key: AppDatabase.Key) {
-        try? database.setValue(String(date.timeIntervalSince1970), for: key)
+    /// Ratchets the persisted high-water mark with the current clock and returns the state.
+    private func observeClock() -> OfflineClockState? {
+        guard let state = try? database.codable(OfflineClockState.self, for: .offlineClock) else { return nil }
+        let observed = OfflinePolicy.observe(state, wallClock: clock.now())
+        if observed != state { try? database.setCodable(observed, for: .offlineClock) }
+        return observed
     }
 }
 

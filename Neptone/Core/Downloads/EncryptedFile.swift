@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 
 /// Downloads are stored encrypted with AES-256-GCM in independently authenticated chunks, so a
 /// range read decrypts only the chunks it touches.
@@ -38,6 +39,13 @@ enum EncryptedFileFormat {
         case authenticationFailed(chunk: Int)
         case outOfRange
         case alreadyFinalized
+        /// Content types must be 1–127 printable ASCII characters (a uniform type identifier).
+        case invalidContentType
+    }
+
+    static func isValidContentType(_ value: String) -> Bool {
+        let bytes = Array(value.utf8)
+        return (1...127).contains(bytes.count) && bytes.allSatisfy { (0x21...0x7E).contains($0) }
     }
 
     struct Header: Equatable, Sendable {
@@ -53,7 +61,8 @@ enum EncryptedFileFormat {
             data.append(noncePrefix)
             data.append(UInt16(wrappedKey.count).bigEndianData)
             data.append(wrappedKey)
-            let type = Data(contentType.utf8.prefix(255))
+            // Validated at write time (`isValidContentType`), so this never truncates.
+            let type = Data(contentType.utf8.prefix(127))
             data.append(UInt8(type.count))
             data.append(type)
             return data
@@ -97,24 +106,38 @@ struct DownloadKeyring: Sendable {
     static let masterKeyAccount = "downloads.master-key"
     let secrets: any SecretStore
 
-    /// The master key, created on first use. Stored as a Keychain item that is
+    enum KeyringError: Error, Equatable {
+        /// The master key is gone (erased, or the Keychain was reset): existing downloads can
+        /// never be decrypted again and must be fetched anew.
+        case missingMasterKey
+    }
+
+    /// The master key. Stored as a Keychain item that is
     /// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` and not synchronizable (see
     /// `KeychainSecretStore`), so downloads are unreadable on any other device or backup.
-    func masterKey() throws -> SymmetricKey {
+    ///
+    /// Only the write path may create it. A read path that silently created a fresh key would
+    /// turn "key lost" into an opaque authentication failure.
+    func masterKey(createIfMissing: Bool) throws -> SymmetricKey {
         if let data = try secrets.data(for: Self.masterKeyAccount), data.count == 32 {
             return SymmetricKey(data: data)
         }
+        guard createIfMissing else { throw KeyringError.missingMasterKey }
         let key = SymmetricKey(size: .bits256)
         try secrets.set(key.withUnsafeBytes { Data($0) }, for: Self.masterKeyAccount)
         return key
     }
 
+    func hasMasterKey() -> Bool {
+        ((try? secrets.data(for: Self.masterKeyAccount))??.count ?? 0) == 32
+    }
+
     func wrap(_ fileKey: SymmetricKey) throws -> Data {
-        try AES.KeyWrap.wrap(fileKey, using: masterKey())
+        try AES.KeyWrap.wrap(fileKey, using: masterKey(createIfMissing: true))
     }
 
     func unwrap(_ wrapped: Data) throws -> SymmetricKey {
-        try AES.KeyWrap.unwrap(wrapped, using: masterKey())
+        try AES.KeyWrap.unwrap(wrapped, using: masterKey(createIfMissing: false))
     }
 
     /// Forgets the master key, making every existing download permanently unreadable.
@@ -124,7 +147,7 @@ struct DownloadKeyring: Sendable {
 }
 
 /// Streams plaintext into an encrypted file. Supports resuming an interrupted file from its
-/// last complete chunk.
+/// last complete chunk, and recognises a file that was already finished.
 final class EncryptedFileWriter {
     let url: URL
     let header: EncryptedFileFormat.Header
@@ -133,14 +156,23 @@ final class EncryptedFileWriter {
     private let handle: FileHandle
     private var buffer = Data()
     private var nextIndex: Int
-    private var finalized = false
+    private var finalized: Bool
 
     /// Plaintext bytes durably written in complete chunks (the resume offset).
     private(set) var durableLength: Int64
 
+    /// True once a chunk sealed as final exists. Nothing may be appended after it: a file whose
+    /// length is an exact multiple of the chunk size ends in a *full* final chunk, and writing
+    /// another chunk would make that one non-final and the file unreadable.
+    var isFinalized: Bool { finalized }
+
     /// Starts a new file, replacing anything at `url`.
     static func create(at url: URL, keyring: DownloadKeyring, contentType: String,
                        chunkSize: Int = EncryptedFileFormat.defaultChunkSize) throws -> EncryptedFileWriter {
+        guard EncryptedFileFormat.isValidContentType(contentType) else {
+            throw EncryptedFileFormat.FormatError.invalidContentType
+        }
+        guard EncryptedFileFormat.chunkSizeRange.contains(chunkSize) else { throw EncryptedFileFormat.FormatError.malformedHeader }
         let fileKey = SymmetricKey(size: .bits256)
         var prefix = Data(count: 4)
         prefix.withUnsafeMutableBytes { _ = SecRandomCopyBytes(kSecRandomDefault, 4, $0.baseAddress!) }
@@ -149,37 +181,73 @@ final class EncryptedFileWriter {
         )
         FileManager.default.createFile(atPath: url.path, contents: header.encoded,
                                        attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
-        return try EncryptedFileWriter(url: url, header: header, key: fileKey, completeChunks: 0)
+        return try EncryptedFileWriter(url: url, header: header, key: fileKey, completeChunks: 0, keepBytes: nil, finalized: false)
     }
 
-    /// Reopens a partial file, discarding any incomplete trailing chunk.
+    /// Reopens an interrupted file.
+    ///
+    /// If the file already ends in a chunk that authenticates as final (the transfer finished
+    /// but the app stopped before verification) the writer comes back finalized and the caller
+    /// should go straight to verification. Otherwise any incomplete trailing chunk is dropped
+    /// and writing continues from `durableLength`.
     static func resume(at url: URL, keyring: DownloadKeyring) throws -> EncryptedFileWriter {
         let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
         let header = try EncryptedFileFormat.Header.decode(from: handle)
-        try handle.close()
-        let size = try Int64(url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
-        let payload = size - Int64(header.encoded.count)
+        let headerData = header.encoded
+        let key = try keyring.unwrap(header.wrappedKey)
+        let size = Int64(try handle.seekToEnd())
+        let payload = size - Int64(headerData.count)
         guard payload >= 0 else { throw EncryptedFileFormat.FormatError.truncated }
         let stride = Int64(header.chunkSize + EncryptedFileFormat.tagSize)
         let complete = Int(payload / stride)
-        return try EncryptedFileWriter(url: url, header: header, key: keyring.unwrap(header.wrappedKey), completeChunks: complete)
+        let remainder = payload % stride
+
+        func opensAsFinal(index: Int, length: Int64) -> Bool {
+            guard length >= Int64(EncryptedFileFormat.tagSize),
+                  (try? handle.seek(toOffset: UInt64(headerData.count) + UInt64(index) * UInt64(stride))) != nil,
+                  let sealed = try? handle.read(upToCount: Int(length)), sealed.count == Int(length),
+                  let nonce = try? EncryptedFileFormat.nonce(prefix: header.noncePrefix, index: index),
+                  let box = try? AES.GCM.SealedBox(nonce: nonce, ciphertext: sealed.dropLast(EncryptedFileFormat.tagSize),
+                                                   tag: sealed.suffix(EncryptedFileFormat.tagSize))
+            else { return false }
+            return (try? AES.GCM.open(box, using: key,
+                                      authenticating: EncryptedFileFormat.aad(header: headerData, index: index, isFinal: true))) != nil
+        }
+
+        if remainder > 0, opensAsFinal(index: complete, length: remainder) {
+            // A short final chunk: finished file of non-multiple length.
+            return try EncryptedFileWriter(url: url, header: header, key: key, completeChunks: complete,
+                                           keepBytes: remainder - Int64(EncryptedFileFormat.tagSize), finalized: true)
+        }
+        if remainder == 0, complete > 0, opensAsFinal(index: complete - 1, length: stride) {
+            // A full final chunk: finished file whose length is an exact multiple.
+            return try EncryptedFileWriter(url: url, header: header, key: key, completeChunks: complete,
+                                           keepBytes: nil, finalized: true)
+        }
+        return try EncryptedFileWriter(url: url, header: header, key: key, completeChunks: complete, keepBytes: nil, finalized: false)
     }
 
-    private init(url: URL, header: EncryptedFileFormat.Header, key: SymmetricKey, completeChunks: Int) throws {
+    /// `keepBytes` keeps a trailing short final chunk of that plaintext length in place.
+    private init(url: URL, header: EncryptedFileFormat.Header, key: SymmetricKey, completeChunks: Int,
+                 keepBytes: Int64?, finalized: Bool) throws {
         self.url = url
         self.header = header
         self.key = key
+        self.finalized = finalized
         headerData = header.encoded
         nextIndex = completeChunks
-        durableLength = Int64(completeChunks) * Int64(header.chunkSize)
+        durableLength = Int64(completeChunks) * Int64(header.chunkSize) + (keepBytes ?? 0)
         handle = try FileHandle(forUpdating: url)
-        let end = UInt64(headerData.count) + UInt64(completeChunks) * UInt64(header.chunkSize + EncryptedFileFormat.tagSize)
-        try handle.truncate(atOffset: end)
+        var end = UInt64(headerData.count) + UInt64(completeChunks) * UInt64(header.chunkSize + EncryptedFileFormat.tagSize)
+        if let keepBytes { end += UInt64(keepBytes) + UInt64(EncryptedFileFormat.tagSize) }
+        if !finalized { try handle.truncate(atOffset: end) }
         try handle.seek(toOffset: end)
+        if finalized { try handle.close() }
     }
 
     deinit {
-        try? handle.close()
+        if !finalized { try? handle.close() }
     }
 
     func append(_ data: Data) throws {
@@ -206,7 +274,7 @@ final class EncryptedFileWriter {
     /// Flushes complete chunks to disk; returns the durable plaintext length.
     @discardableResult
     func synchronize() throws -> Int64 {
-        try handle.synchronize()
+        if !finalized { try handle.synchronize() }
         return durableLength
     }
 
@@ -231,7 +299,10 @@ final class EncryptedFileReader: @unchecked Sendable {
     private let handle: FileHandle
     private let chunkCount: Int
     private let lock = NSLock()
-    private var cachedChunk: (index: Int, data: Data)?
+    /// Recently decrypted chunks, most recent last. AVFoundation tends to re-read around the
+    /// play head and seek target, so a few chunks avoid decrypting the same bytes repeatedly.
+    private var cachedChunks: [(index: Int, data: Data)] = []
+    private static let cacheCapacity = 4
 
     init(url: URL, keyring: DownloadKeyring) throws {
         handle = try FileHandle(forReadingFrom: url)
@@ -283,7 +354,11 @@ final class EncryptedFileReader: @unchecked Sendable {
     func decryptChunk(_ index: Int) throws -> Data {
         lock.lock()
         defer { lock.unlock() }
-        if let cachedChunk, cachedChunk.index == index { return cachedChunk.data }
+        if let hit = cachedChunks.firstIndex(where: { $0.index == index }) {
+            let entry = cachedChunks.remove(at: hit)
+            cachedChunks.append(entry)
+            return entry.data
+        }
         let stride = UInt64(header.chunkSize + EncryptedFileFormat.tagSize)
         try handle.seek(toOffset: UInt64(headerData.count) + UInt64(index) * stride)
         guard let sealed = try handle.read(upToCount: Int(stride)), sealed.count >= EncryptedFileFormat.tagSize else {
@@ -298,7 +373,8 @@ final class EncryptedFileReader: @unchecked Sendable {
             )
             let plaintext = try AES.GCM.open(box, using: key,
                                              authenticating: EncryptedFileFormat.aad(header: headerData, index: index, isFinal: isFinal))
-            cachedChunk = (index, plaintext)
+            cachedChunks.append((index, plaintext))
+            if cachedChunks.count > Self.cacheCapacity { cachedChunks.removeFirst() }
             return plaintext
         } catch {
             throw EncryptedFileFormat.FormatError.authenticationFailed(chunk: index)
@@ -307,17 +383,35 @@ final class EncryptedFileReader: @unchecked Sendable {
 }
 
 /// Serves a finished download to the resource loader, decrypting on demand.
-struct EncryptedFileByteSource: ByteSource {
+///
+/// One reader (one key unwrap, one open file, one chunk cache) is shared by every range
+/// request for the asset; it is opened on first use.
+final class EncryptedFileByteSource: ByteSource {
     let url: URL
     let keyring: DownloadKeyring
+    private let reader = Mutex<EncryptedFileReader?>(nil)
+
+    init(url: URL, keyring: DownloadKeyring) {
+        self.url = url
+        self.keyring = keyring
+    }
+
+    func sharedReader() throws -> EncryptedFileReader {
+        try reader.withLock { current in
+            if let current { return current }
+            let opened = try EncryptedFileReader(url: url, keyring: keyring)
+            current = opened
+            return opened
+        }
+    }
 
     func contentInfo() async throws -> MediaContentInfo {
-        let reader = try EncryptedFileReader(url: url, keyring: keyring)
+        let reader = try sharedReader()
         return MediaContentInfo(length: reader.plaintextLength, contentType: reader.header.contentType)
     }
 
     func read(_ range: Range<Int64>) async throws -> Data {
-        try EncryptedFileReader(url: url, keyring: keyring).read(range)
+        try sharedReader().read(range)
     }
 }
 

@@ -245,3 +245,61 @@ final class LiveSignInUITests: XCTestCase {
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
     }
 }
+
+final class SpokenControlsUITests: NeptoneUITestCase {
+    func testSpeedAndSleepTimerForPodcasts() {
+        tab("Podcasts")
+        waitFor(button("A Signal from Europa, Signals After Sundown · Episode 11, 44:02")).tap()
+        waitFor(button("Play")).tap()
+        let mini = waitFor(app.buttons["mini-player"])
+        if !app.buttons["player.playPause"].exists { mini.tap() }
+
+        let speed = waitFor(app.buttons["player.speed"])
+        XCTAssertEqual(speed.value as? String, "1×")
+        speed.tap()
+        waitFor(app.buttons["1.5×"]).tap()
+        XCTAssertEqual(app.buttons["player.speed"].value as? String, "1.5×")
+
+        let sleep = waitFor(app.buttons["player.sleepTimer"])
+        XCTAssertEqual(sleep.value as? String, "Off")
+        sleep.tap()
+        waitFor(app.buttons["15 Minutes"]).tap()
+        XCTAssertEqual(app.buttons["player.sleepTimer"].value as? String, "15 min")
+        app.buttons["player.sleepTimer"].tap()
+        waitFor(app.buttons["Off"]).tap()
+        XCTAssertEqual(app.buttons["player.sleepTimer"].value as? String, "Off")
+    }
+
+    func testAudiobookOffersEndOfChapter() {
+        tab("Audiobooks")
+        waitFor(button("Resume")).tap()
+        waitFor(app.buttons["player.sleepTimer"]).tap()
+        waitFor(app.buttons["End of Chapter"]).tap()
+        XCTAssertEqual(app.buttons["player.sleepTimer"].value as? String, "End of chapter")
+    }
+
+    func testMusicHasNoSpokenControls() {
+        waitFor(button("River Road, Juniper & Ash · Field Notes, 3:54")).tap()
+        waitFor(app.buttons["mini-player"]).tap()
+        waitFor(app.buttons["player.playPause"])
+        XCTAssertFalse(app.buttons["player.speed"].exists)
+        XCTAssertFalse(app.buttons["player.sleepTimer"].exists)
+    }
+}
+
+/// The real (non-demo) app on an empty store: no fake data, no fake account.
+@MainActor
+final class FreshInstallUITests: XCTestCase {
+    func testSignedOutShowsEmptyLibraryAndSignIn() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--isolated-store", "--lamplight"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["Not signed in"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["Artists, 12"].exists, "no demo catalog")
+        app.buttons["library.signIn"].tap()
+        XCTAssertTrue(app.navigationBars["Sign in to NeptoneD"].waitForExistence(timeout: 10))
+        app.buttons["Cancel"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["signInToNeptoneD"].waitForExistence(timeout: 10))
+    }
+}

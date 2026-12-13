@@ -20,6 +20,9 @@ actor Transport {
         case accountDisabled
         /// A renewed certificate is in use.
         case renewed(notAfter: Date)
+        /// An authenticated `/v1/me` succeeded; `serverTime` is the server's clock (HTTP `Date`).
+        /// Feeds the offline rule (`DownloadManager.noteServerContact(serverTime:)`).
+        case serverContact(serverTime: Date)
         /// The server holds a pending renewal for a key this device never had: the device key
         /// was probably copied. The operator should revoke the device; it must re-enroll.
         case renewalConflict
@@ -46,6 +49,12 @@ actor Transport {
         var status: Int
         var headers: [String: String]
         var body: Data
+
+        /// The authenticated server's clock for this response: its HTTP `Date`, which the engine
+        /// passes through as `X-Neptone-Server-Date` (a header the loopback proxy never makes
+        /// up). Nil if the server sent none. Use it for `ChangePage.serverTime` and
+        /// `MutationReceipt.serverTime`.
+        var serverTime: Date? { header("X-Neptone-Server-Date").flatMap(Transport.parseHTTPDate) }
 
         func header(_ name: String) -> String? {
             headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
@@ -268,8 +277,28 @@ actor Transport {
         return components.url!
     }
 
+    /// `GET /v1/me`. A success counts as server contact (see `Event.serverContact`).
     func me() async throws -> MeResponse {
-        try await json(MeResponse.self, Request("GET", "/v1/me"))
+        let response = try await send(Request("GET", "/v1/me"))
+        let me: MeResponse
+        do {
+            me = try JSONDecoder().decode(MeResponse.self, from: response.body)
+        } catch {
+            throw TransportError.invalidResponse("/v1/me: \(error)")
+        }
+        if let serverTime = response.serverTime {
+            broadcaster.send(.serverContact(serverTime: serverTime))
+        }
+        return me
+    }
+
+    /// RFC 9110 IMF-fixdate, e.g. `Sun, 13 Dec 2026 09:00:00 GMT`.
+    nonisolated static func parseHTTPDate(_ text: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "GMT")
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+        return formatter.date(from: text)
     }
 
     /// The server refuses an expired leaf in the handshake, so the app checks its own copy of

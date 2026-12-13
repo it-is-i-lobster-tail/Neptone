@@ -251,7 +251,7 @@ struct SyncPullTests {
         let remote = FakeRemoteAPI()
         await remote.publish((1...5).map { .track(Fixtures.track("tr_\($0)", number: $0)) })
         let contact = Recorder<Bool>()
-        let engine = SyncEngine(database: database, remote: remote, pageSize: 2, onServerContact: { await contact.append(true) })
+        let engine = SyncEngine(database: database, remote: remote, pageSize: 2, onServerContact: { _ in await contact.append(true) })
 
         let report = try await engine.pull()
 
@@ -326,5 +326,66 @@ struct SyncPullTests {
         #expect(progress[a]?.position == 111)
         #expect(progress[a]?.serverRevision == 1)
         #expect(progress[b]?.position == 999, "the unsent local write wins until push decides")
+    }
+}
+
+@Suite("Sync engine: server contact")
+struct SyncContactTests {
+    let book = MediaRef(.audiobooks, "bk_1")
+
+    func engine(_ database: AppDatabase, _ remote: FakeRemoteAPI, _ contacts: Recorder<Date>) -> SyncEngine {
+        SyncEngine(database: database, remote: remote, onServerContact: { await contacts.append($0) })
+    }
+
+    @Test func emptyOutboxIsNotContact() async throws {
+        let database = try AppDatabase.inMemory()
+        let contacts = Recorder<Date>()
+        let report = await engine(database, FakeRemoteAPI(), contacts).push()
+        #expect(report.sent == 0)
+        #expect(await contacts.values.isEmpty, "no request was made, so nothing proves the server was reached")
+    }
+
+    @Test func failedPushIsNotContact() async throws {
+        let database = try AppDatabase.inMemory()
+        let remote = FakeRemoteAPI()
+        try await StoreListeningStateRepository(database: database).saveProgress(book, position: 20, isFinished: false, sync: true)
+        await remote.failNextSends([.transientBeforeApply])
+        let contacts = Recorder<Date>()
+        _ = await engine(database, remote, contacts).push()
+        #expect(await contacts.values.isEmpty)
+    }
+
+    @Test func successfulPushReportsTheServersTime() async throws {
+        let database = try AppDatabase.inMemory()
+        let remote = FakeRemoteAPI()
+        let serverTime = Date(timeIntervalSince1970: 1_900_000_000)
+        await remote.setServerClock(serverTime)
+        try await StoreListeningStateRepository(database: database).saveProgress(book, position: 20, isFinished: false, sync: true)
+        let contacts = Recorder<Date>()
+        _ = await engine(database, remote, contacts).push()
+        #expect(await contacts.values == [serverTime])
+    }
+
+    @Test func pullReportsServerTimeAndFailedPullDoesNot() async throws {
+        let database = try AppDatabase.inMemory()
+        let remote = FakeRemoteAPI()
+        await remote.publish([.track(Fixtures.track("tr_1"))])
+        let contacts = Recorder<Date>()
+        let sync = engine(database, remote, contacts)
+        _ = try await sync.pull()
+        #expect(await contacts.values == [Date(timeIntervalSince1970: 1_800_000_000)])
+
+        await remote.setRevoked(true)
+        _ = try? await sync.pull()
+        #expect(await contacts.values.count == 1)
+    }
+
+    @Test func responseWithoutServerTimeIsNotContact() async throws {
+        let database = try AppDatabase.inMemory()
+        let remote = FakeRemoteAPI()
+        await remote.setServerClock(nil)
+        let contacts = Recorder<Date>()
+        _ = try await engine(database, remote, contacts).sync()
+        #expect(await contacts.values.isEmpty)
     }
 }

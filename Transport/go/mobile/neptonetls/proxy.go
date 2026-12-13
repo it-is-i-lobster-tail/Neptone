@@ -233,6 +233,16 @@ func startWith(sc startConfig, signer *swiftSigner, now time.Time) (*proxy, *sta
 		},
 		Transport:     p.tr,
 		FlushInterval: -1,
+		// The server's HTTP Date, copied to a header only the server can fill: the proxy's own
+		// http.Server adds a Date from the device clock when a response lacks one, and the
+		// app's offline rule must never mistake that for server time.
+		ModifyResponse: func(res *http.Response) error {
+			res.Header.Del(serverDateHeader)
+			if d := res.Header.Get("Date"); d != "" {
+				res.Header.Set(serverDateHeader, d)
+			}
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			kind := "network"
 			var ke *kindError
@@ -282,3 +292,6 @@ func itoa(i int) string {
 func isExpiredAlert(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "tls: expired certificate")
 }
+
+// serverDateHeader carries the authenticated server's Date to the app.
+const serverDateHeader = "X-Neptone-Server-Date"
