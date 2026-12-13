@@ -1,0 +1,4 @@
+internal/transport/{tls.go,pki.go,tls_test.go} and cmd/neptone-pki/main.go are
+verbatim copies from NeptoneD commit 35049b0bb4ab0c3d1850230f3c74d7611c212a40.
+run-spike.sh diffs them against /Users/brendon/repos/NeptoneD when that repo is present.
+Everything else under server/ is spike-only code.
