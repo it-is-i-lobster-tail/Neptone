@@ -152,7 +152,7 @@ struct LiveRemoteAPI: RemoteAPI {
     // MARK: Change feed
 
     /// Kinds reconciled from list routes until the feed is seen to carry them.
-    static let listReconciledKinds: Set<String> = ["book", "show", "episode", "playlist", "favourite", "book_progress", "episode_progress"]
+    static let listReconciledKinds: Set<String> = ["book", "show", "episode", "playlist", "favourite", "book_progress", "episode_progress", "book_bookmark"]
 
     /// Kind-level detection from `GET /v1/me`: a server that reports its modules in `features`
     /// implements the contract that carries each enabled module's kinds in `/v1/sync`, so those
@@ -343,6 +343,10 @@ struct LiveRemoteAPI: RemoteAPI {
             snapshot.collectionFavorites = Set(favourites.compactMap { CatalogMapping.collectionFavorite(kind: $0.kind, id: $0.id) })
             if !favourites.isEmpty, !observed.contains("favourite") { listOnly.insert("favourite") }
         }
+        if !fromFeed("book_bookmark"), let bookmarks = try await allBookmarks(books: snapshot.books) {
+            snapshot.bookmarks = bookmarks
+            if !bookmarks.isEmpty, !observed.contains("book_bookmark") { listOnly.insert("book_bookmark") }
+        }
         if !fromFeed("show") || !fromFeed("episode"), let (shows, episodes) = try await allPodcasts() {
             snapshot.shows = shows
             snapshot.episodes = episodes
@@ -438,6 +442,27 @@ struct LiveRemoteAPI: RemoteAPI {
             }
         }
         return result
+    }
+
+    /// `GET /me/bookmarks` (every kind in one response); nil when the server has no bookmarks.
+    private func allBookmarks(books: [Book]?) async throws -> [BookmarkRecord]? {
+        let (output, capture) = try await api.call { client in try await client.listBookmarks() }
+        guard case .ok(let ok) = output else {
+            if capture.status == 404 { return nil }
+            throw NeptoneAPI.failure(capture)
+        }
+        let list = try ok.body.json
+        let known = Dictionary((books ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        var records: [BookmarkRecord] = []
+        for mark in list.bookmarks {
+            let book: Book? = if let book = known[mark.bookId] { book } else { await catalog.book(mark.bookId) }
+            let start = book?.tracks.first { $0.id == mark.trackId }?.start ?? 0
+            records.append(BookmarkRecord(id: mark.id, kind: .audiobooks, itemID: mark.bookId, position: start + CatalogMapping.seconds(mark.positionMs), note: mark.label, createdAt: clock()))
+        }
+        for mark in list.episodeBookmarks ?? [] {
+            records.append(BookmarkRecord(id: mark.id, kind: .podcasts, itemID: mark.episodeId, position: CatalogMapping.seconds(mark.positionMs), note: mark.label, createdAt: clock()))
+        }
+        return records
     }
 
     private func allFavourites() async throws -> [Schemas.Favourite]? {

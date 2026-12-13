@@ -30,6 +30,15 @@ struct BookmarkTests {
         #expect(await server.bookmarkLabels()[mark.id] == "The twist")
     }
 
+    @Test func aServerWhoseFeedLacksBookmarksIsListed() async throws {
+        let legacy = FakeNeptoneServer(spokenInFeed: false)
+        let id = await legacy.addBookmark(bookID: FakeNeptoneServer.bookID, trackID: FakeNeptoneServer.bookTrackID, positionMs: 7_000, label: "Other device")
+        let dependencies = try #require(AppDependencies.fakeServer(legacy, network: ManualNetworkMonitor(.wifi), database: database))
+        #expect(await dependencies.server?.refresh() == true)
+        let mark = try #require(try await dependencies.listening.bookmarks().first)
+        #expect(mark.id == id && mark.position == 7 && mark.note == "Other device", "from GET /me/bookmarks")
+    }
+
     @Test func episodeBookmarksWork() async throws {
         let dependencies = try await connect()
         let episode = try #require(try await dependencies.podcasts.episodes().first)

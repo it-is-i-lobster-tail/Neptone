@@ -770,7 +770,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         if method == .get, Self.match(route, ["me", "bookmarks"]) != nil {
             let marks = bookmarkOrder.compactMap { bookmarks[$0] }
             return json([
-                "book_bookmarks": marks.filter { $0.kind == "book_bookmark" }.map(\.json),
+                "bookmarks": marks.filter { $0.kind == "book_bookmark" }.map(\.json),
                 "episode_bookmarks": marks.filter { $0.kind == "episode_bookmark" }.map(\.json),
             ])
         }

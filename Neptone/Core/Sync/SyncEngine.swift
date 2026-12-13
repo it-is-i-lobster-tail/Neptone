@@ -133,6 +133,25 @@ actor SyncEngine {
             for (id, playlist) in snapshot.refetchedPlaylists where !edited.contains(id) {
                 if let playlist { try playlist.save(db) } else { try db.execute(sql: "DELETE FROM playlist WHERE id = ?", arguments: [id]) }
             }
+            if let bookmarks = snapshot.bookmarks {
+                // The server's list replaces synced bookmarks; unsent ones and pending deletes stay.
+                let pendingDeletes = Set(try OutboxEntry.fetchAll(db).compactMap { entry -> String? in
+                    if case .deleteBookmark(let id) = entry.mutation { id } else { nil }
+                })
+                let listed = Set(bookmarks.map(\.id))
+                for record in try BookmarkRecord.fetchAll(db) where record.isSynced && !listed.contains(record.id) {
+                    try record.delete(db)
+                }
+                for record in bookmarks where !pendingDeletes.contains(record.id) {
+                    if var existing = try BookmarkRecord.fetchOne(db, key: record.id) {
+                        existing.position = record.position
+                        existing.note = record.note
+                        try existing.update(db)
+                    } else {
+                        try record.insert(db)
+                    }
+                }
+            }
             if let favorites = snapshot.favorites {
                 let pending = Set(try OutboxEntry.filter(Column("coalesceKey").like("favorite:%")).fetchAll(db).compactMap(\.coalesceKey))
                 func isPending(_ ref: MediaRef) -> Bool {

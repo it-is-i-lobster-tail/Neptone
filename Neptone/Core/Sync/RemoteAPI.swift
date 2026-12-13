@@ -85,6 +85,8 @@ struct AccountSnapshot: Hashable, Sendable {
     var refetchedPlaylists: [Playlist.ID: Playlist?] = [:]
     var favorites: Set<MediaRef>?
     var collectionFavorites: Set<CollectionFavorite>?
+    /// Every bookmark, from `GET /me/bookmarks`, when the feed doesn't carry them.
+    var bookmarks: [BookmarkRecord]?
     var books: [Book]?
     var shows: [Show]?
     var episodes: [Episode]?
