@@ -6,8 +6,10 @@ import (
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
+	"hash"
 	"io/fs"
 	"path/filepath"
 	"time"
@@ -34,7 +36,15 @@ type ServerBundle struct {
 	ServerRoot *x509.Certificate // root anchoring the server's own chain
 	NotAfter   time.Time         // server leaf expiry
 	Tag        [32]byte          // digest of every file read, for rotation
-	Warnings   []string          // operator-visible migration warnings
+	// CoreTag digests every file except the issuing pair: a rotation that
+	// changes only the issuing intermediate leaves it equal, and open
+	// connections need not be dropped.
+	CoreTag [32]byte
+	// ForbiddenKeys holds the SPKI SHA-256 (hex) of the server leaf and chain,
+	// every configured root and the issuing intermediate. A CSR for one of
+	// these keys is refused.
+	ForbiddenKeys map[string]bool
+	Warnings      []string // operator-visible migration warnings
 }
 
 // ServerRootPEM is the PEM of the server root that the enrollment listener
@@ -45,6 +55,19 @@ func (b *ServerBundle) ServerRootPEM() []byte {
 
 // ServerRootSHA256 is the SHA-256 of the server root's DER encoding.
 func (b *ServerBundle) ServerRootSHA256() [32]byte { return sha256.Sum256(b.ServerRoot.Raw) }
+
+// BundleError is a rejected TLS directory, with a stable reason code for logs
+// and metrics: unreadable, server_roots, client_roots, root_overlap,
+// server_certificate, issuer_incomplete or issuer_invalid.
+type BundleError struct {
+	Reason string
+	Err    error
+}
+
+func (e *BundleError) Error() string { return e.Reason + ": " + e.Err.Error() }
+func (e *BundleError) Unwrap() error { return e.Err }
+
+func rejected(reason string, e error) error { return &BundleError{reason, e} }
 
 // ResolveDir follows Kubernetes' projected volume "..data" link once so every
 // open reads one snapshot.
@@ -70,7 +93,7 @@ func optional(path string) ([]byte, bool, error) {
 // only in the three-root layout and must chain to the listener root alone.
 func LoadServerBundle(dir, name string) (*ServerBundle, error) {
 	dir = ResolveDir(dir)
-	sum := sha256.New()
+	sum, core := sha256.New(), sha256.New()
 	read := func(file string, required bool) ([]byte, error) {
 		b, ok, e := optional(filepath.Join(dir, file))
 		if e != nil {
@@ -79,9 +102,14 @@ func LoadServerBundle(dir, name string) (*ServerBundle, error) {
 		if !ok && required {
 			return nil, fs.ErrNotExist
 		}
-		_, _ = sum.Write([]byte(file))
-		_, _ = sum.Write([]byte{0, byte(len(b) >> 16), byte(len(b) >> 8), byte(len(b))})
-		_, _ = sum.Write(b)
+		for _, h := range []hash.Hash{sum, core} {
+			if h == core && (file == IssuingCAFile || file == IssuingKeyFile) {
+				continue
+			}
+			_, _ = h.Write([]byte(file))
+			_, _ = h.Write([]byte{0, byte(len(b) >> 16), byte(len(b) >> 8), byte(len(b))})
+			_, _ = h.Write(b)
+		}
 		return b, nil
 	}
 	files := map[string][]byte{}
@@ -91,15 +119,16 @@ func LoadServerBundle(dir, name string) (*ServerBundle, error) {
 	}{{CertFile, true}, {KeyFile, true}, {ServerCAFile, true}, {ListenerCAFile, false}, {OperatorCAFile, false}, {LegacyCAFile, false}, {IssuingCAFile, false}, {IssuingKeyFile, false}} {
 		b, e := read(f.name, f.required)
 		if e != nil {
-			return nil, errors.New("TLS directory: " + f.name + " unreadable")
+			return nil, rejected("unreadable", errors.New("TLS directory: "+f.name+" unreadable"))
 		}
 		files[f.name] = b
 	}
-	b := &ServerBundle{}
+	b := &ServerBundle{ForbiddenKeys: map[string]bool{}}
 	copy(b.Tag[:], sum.Sum(nil))
+	copy(b.CoreTag[:], core.Sum(nil))
 	serverRoots, e := parseRoots(files[ServerCAFile])
 	if e != nil {
-		return nil, errors.New("server-ca.pem: " + e.Error())
+		return nil, rejected("server_roots", errors.New("server-ca.pem: "+e.Error()))
 	}
 	var listener, operator, legacy []*x509.Certificate
 	for _, x := range []struct {
@@ -110,11 +139,11 @@ func LoadServerBundle(dir, name string) (*ServerBundle, error) {
 			continue
 		}
 		if *x.into, e = parseRoots(files[x.file]); e != nil {
-			return nil, errors.New(x.file + ": " + e.Error())
+			return nil, rejected("client_roots", errors.New(x.file+": "+e.Error()))
 		}
 	}
 	if b.Trust, e = NewClientTrust(listener, operator, legacy); e != nil {
-		return nil, e
+		return nil, rejected("client_roots", e)
 	}
 	if b.Trust.Legacy() {
 		if b.Trust.Split() {
@@ -126,13 +155,25 @@ func LoadServerBundle(dir, name string) (*ServerBundle, error) {
 	serverIDs := spkiSet(serverRoots)
 	for id := range serverIDs {
 		if b.Trust.has(id) {
-			return nil, errors.New("server and client roots must have distinct keys")
+			return nil, rejected("root_overlap", errors.New("server and client roots must have distinct keys"))
 		}
 	}
 	cert, chain, e := ownCertificate(filepath.Join(dir, CertFile), filepath.Join(dir, KeyFile), serverRoots, name, true, deviceURI)
 	if e != nil {
-		return nil, errors.New("server certificate: " + e.Error())
+		return nil, rejected("server_certificate", errors.New("server certificate: "+e.Error()))
 	}
+	forbid := func(certs ...*x509.Certificate) {
+		for _, c := range certs {
+			h := sha256.Sum256(c.RawSubjectPublicKeyInfo)
+			b.ForbiddenKeys[hex.EncodeToString(h[:])] = true
+		}
+	}
+	forbid(serverRoots...)
+	forbid(listener...)
+	forbid(operator...)
+	forbid(legacy...)
+	forbid(chain...)
+	forbid(cert.Leaf)
 	b.ServerRoot = chain[len(chain)-1]
 	b.NotAfter = cert.Leaf.NotAfter
 	b.Main = MainServerConfig(cert, b.Trust)
@@ -148,11 +189,12 @@ func LoadServerBundle(dir, name string) (*ServerBundle, error) {
 	switch {
 	case ic == nil && ik == nil:
 	case ic == nil || ik == nil:
-		return nil, errors.New("issuing-ca.pem and issuing-key.pem must be configured together")
+		return nil, rejected("issuer_incomplete", errors.New("issuing-ca.pem and issuing-key.pem must be configured together"))
 	default:
 		if b.Issuer, e = parseIssuer(ic, ik, b.Trust, serverRoots); e != nil {
-			return nil, errors.New("issuing intermediate: " + e.Error())
+			return nil, rejected("issuer_invalid", errors.New("issuing intermediate: "+e.Error()))
 		}
+		forbid(b.Issuer.Certificate())
 	}
 	return b, nil
 }
