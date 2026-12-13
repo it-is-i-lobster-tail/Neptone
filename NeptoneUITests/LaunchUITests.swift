@@ -255,3 +255,34 @@ final class FreshInstallUITests: XCTestCase {
         XCTAssertTrue(app.buttons["signInToNeptoneD"].waitForExistence(timeout: 10))
     }
 }
+
+/// The real repositories, sync engine and API client against the in-memory NeptoneD.
+@MainActor
+final class FakeServerUITests: XCTestCase {
+    func testLibrarySyncsFromTheServer() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--fake-server", "--lamplight"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+
+        func row(_ title: String, _ count: Int) -> XCUIElement {
+            app.descendants(matching: .any)
+                .matching(NSPredicate(format: "(label BEGINSWITH %@) AND (label CONTAINS %@ OR value CONTAINS %@)", title, "\(count)", "\(count)"))
+                .firstMatch
+        }
+        XCTAssertTrue(row("Songs", 3).waitForExistence(timeout: 15), "the three fake tracks synced")
+        XCTAssertTrue(row("Artists", 1).exists)
+
+        app.tabBars.buttons["Podcasts"].tap()
+        let episode = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Episode Two")).firstMatch
+        XCTAssertTrue(episode.waitForExistence(timeout: 10), "episodes come from the list routes")
+
+        app.tabBars.buttons["Audiobooks"].tap()
+        let author = app.buttons["Fake Author, 2 books"].firstMatch
+        XCTAssertTrue(author.waitForExistence(timeout: 10), "books come from their list route")
+        author.tap()
+        let book = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Fake Book")).firstMatch
+        XCTAssertTrue(book.waitForExistence(timeout: 10))
+    }
+}
