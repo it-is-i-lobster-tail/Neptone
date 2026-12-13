@@ -132,13 +132,14 @@ struct BookmarksPanelContent: View {
         let position = session.position
 
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Note (optional)", text: $note, axis: .vertical)
+            TextField("Note", text: $note, axis: .vertical)
                 .lineLimit(1...4)
                 .focused($isNoteFocused)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
                 .frame(minHeight: 48)
                 .listeningSurface(radius: 14, theme: theme)
+                .accessibilityLabel("Bookmark note, optional")
                 .accessibilityIdentifier("bookmarks.note")
 
             ListeningActionButton("Add Bookmark at \(formatTime(position))", icon: "bookmark") {

@@ -168,8 +168,10 @@ struct PlaylistEditorSheet: View {
                     TextField("Playlist name", text: $name)
                         .submitLabel(.done)
                         .onSubmit(commitName)
+                        .foregroundStyle(theme.foreground)
                         .accessibilityIdentifier("playlist.name")
                 }
+                .settingsRows(theme)
 
                 Section {
                     if let playlist, !playlist.items.isEmpty {
@@ -194,8 +196,10 @@ struct PlaylistEditorSheet: View {
                 } footer: {
                     if playlist?.lockedPositions.isEmpty == false {
                         Text("Songs marked as syncing can be moved or removed once your server has them.")
+                            .foregroundStyle(theme.secondary)
                     }
                 }
+                .settingsRows(theme)
 
                 Section {
                     Button("Delete Playlist", role: .destructive) {
@@ -203,7 +207,9 @@ struct PlaylistEditorSheet: View {
                     }
                     .accessibilityIdentifier("playlist.delete")
                 }
+                .settingsRows(theme)
             }
+            .settingsForm(theme)
             .environment(\.editMode, .constant(.active))
             .navigationTitle("Edit Playlist")
             .navigationBarTitleDisplayMode(.inline)
@@ -304,17 +310,21 @@ struct MediaListEditorSheet: View {
         let rows = items()
         NavigationStack {
             List {
-                if rows.isEmpty {
-                    Text(emptyMessage)
-                        .foregroundStyle(theme.secondary)
-                } else {
-                    ForEach(rows) { item in
-                        MediaEditorRow(item: item)
+                Section {
+                    if rows.isEmpty {
+                        Text(emptyMessage)
+                            .foregroundStyle(theme.secondary)
+                    } else {
+                        ForEach(rows) { item in
+                            MediaEditorRow(item: item)
+                        }
+                        .onMove(perform: move)
+                        .onDelete(perform: delete)
                     }
-                    .onMove(perform: move)
-                    .onDelete(perform: delete)
                 }
+                .settingsRows(theme)
             }
+            .settingsForm(theme)
             .environment(\.editMode, .constant(.active))
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)

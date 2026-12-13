@@ -551,5 +551,7 @@ private struct TrackRatingControl: View {
             .accessibilityIdentifier("player.rating")
         }
         .padding(.horizontal, 8)
+        // Six symbols across the narrowest iPhone: the largest sizes would overflow it.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 }

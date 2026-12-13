@@ -8,9 +8,14 @@ class NeptoneUITestCase: XCTestCase {
     override func setUp() async throws {
         continueAfterFailure = false
         app = XCUIApplication()
-        app.launchArguments = ["-useMockData", "--lamplight"]
+        app.launchArguments = ["-useMockData", Self.themeArgument]
         app.launch()
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+    }
+
+    /// `TEST_RUNNER_NEPTONE_OBSERVATORY=1 xcodebuild test …` runs the demo in the dark theme.
+    static var themeArgument: String {
+        ProcessInfo.processInfo.environment["NEPTONE_OBSERVATORY"] == "1" ? "--observatory" : "--lamplight"
     }
 
     func tab(_ name: String) {
@@ -489,5 +494,147 @@ final class SettingsPlanUITests: XCTestCase {
         app.buttons["Sign Out"].firstMatch.tap()
         XCTAssertTrue(app.staticTexts["Sign out of this server?"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "downloads on it, will be erased")).firstMatch.exists)
+    }
+}
+
+/// Playlist editing, Up Next, bookmarks, favourites and ratings on the demo catalog. Each
+/// screen is attached as a screenshot for review on both device sizes.
+final class ListeningFeaturesUITests: NeptoneUITestCase {
+    private func snap(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    private func musicLink(_ title: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", title, title + ",")).firstMatch
+    }
+
+    /// A library row (its duration is left out of the label at accessibility sizes).
+    private func row(_ prefix: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch
+    }
+
+    /// Scrolls until `element` is on screen (at accessibility text sizes rows fall below the fold).
+    @discardableResult
+    private func reveal(_ element: XCUIElement, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        _ = element.waitForExistence(timeout: 5)
+        var attempts = 0
+        while !(element.exists && element.isHittable), attempts < 12 {
+            app.swipeUp(velocity: .slow)
+            attempts += 1
+        }
+        XCTAssertTrue(element.exists && element.isHittable, "Not reachable: \(element)", file: file, line: line)
+        return element
+    }
+
+    func testPlaylistCreateEditAndDelete() {
+        let song = reveal(row("River Road, Juniper & Ash · Field Notes"))
+        song.press(forDuration: 1.2)
+        waitFor(button("Add to Playlist")).tap()
+        waitFor(button("New Playlist…")).tap()
+        let name = waitFor(app.alerts["New Playlist"].textFields.firstMatch)
+        name.typeText("Road Trip")
+        snap("playlist-new")
+        app.alerts["New Playlist"].buttons["Create"].firstMatch.tap()
+
+        app.swipeDown(velocity: .fast)
+        reveal(musicLink("Playlists")).tap()
+        reveal(app.staticTexts["Road Trip"].firstMatch).tap()
+        waitFor(app.staticTexts["River Road"].firstMatch)
+        snap("playlist-detail")
+        app.buttons["playlist.options"].tap()
+        waitFor(button("Edit Playlist")).tap()
+        let field = waitFor(app.textFields["playlist.name"])
+        snap("playlist-editor")
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.98, dy: 0.9)).tap()
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 20) + "Road Trip 2")
+        app.buttons["playlist.done"].tap()
+        waitFor(app.navigationBars["Road Trip 2"])
+
+        app.buttons["playlist.options"].tap()
+        waitFor(button("Delete Playlist")).tap()
+        waitFor(app.buttons["playlist.confirmDelete"].firstMatch).tap()
+        XCTAssertTrue(app.staticTexts["Road Trip 2"].waitForNonExistence(timeout: 5))
+    }
+
+    func testUpNextFromContextMenuAndEdit() {
+        tab("Podcasts")
+        let episode = reveal(row("A Signal from Europa, Signals After Sundown · Episode 11"))
+        episode.press(forDuration: 1.2)
+        waitFor(button("Add to Up Next"))
+        snap("episode-context-menu")
+        button("Add to Up Next").tap()
+
+        app.swipeDown(velocity: .fast)
+        let upNext = reveal(app.buttons["See all Up Next"].firstMatch)
+        snap("podcasts-up-next")
+        upNext.tap()
+        waitFor(app.navigationBars["Up Next"])
+        app.buttons["upNext.edit"].tap()
+        waitFor(app.buttons["listEditor.done"])
+        snap("up-next-editor")
+        app.buttons["listEditor.done"].tap()
+    }
+
+    func testBookmarkAnAudiobook() {
+        tab("Audiobooks")
+        reveal(button("Resume")).tap()
+        reveal(app.buttons["player.bookmarks"]).tap()
+        let note = waitFor(app.textFields["bookmarks.note"])
+        note.tap()
+        note.typeText("The orchard gate")
+        reveal(app.buttons["bookmarks.add"]).tap()
+        reveal(element(containing: "The orchard gate"))
+        snap("bookmarks-panel")
+    }
+
+    func testFavouriteAndRateTheNowPlayingSong() {
+        reveal(row("River Road, Juniper & Ash · Field Notes")).tap()
+        let mini = waitFor(app.buttons["mini-player"])
+        if !app.buttons["player.playPause"].exists { mini.tap() }
+        let favourite = reveal(app.buttons["player.favorite"])
+        favourite.tap()
+        XCTAssertEqual(app.buttons["player.favorite"].label, "Remove from Favourites")
+        let rating = app.descendants(matching: .any)["player.rating"]
+        waitFor(rating)
+        XCTAssertEqual(rating.value as? String, "Not rated")
+        rating.swipeUp()
+        snap("now-playing-music")
+        app.swipeDown(velocity: .fast)
+        app.buttons["player.close"].tap()
+
+        app.swipeDown(velocity: .fast)
+        reveal(musicLink("Favourites")).tap()
+        reveal(musicLink("Songs")).tap()
+        waitFor(app.staticTexts["River Road"].firstMatch)
+        snap("favourite-songs")
+    }
+}
+
+/// Quality pickers list the server's ladders (`/v1/me` `transcoding.profiles`).
+@MainActor
+final class QualityLadderUITests: XCTestCase {
+    func testStreamingPickerShowsTheServersProfiles() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--fake-server", NeptoneUITestCase.themeArgument]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["settings.streaming"].tap()
+        XCTAssertTrue(app.navigationBars["Streaming"].waitForExistence(timeout: 10))
+        let picker = app.buttons["streaming.music.wifi"].firstMatch
+        XCTAssertTrue(picker.waitForExistence(timeout: 10))
+        picker.tap()
+        let option = app.buttons["160 kbps · Opus"].firstMatch
+        XCTAssertTrue(option.waitForExistence(timeout: 5), "the server's ladder with its codec")
+        XCTAssertTrue(app.buttons["Lossless · FLAC"].firstMatch.exists)
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = "streaming-quality-ladder"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+        option.tap()
     }
 }
