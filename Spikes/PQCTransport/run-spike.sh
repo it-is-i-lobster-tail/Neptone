@@ -22,6 +22,8 @@ SIM_UDID="BF963E6E-E9BF-4D73-A35E-A5F158C68DF9"   # "Neptone • iPhone 13 mini"
 NEPTONED="${NEPTONED:-/Users/brendon/repos/NeptoneD}"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-go1.27.5}"
 BASE_PORT="${BASE_PORT:-8440}"
+SERVER_NAME="${SERVER_NAME:-localhost}"   # physical-device test: your Mac's mDNS name, e.g. brendons-mac.local
+BIND="${BIND:-127.0.0.1}"                 # physical-device test: your Mac's LAN IP
 
 log() { printf '\n== %s\n' "$*" >&2; }
 
@@ -51,9 +53,9 @@ gen_certs() {
   "$PKI" ca -role server -dir "$P/server-ca"
   "$PKI" ca -role client -dir "$P/client-ca"
   # Server leaf: localhost DNS SAN, serverAuth EKU.
-  "$PKI" csr -role server -name localhost -dir "$P/server-req" >/dev/null
+  "$PKI" csr -role server -name "$SERVER_NAME" -dir "$P/server-req" >/dev/null
   mkdir -p "$P/server"
-  "$PKI" sign -role server -name localhost -ca "$P/server-ca" -csr "$P/server-req/request.pem" -out "$P/server/cert.pem" -hours 168 >/dev/null
+  "$PKI" sign -role server -name "$SERVER_NAME" -ca "$P/server-ca" -csr "$P/server-req/request.pem" -out "$P/server/cert.pem" -hours 168 >/dev/null
   cp "$P/server-req/key.pem" "$P/server/key.pem"
   # A Go-generated client credential (used to cross-check CryptoKit <-> Go key formats).
   "$PKI" csr -role client -name urn:neptone:device:go-fixture -dir "$P/client-go" >/dev/null
@@ -215,7 +217,7 @@ SERVER_PID=""
 start_server() {
   log "starting spike-server (base port $BASE_PORT), log: $OUT/server.log"
   pkill -f "$BUILD/bin/spike-server" 2>/dev/null || true
-  "$BUILD/bin/spike-server" -certs "$OUT/pki" -media "$OUT/media" -pki "$BUILD/bin/neptone-pki" -port "$BASE_PORT" >"$OUT/server.log" 2>&1 &
+  "$BUILD/bin/spike-server" -certs "$OUT/pki" -media "$OUT/media" -pki "$BUILD/bin/neptone-pki" -port "$BASE_PORT" -name "$SERVER_NAME" -bind "$BIND" >"$OUT/server.log" 2>&1 &
   SERVER_PID=$!
   trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
   for _ in $(seq 1 50); do grep -q "\[strict\] listening" "$OUT/server.log" 2>/dev/null && return; sleep 0.1; done
@@ -248,7 +250,7 @@ case "$cmd" in
   certs) gen_certs ;;
   media) gen_media ;;
   xcframework) build_xcframework ;;
-  server) "$BUILD/bin/spike-server" -certs "$OUT/pki" -media "$OUT/media" -pki "$BUILD/bin/neptone-pki" -port "$BASE_PORT" ;;
+  server) "$BUILD/bin/spike-server" -certs "$OUT/pki" -media "$OUT/media" -pki "$BUILD/bin/neptone-pki" -port "$BASE_PORT" -name "$SERVER_NAME" -bind "$BIND" ;;
   test) build_go; start_server; boot_sim; run_tests "$@" ;;
   hostapp) build_go; start_server; boot_sim; run_hostapp ;;
   all) build_go; gen_certs; gen_media; build_xcframework; start_server; boot_sim; run_tests "$@"; run_hostapp ;;

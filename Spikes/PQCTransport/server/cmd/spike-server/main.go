@@ -50,6 +50,8 @@ var (
 	certs    = flag.String("certs", "", "directory produced by run-spike.sh (server/, server-ca/, client-ca/)")
 	media    = flag.String("media", "", "directory of audio fixtures")
 	pkiBin   = flag.String("pki", "", "path to neptone-pki binary for /enroll")
+	bind     = flag.String("bind", "127.0.0.1", "listen address (use the Mac's LAN IP for physical-device tests)")
+	srvName  = flag.String("name", "localhost", "server DNS name (must match the server cert's DNS SAN)")
 	basePort = flag.Int("port", 8440, "base port: enroll=base, strict=base+3, weak-kex=+4, weak-cert=+5, wrong-ca=+6, probe=+7")
 )
 
@@ -150,7 +152,7 @@ func ecdsaChain() tls.Certificate {
 	}
 	caCert, _ := x509.ParseCertificate(caDER)
 	lk, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "localhost"}, DNSNames: []string{"localhost"}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	leaf := &x509.Certificate{SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: *srvName}, DNSNames: []string{*srvName}, NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
 	der, err := x509.CreateCertificate(rand.Reader, leaf, caCert, lk.Public(), caKey)
 	if err != nil {
 		log.Fatal(err)
@@ -344,7 +346,7 @@ func serve(mode string, port int, cfg *tls.Config) {
 		ErrorLog:          log.New(os.Stderr, "["+mode+"] ", log.LstdFlags|log.Lmicroseconds),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	log.Printf("[%s] listening on https://localhost:%d", mode, port)
+	log.Printf("[%s] listening on https://%s:%d (bound %s)", mode, *srvName, port, *bind)
 	log.Fatal(srv.ListenAndServeTLS("", ""))
 }
 
@@ -357,7 +359,7 @@ func main() {
 	sroot, croot := filepath.Join(*certs, "server-ca", "ca.pem"), filepath.Join(*certs, "client-ca", "ca.pem")
 
 	// strict: NeptoneD's transport.Load, unchanged.
-	strict, err := transport.Load(scert, skey, sroot, croot, "localhost", true)
+	strict, err := transport.Load(scert, skey, sroot, croot, *srvName, true)
 	if err != nil {
 		log.Fatalf("transport.Load: %v", err)
 	}
@@ -369,7 +371,7 @@ func main() {
 	weakCert := &tls.Config{MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}, Certificates: []tls.Certificate{ec}, SessionTicketsDisabled: true, NextProtos: []string{"http/1.1"}, ClientAuth: tls.RequestClientCert}
 	classic := &tls.Config{MinVersion: tls.VersionTLS12, CurvePreferences: []tls.CurveID{tls.X25519}, Certificates: []tls.Certificate{ec}, NextProtos: []string{"http/1.1"}, ClientAuth: tls.RequestClientCert}
 
-	other, err := transport.Fixture("localhost", true)
+	other, err := transport.Fixture(*srvName, true)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -377,7 +379,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	wrongCA := transport.Config(otherCert, strict.ClientCAs, "localhost", true)
+	wrongCA := transport.Config(otherCert, strict.ClientCAs, *srvName, true)
 
 	probe := strict.Clone()
 	probe.CurvePreferences = nil
@@ -389,7 +391,7 @@ func main() {
 		m := http.NewServeMux()
 		m.HandleFunc("POST /enroll", enroll)
 		m.Handle("/", mux("plain"))
-		addr := fmt.Sprintf("127.0.0.1:%d", *basePort)
+		addr := fmt.Sprintf("%s:%d", *bind, *basePort)
 		log.Printf("[enroll] listening on http://%s (spike-only)", addr)
 		log.Fatal(http.ListenAndServe(addr, m))
 	}()

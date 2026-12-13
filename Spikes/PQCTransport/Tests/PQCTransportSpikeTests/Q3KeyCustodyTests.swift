@@ -44,7 +44,7 @@ final class Q3KeyCustodyTests: XCTestCase {
     }
 
     func testQ3c_SecureEnclaveMLDSA65Surface() throws {
-        Spike.log("Q3c SecureEnclave.isAvailable=\(SecureEnclave.isAvailable) (simulator has no SEP)")
+        Spike.log("Q3c SecureEnclave.isAvailable=\(SecureEnclave.isAvailable) (simulator)")
         do {
             let k = try SecureEnclave.MLDSA65.PrivateKey()
             let sig = try k.signature(for: Data("x".utf8))

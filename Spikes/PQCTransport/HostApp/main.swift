@@ -4,7 +4,7 @@
 // persistence with an app identity, and the loopback proxy while backgrounded.
 //
 // Launch arguments: ats | full-audio | full-silent. Results go to stdout as
-// "HOST ..." lines and to $SPIKE_OUT/host-<mode>.log.
+// "HOST ..." lines and to Documents/host-<mode>.log in the app container.
 import AVFoundation
 import CryptoKit
 import Security
@@ -17,6 +17,10 @@ let env = ProcessInfo.processInfo.environment
 let outDir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
 let mode = CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("-") }) ?? "ats"
 let base = Int(env["SPIKE_BASE_PORT"] ?? "8440")!
+// Physical-device runs: set SPIKE_HOST (Mac LAN IP or name) and SPIKE_SERVER_NAME
+// (the server cert's DNS SAN) in the Xcode scheme's environment.
+let host = env["SPIKE_HOST"] ?? "127.0.0.1"
+let serverName = env["SPIKE_SERVER_NAME"] ?? "localhost"
 let logURL = outDir.appendingPathComponent("host-\(mode).log")
 
 func hostLog(_ s: String) {
@@ -47,7 +51,7 @@ final class Runner {
     func atsProbe() async {
         let ats = Bundle.main.object(forInfoDictionaryKey: "NSAppTransportSecurity") ?? "none"
         hostLog("Info.plist NSAppTransportSecurity=\(ats)")
-        for host in ["127.0.0.1", "localhost"] {
+        for host in [host, "localhost"] {
             var r = URLRequest(url: URL(string: "http://\(host):\(base)/media/aac_lc.m4a")!)
             r.setValue("bytes=0-1", forHTTPHeaderField: "Range")
             do {
@@ -55,7 +59,7 @@ final class Runner {
                 hostLog("ATS URLSession http://\(host):\(base) -> HTTP \((resp as! HTTPURLResponse).statusCode)")
             } catch { hostLog("ATS URLSession http://\(host):\(base) -> \(describe(error))") }
         }
-        let item = AVPlayerItem(url: URL(string: "http://127.0.0.1:\(base)/media/aac_lc.m4a")!)
+        let item = AVPlayerItem(url: URL(string: "http://\(host):\(base)/media/aac_lc.m4a")!)
         let p = AVPlayer(playerItem: item)
         p.play()
         let ok = await waitPlaying(p, 8)
@@ -87,12 +91,12 @@ final class Runner {
             let key = try keyCustody()
             let uri = "urn:neptone:device:host-app"
             let csr = try CSRBuilder.deviceCSR(uri: uri, signer: key)
-            var req = URLRequest(url: URL(string: "http://127.0.0.1:\(base)/enroll?name=\(uri)")!)
+            var req = URLRequest(url: URL(string: "http://\(host):\(base)/enroll?name=\(uri)")!)
             req.httpMethod = "POST"; req.httpBody = Data(CSRBuilder.pem(csr, type: "CERTIFICATE REQUEST").utf8)
             let (d, _) = try await URLSession.shared.data(for: req)
             guard let leaf = CSRBuilder.derBlocks(fromPEM: String(decoding: d, as: UTF8.self)).first else { hostLog("enroll failed: \(String(decoding: d, as: UTF8.self))"); return }
             let roots = String(decoding: Data(base64Encoded: env["SPIKE_SERVER_CA_B64"] ?? "") ?? Data(), as: UTF8.self)
-            let t = try NeptoneTransport(.init(upstream: "127.0.0.1:\(base + 3)", serverName: "localhost", serverRootsPEM: roots, clientChainDER: [leaf]), signer: key)
+            let t = try NeptoneTransport(.init(upstream: "\(host):\(base + 3)", serverName: serverName, serverRootsPEM: roots, clientChainDER: [leaf]), signer: key)
             transport = t
             let (hd, _) = try await URLSession.shared.data(for: t.request("/api/hello"))
             hostLog("transport up on 127.0.0.1:\(t.port) (go \(NeptoneTransport.goVersion)); /api/hello -> \(String(decoding: hd, as: UTF8.self).trimmingCharacters(in: .newlines))")
