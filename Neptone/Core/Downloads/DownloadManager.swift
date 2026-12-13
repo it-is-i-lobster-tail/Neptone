@@ -10,8 +10,9 @@ import GRDB
 ///   the Keychain master key. Plaintext never touches the disk.
 /// * Every finished file is checked against the server's SHA-256; a mismatch deletes the file
 ///   and fetches it again, up to `maxVerificationAttempts` times.
-/// * The Wi-Fi-only switch, storage cap and free-space reserve hold items in
-///   `waitingForWiFi` / `waitingForStorage` until conditions change.
+/// * Each kind's "Download over Cellular" choice, the storage cap and the free-space reserve
+///   hold items in `waitingForWiFi` / `waitingForStorage` until conditions change; on
+///   cellular only the kinds that are Wi-Fi only wait (and pause if already downloading).
 /// * Files are erased when the device is signed out or revoked, and when the server deletes
 ///   or withdraws an item (`purge`).
 actor DownloadManager: DownloadsRepository {
@@ -118,7 +119,7 @@ actor DownloadManager: DownloadsRepository {
         let settings = settings()
         let status = network.current()
         let now = clock.now()
-        let profile = settings.profile(for: request.ref.kind, onCellular: status.isExpensive && !settings.wifiOnly)
+        let profile = settings.profile(for: request.ref.kind, onCellular: status.isExpensive && settings.downloadsOverCellular(request.ref.kind))
         func newRecord(_ ref: MediaRef, audioVersion: AudioVersion, group: DownloadGroup?, partCount: Int = 0) -> DownloadRecord {
             DownloadRecord(
                 ref: ref, title: request.title, profile: profile,
@@ -242,7 +243,7 @@ actor DownloadManager: DownloadsRepository {
     func updateSettings(_ settings: DownloadSettings) {
         try? database.setCodable(settings, for: .downloadSettings)
         // Stop anything the new settings forbid; let anything they now allow continue.
-        if settings.wifiOnly && network.current().isExpensive { holdForWiFi() }
+        holdForWiFi(settings)
         schedule(retryStorage: true)
         broadcaster.send()
     }
@@ -353,7 +354,7 @@ actor DownloadManager: DownloadsRepository {
         for var record in records where record.partCount == 0 && (record.state == .queued || record.state == .waitingForWiFi) {
             guard tasks[record.ref] == nil else { continue }
             guard status.isReachable else { continue }
-            if settings.wifiOnly && status.isExpensive {
+            if settings.waitsForWiFi(record.ref.kind, on: status) {
                 if record.state != .waitingForWiFi {
                     record.state = .waitingForWiFi
                     save(record)
@@ -371,19 +372,21 @@ actor DownloadManager: DownloadsRepository {
     }
 
     private func networkChanged() {
-        if settings().wifiOnly && network.current().isExpensive { holdForWiFi() }
+        holdForWiFi(settings())
         schedule()
     }
 
-    private func holdForWiFi() {
-        for (ref, task) in tasks {
+    /// Pauses in-flight transfers of every kind that may not download on the current network.
+    private func holdForWiFi(_ settings: DownloadSettings) {
+        let status = network.current()
+        for (ref, task) in tasks where settings.waitsForWiFi(ref.kind, on: status) {
             task.cancel()
+            tasks[ref] = nil
             if var record = record(ref) {
                 record.state = .waitingForWiFi
                 save(record)
             }
         }
-        tasks.removeAll()
     }
 
     // MARK: Transfer

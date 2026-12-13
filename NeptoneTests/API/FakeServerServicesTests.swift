@@ -278,11 +278,13 @@ struct StreamingProfileTests {
         #expect(ladders.ladder(for: .podcasts) == [.original, AudioProfile("64"), AudioProfile("32")])
         #expect(ladders.ladder(for: .music) == nil, "no ladder: the fixed choices")
 
-        // A download cellular profile from the music ladder maps to the spoken ladder.
+        // Each kind has its own cellular choice from its own ladder.
         var downloads = DownloadSettings()
-        downloads.profileChoices["cellular"] = AudioProfile("160")
+        downloads.profileChoices["cellular.music"] = AudioProfile("160")
+        downloads.profileChoices["cellular.podcasts"] = AudioProfile("32")
         #expect(downloads.profile(for: .music, onCellular: true) == AudioProfile("160"))
-        #expect(downloads.profile(for: .podcasts, onCellular: true) == AudioProfile("64"))
+        #expect(downloads.profile(for: .podcasts, onCellular: true) == AudioProfile("32"))
+        #expect(downloads.profile(for: .audiobooks, onCellular: true) == AudioQuality.low.profile(for: .audiobooks))
     }
 
     @Test func booksStreamTheirTrackAndUnknownOffersFallBackToTheOriginal() async throws {

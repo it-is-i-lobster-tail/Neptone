@@ -134,9 +134,6 @@ struct DownloadSettingsScreen: View {
 
         Form {
             Section {
-                Toggle(isOn: Binding(get: { model.settings.wifiOnly }, set: { value in model.update { $0.wifiOnly = value } })) {
-                    SettingsLabel("Download on Wi-Fi Only", symbol: "wifi")
-                }
                 Picker(selection: Binding(get: { model.settings.storageCapBytes }, set: { value in model.update { $0.storageCapBytes = value } })) {
                     ForEach(DownloadSettings.storageCapChoices, id: \.self) { cap in
                         Text(ByteCount.capTitle(cap)).tag(cap)
@@ -150,20 +147,10 @@ struct DownloadSettingsScreen: View {
             }
             .settingsRows(theme)
 
-            Section {
-                profilePicker("Music", symbol: "music.note", kind: .music, key: "music", keyPath: \.musicProfile)
-                profilePicker("Podcasts", symbol: "mic", kind: .podcasts, key: "podcasts", keyPath: \.podcastProfile)
-                profilePicker("Audiobooks", symbol: "book", kind: .audiobooks, key: "audiobooks", keyPath: \.audiobookProfile)
-                profilePicker("On Cellular", symbol: "antenna.radiowaves.left.and.right", kind: .music, key: "cellular", keyPath: \.cellularProfile)
-            } header: {
-                Text("Download Quality")
-            } footer: {
-                Text("On Cellular applies to every kind when Wi-Fi Only is off.")
-                    .foregroundStyle(theme.secondary)
-            }
-            .settingsRows(theme)
+            kindSection(.music, theme: theme)
 
             Section {
+                kindRows(.podcasts)
                 Toggle(isOn: Binding(get: { model.settings.autoDownloadNewEpisodes }, set: { value in model.update { $0.autoDownloadNewEpisodes = value } })) {
                     SettingsLabel("Auto-Download New Episodes", symbol: "arrow.down.circle.dotted")
                 }
@@ -180,12 +167,14 @@ struct DownloadSettingsScreen: View {
                     }
                 }
             } header: {
-                Text("Podcasts")
+                Text(MediaKind.podcasts.title)
             } footer: {
-                Text("New episodes of the shows you follow download when they appear\(model.settings.wifiOnly ? ", on Wi-Fi" : "").")
+                Text("\(cellularFooter(.podcasts)) New episodes of the shows you follow download when they appear\(model.settings.downloadsOverCellular(.podcasts) ? "" : ", on Wi-Fi").")
                     .foregroundStyle(theme.secondary)
             }
             .settingsRows(theme)
+
+            kindSection(.audiobooks, theme: theme)
 
             Section {
                 ForEach(MediaKind.allCases) { kind in
@@ -247,8 +236,43 @@ struct DownloadSettingsScreen: View {
         }
     }
 
-    private func profilePicker(_ title: String, symbol: String, kind: MediaKind, key: String, keyPath: WritableKeyPath<DownloadSettings, AudioQuality>) -> some View {
-        QualityPicker(
+    private func kindSection(_ kind: MediaKind, theme: NeptoneTheme) -> some View {
+        Section {
+            kindRows(kind)
+        } header: {
+            Text(kind.title)
+        } footer: {
+            Text(cellularFooter(kind))
+                .foregroundStyle(theme.secondary)
+        }
+        .settingsRows(theme)
+    }
+
+    /// A kind's download quality, its "Download over Cellular" switch and, when that is on,
+    /// its cellular quality.
+    @ViewBuilder
+    private func kindRows(_ kind: MediaKind) -> some View {
+        profilePicker("Download Quality", symbol: "dial.medium", kind: kind, onCellular: false)
+        let overCellular = DownloadSettings.overCellularKeyPath(for: kind)
+        Toggle(isOn: Binding(get: { model.settings[keyPath: overCellular] }, set: { value in model.update { $0[keyPath: overCellular] = value } })) {
+            SettingsLabel("Download over Cellular", symbol: "antenna.radiowaves.left.and.right")
+        }
+        .accessibilityIdentifier("downloads.cellular.\(kind.rawValue)")
+        if model.settings[keyPath: overCellular] {
+            profilePicker("Cellular Quality", symbol: "cellularbars", kind: kind, onCellular: true)
+        }
+    }
+
+    private func cellularFooter(_ kind: MediaKind) -> String {
+        model.settings.downloadsOverCellular(kind)
+            ? "Downloads over cellular use the cellular quality."
+            : "Downloads wait for Wi-Fi while you are on cellular."
+    }
+
+    private func profilePicker(_ title: String, symbol: String, kind: MediaKind, onCellular: Bool) -> some View {
+        let keyPath = DownloadSettings.qualityKeyPath(for: kind, onCellular: onCellular)
+        let key = DownloadSettings.profileKey(for: kind, onCellular: onCellular)
+        return QualityPicker(
             title: title, symbol: symbol, kind: kind, ladders: ladders,
             quality: Binding(get: { model.settings[keyPath: keyPath] }, set: { value in model.update { $0[keyPath: keyPath] = value } }),
             profile: Binding(get: { model.settings.profileChoices[key] }, set: { value in model.update { $0.profileChoices[key] = value } }),

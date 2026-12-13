@@ -133,8 +133,8 @@ struct DownloadManagerTests {
         let data = DownloadFixtures.bytes(20_000)
         let harness = try DownloadHarness(content: [song: data], network: .cellular)
         var settings = await harness.manager.settings()
-        settings.wifiOnly = false
-        settings.cellularProfile = .low
+        settings.musicOverCellular = true
+        settings.musicCellularProfile = .low
         await harness.manager.updateSettings(settings)
         try await harness.manager.enqueue(DownloadFixtures.request(song))
         #expect(await harness.wait { $0.first?.state == .completed })
@@ -152,6 +152,55 @@ struct DownloadManagerTests {
         harness.network.set(.wifi)
         #expect(await harness.wait { $0.first?.state == .completed })
         #expect(try await harness.decrypted(book) == data)
+    }
+
+    @Test func cellularGatesEachKindByItsOwnSetting() async throws {
+        let harness = try DownloadHarness(content: [song: DownloadFixtures.bytes(20_000), episode: DownloadFixtures.bytes(20_000)], network: .cellular)
+        var settings = await harness.manager.settings()
+        settings.musicOverCellular = true
+        await harness.manager.updateSettings(settings)
+        try await harness.manager.enqueue(DownloadFixtures.request(song))
+        try await harness.manager.enqueue(DownloadFixtures.request(episode))
+        #expect(await harness.wait { records in
+            records.first { $0.ref == song }?.state == .completed && records.first { $0.ref == episode }?.state == .waitingForWiFi
+        })
+        #expect(await harness.record(episode)?.receivedBytes == 0, "a Wi-Fi-only kind fetches nothing on cellular")
+
+        // Turning podcasts on starts the waiting episode without a network change.
+        settings.podcastsOverCellular = true
+        await harness.manager.updateSettings(settings)
+        #expect(await harness.wait { $0.first { $0.ref == episode }?.state == .completed })
+    }
+
+    @Test func switchingToCellularPausesOnlyWiFiOnlyKinds() async throws {
+        let bookData = DownloadFixtures.bytes(400_000)
+        let harness = try DownloadHarness(content: [book: bookData, song: DownloadFixtures.bytes(400_000)], chunkDelay: .milliseconds(5))
+        var settings = await harness.manager.settings()
+        settings.musicOverCellular = true
+        await harness.manager.updateSettings(settings)
+        try await harness.manager.enqueue(DownloadFixtures.request(book))
+        try await harness.manager.enqueue(DownloadFixtures.request(song))
+        #expect(await harness.wait { records in records.count == 2 && records.allSatisfy { $0.receivedBytes > 0 } })
+
+        harness.network.set(.cellular)
+        #expect(await harness.wait { records in
+            records.first { $0.ref == book }?.state == .waitingForWiFi && records.first { $0.ref == song }?.state == .completed
+        })
+        harness.network.set(.wifi)
+        #expect(await harness.wait { $0.first { $0.ref == book }?.state == .completed })
+        #expect(try await harness.decrypted(book) == bookData)
+    }
+
+    @Test func turningCellularOffPausesThatKindsTransfer() async throws {
+        let harness = try DownloadHarness(content: [book: DownloadFixtures.bytes(400_000)], network: .cellular, chunkDelay: .milliseconds(5))
+        var settings = await harness.manager.settings()
+        settings.audiobooksOverCellular = true
+        await harness.manager.updateSettings(settings)
+        try await harness.manager.enqueue(DownloadFixtures.request(book))
+        #expect(await harness.wait { ($0.first?.receivedBytes ?? 0) > 0 })
+        settings.audiobooksOverCellular = false
+        await harness.manager.updateSettings(settings)
+        #expect(await harness.wait { $0.first?.state == .waitingForWiFi })
     }
 
     @Test func storageCapHoldsDownloadsUntilRaised() async throws {
@@ -179,7 +228,8 @@ struct DownloadManagerTests {
     @Test func settingsPersist() async throws {
         let harness = try DownloadHarness(content: [:])
         var settings = DownloadSettings()
-        settings.wifiOnly = false
+        settings.podcastsOverCellular = true
+        settings.audiobookCellularProfile = .standard
         settings.audiobookProfile = .original
         settings.storageCapBytes = 5 * 1_024 * 1_024 * 1_024
         await harness.manager.updateSettings(settings)
