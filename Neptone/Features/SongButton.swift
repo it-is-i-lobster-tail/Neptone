@@ -47,25 +47,16 @@ private struct SongActions: View {
         }
         .disabled(!session.canQueueSong(item))
 
-        Menu {
-            ForEach(session.playlists) { playlist in
-                let containsSong = playlist.items.contains { $0.id == item.id }
+        AddToPlaylistMenu(items: [item])
 
-                Button {
-                    session.add(item, toPlaylist: playlist.id)
-                } label: {
-                    if containsSong {
-                        Label(playlist.title, systemImage: "checkmark")
-                    } else {
-                        Text(playlist.title)
-                    }
-                }
-                .disabled(containsSong)
-            }
+        let isFavorite = session.libraryModel.isFavorite(item)
+        Button {
+            session.libraryModel.toggleFavorite(item)
         } label: {
-            Label("Add to Playlist", systemImage: "music.note.list")
+            Label(isFavorite ? "Remove from Favourites" : "Favourite", systemImage: isFavorite ? "heart.slash" : "heart")
         }
-        .disabled(session.playlists.isEmpty)
+
+        DownloadMenuButton(item: item)
 
         Button {
             router.openMusicLibrary(.index(.artist(item.creator)), isMusicTabVisible: showMusic)

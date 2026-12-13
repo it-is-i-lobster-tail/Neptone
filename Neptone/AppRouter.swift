@@ -28,11 +28,31 @@ final class AppRouter {
         didSet { pruneLibraryRoutes(in: .settings, depth: settingsPath.count) }
     }
     var sheet: AppSheet?
+    /// "New Playlist…": the name prompt shows over whatever is on top.
+    var newPlaylist: NewPlaylistRequest?
+    /// The playlist editor shows its own errors while it's open.
+    var isEditingPlaylist = false
 
     @ObservationIgnored private var libraryRoutes: [AppTab: [Int: LibraryRoute]] = [:]
 
     func openPlayer() {
         sheet = .player
+    }
+
+    /// Settings › NeptoneD with the sign-in sheet open.
+    func openSignIn() {
+        selectedTab = .settings
+        var path = NavigationPath()
+        path.append(SettingsPage.account(opensSignIn: true))
+        settingsPath = path
+    }
+
+    /// A Settings page, from elsewhere in the app (the library's sync status line).
+    func openSettings(_ page: SettingsPage) {
+        selectedTab = .settings
+        var path = NavigationPath()
+        path.append(page)
+        settingsPath = path
     }
 
     func dismissPlayer() {

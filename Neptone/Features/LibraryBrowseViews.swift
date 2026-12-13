@@ -48,6 +48,7 @@ struct LibraryBrowsePage<Content: View>: View {
 
 struct LibraryIndexScreen: View {
     @Environment(ListeningSession.self) private var session
+    @Environment(AppRouter.self) private var router
     @State private var isSeriesExpanded = true
     @State private var isStandaloneExpanded = true
 
@@ -62,12 +63,16 @@ struct LibraryIndexScreen: View {
                 let links = catalog.links(in: index)
 
                 if links.isEmpty {
-                    ListeningEmptyState("Nothing here yet", systemImage: "tray")
+                    if index == .playlists {
+                        ListeningEmptyState("No playlists yet", systemImage: "music.note.list", message: "Tap + to make one, or choose Add to Playlist from a song or album.")
+                    } else {
+                        ListeningEmptyState("Nothing here yet", systemImage: "tray")
+                    }
                 } else {
                     switch index {
                     case .albums, .artist:
                         LibraryGrid(links: links)
-                    case .artists, .playlists:
+                    case .artists, .playlists, .favorites:
                         LibraryLinkRows(links: links)
                     case .author:
                         authorGroups(links)
@@ -80,6 +85,23 @@ struct LibraryIndexScreen: View {
                     term: term,
                     source: catalog.source(for:)
                 )
+            }
+        }
+        .toolbar {
+            if index == .playlists {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        router.newPlaylist = NewPlaylistRequest(items: [])
+                    } label: {
+                        Label("New Playlist", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("playlist.new")
+                }
+            }
+            if case .artist(let name) = index, kind == .music, let id = catalog.artistID(named: name) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    FavoriteToolbarButton(favorite: CollectionFavorite(collection: .artist, id: id), noun: "Artist")
+                }
             }
         }
     }
@@ -149,6 +171,9 @@ private struct AuthorBookGroup: View {
 
 struct LibraryCollectionScreen: View {
     @Environment(ListeningSession.self) private var session
+    @Environment(\.dependencies) private var dependencies
+    @State private var downloads = DownloadsModel()
+    @State private var isEditingUpNext = false
 
     let collection: LibraryCollection
     let kind: MediaKind
@@ -167,23 +192,82 @@ struct LibraryCollectionScreen: View {
                         title: title,
                         summary: summary,
                         creatorItem: showsCreator ? first : nil,
-                        artwork: collection == .upNext ? nil : first.artwork,
+                        artwork: collection == .upNext || collection == .newEpisodes ? nil : first.artwork,
                         symbol: collection.previewSymbol,
                         play: canPlayCollection ? {
                             session.play(first, queue: collection.upcomingItems(after: first, in: items))
                         } : nil
                     )
                 }
-                LibraryMediaRows(items: items, source: { _ in collection })
+                LibraryMediaRows(items: items, source: { _ in collection }, downloads: downloadGroup(catalog) == nil ? nil : downloads)
             } else {
                 ListeningEmptyState("Nothing here yet", systemImage: "tray")
             }
+        }
+        .toolbar {
+            if let id = catalog.albumID(of: collection) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    FavoriteToolbarButton(favorite: CollectionFavorite(collection: .album, id: id), noun: "Album")
+                }
+            }
+            if let group = downloadGroup(catalog), !items.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    CollectionDownloadMenu(items: items, group: group, model: downloads)
+                }
+            }
+            if case .playlist(let id) = collection, catalog.playlists.contains(where: { $0.id == id }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    PlaylistToolbarMenu(playlistID: id)
+                }
+            }
+            if case .channel(let name) = collection, let show = session.libraryModel.shows.first(where: { $0.title == name }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(show.isFollowed ? "Following" : "Follow") {
+                        session.libraryModel.setFollowing(show.id, !show.isFollowed)
+                    }
+                    .accessibilityLabel(show.isFollowed ? "Unfollow \(name)" : "Follow \(name)")
+                    .accessibilityValue(show.isFollowed ? "Following" : "Not following")
+                    .accessibilityIdentifier("show.follow")
+                }
+            }
+            if collection == .upNext, !items.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Edit") { isEditingUpNext = true }
+                        .accessibilityLabel("Edit Up Next")
+                        .accessibilityIdentifier("upNext.edit")
+                }
+            }
+        }
+        .task { await downloads.bind(dependencies.downloads) }
+        .sheet(isPresented: $isEditingUpNext) {
+            MediaListEditorSheet(
+                title: "Up Next",
+                emptyMessage: "Up Next is empty.",
+                items: { session.upNextItems },
+                move: { session.moveUpNext(from: $0, to: $1) },
+                delete: { offsets in
+                    let items = session.upNextItems
+                    for index in offsets where items.indices.contains(index) { session.removeFromUpNext(items[index]) }
+                }
+            )
+        }
+    }
+
+    /// Albums and playlists download as the server's `album` / `playlist` downloads.
+    private func downloadGroup(_ catalog: LibraryCatalog) -> DownloadGroup? {
+        switch collection {
+        case .album:
+            catalog.albumID(of: collection).map { DownloadGroup(kind: .album, id: $0) }
+        case .playlist(let id):
+            DownloadGroup(kind: .playlist, id: id, revision: catalog.playlists.first { $0.id == id }?.revision)
+        default:
+            nil
         }
     }
 
     private var canPlayCollection: Bool {
         switch collection {
-        case .album, .playlist, .channel, .upNext: true
+        case .album, .playlist, .favoriteSongs, .channel, .upNext, .newEpisodes, .recentlyAdded, .continueListening: true
         default: false
         }
     }
@@ -197,12 +281,14 @@ struct LibraryCollectionScreen: View {
 
     private func collectionSummary(count: Int) -> String? {
         switch collection {
-        case .album, .playlist:
+        case .album, .playlist, .favoriteSongs:
             countLabel(count, singular: "song")
-        case .channel, .upNext:
+        case .channel, .upNext, .newEpisodes:
             countLabel(count, singular: "episode")
         case .series:
             countLabel(count, singular: "book")
+        case .recentlyAdded(let kind), .continueListening(let kind):
+            countLabel(count, singular: kind.itemNoun)
         case .songs, .single:
             nil
         }
@@ -216,7 +302,7 @@ private struct LibraryCollectionHeader: View {
     let title: String
     let summary: String
     let creatorItem: MediaItem?
-    let artwork: String?
+    let artwork: ArtworkRef?
     let symbol: String
     let play: (() -> Void)?
 
@@ -228,7 +314,7 @@ private struct LibraryCollectionHeader: View {
 
         layout {
             if let artwork {
-                MediaCover(name: artwork, radius: 12)
+                MediaCover(artwork: artwork, radius: 12)
                     .frame(width: 86, height: 86)
             } else {
                 Image(systemName: symbol)
@@ -373,6 +459,7 @@ struct LibrarySearchResults: View {
 }
 
 struct LibraryGrid: View {
+    @Environment(ListeningSession.self) private var session
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -389,7 +476,7 @@ struct LibraryGrid: View {
                 NavigationLink(value: link.route) {
                     VStack(alignment: .leading, spacing: 7) {
                         if let artwork = link.artwork {
-                            MediaCover(name: artwork, radius: 10)
+                            MediaCover(artwork: artwork, radius: 10)
                         }
 
                         VStack(alignment: .leading, spacing: 3) {
@@ -412,6 +499,17 @@ struct LibraryGrid: View {
                     .accessibilityElement(children: .combine)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    if case .collection(let collection) = link.route, case .album = collection {
+                        let songs = LibraryCatalog(session: session, kind: .music).items(in: collection)
+                        Button {
+                            if let first = songs.first { session.playSong(first, queue: Array(songs.dropFirst())) }
+                        } label: {
+                            Label("Play Album", systemImage: "play")
+                        }
+                        AddToPlaylistMenu(items: songs)
+                    }
+                }
             }
         }
     }
@@ -432,7 +530,7 @@ struct LibraryLinkRows: View {
                 HStack(spacing: 12) {
                     if !dynamicTypeSize.isAccessibilitySize {
                         if let artwork = link.artwork {
-                            MediaCover(name: artwork, radius: 7)
+                            MediaCover(artwork: artwork, radius: 7)
                                 .frame(width: 35, height: 35)
                         } else if let icon = link.icon {
                             Image(systemName: icon)
@@ -452,18 +550,22 @@ struct LibraryLinkRows: View {
                                 .font(.caption)
                                 .foregroundStyle(theme.secondary)
                         }
-                    }
-                    .multilineTextAlignment(.leading)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    if !dynamicTypeSize.isAccessibilitySize {
-                        if let count = link.count {
+                        // At accessibility sizes the count moves under the title.
+                        if dynamicTypeSize.isAccessibilitySize, let count = link.count {
                             Text(count, format: .number)
                                 .font(.subheadline.monospacedDigit())
                                 .foregroundStyle(theme.secondary)
                         }
-                        LibraryChevron()
                     }
+                    .multilineTextAlignment(.leading)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                    if !dynamicTypeSize.isAccessibilitySize, let count = link.count {
+                        Text(count, format: .number)
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(theme.secondary)
+                    }
+                    LibraryChevron()
                 }
                 .padding(.horizontal, 13)
                 .padding(.vertical, 8)
@@ -485,6 +587,8 @@ struct LibraryMediaRows: View {
     var currentItem: MediaItem?
     var clearQuery: (() -> Void)?
     var compact = false
+    /// Shows each track's download state (album and playlist screens).
+    var downloads: DownloadsModel?
 
     var body: some View {
         LibraryGroupedRows(items, dividerInset: 10) { item in
@@ -503,6 +607,9 @@ struct LibraryMediaRows: View {
                     mediaLabel(for: item, in: collection)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    SpokenItemActions(item: item)
+                }
             }
         }
     }
@@ -518,8 +625,59 @@ struct LibraryMediaRows: View {
             context: searchTerm.flatMap { item.matchingChapter(inLibrarySearch: $0) },
             usesCollectionSubtitle: searchTerm == nil,
             compact: compact,
-            isPlaying: isPlaying
+            isPlaying: isPlaying,
+            download: downloads?.record(for: item.ref)
         )
+    }
+}
+
+/// Heart in the navigation bar for an album or artist.
+private struct FavoriteToolbarButton: View {
+    @Environment(ListeningSession.self) private var session
+
+    let favorite: CollectionFavorite
+    let noun: String
+
+    var body: some View {
+        let isFavorite = session.libraryModel.isFavorite(favorite)
+        Button {
+            session.libraryModel.toggleFavorite(favorite)
+        } label: {
+            Image(systemName: isFavorite ? "heart.fill" : "heart")
+        }
+        .accessibilityLabel(isFavorite ? "Remove \(noun) from Favourites" : "Favourite \(noun)")
+        .accessibilityIdentifier("favorite-\(favorite.collection.rawValue)")
+    }
+}
+
+/// Download or remove a whole album or playlist; each track keeps its own record.
+private struct CollectionDownloadMenu: View {
+    let items: [MediaItem]
+    let group: DownloadGroup
+    let model: DownloadsModel
+
+    var body: some View {
+        let downloaded = items.filter { model.record(for: $0.ref) != nil }
+        let noun = group.kind == .album ? "Album" : "Playlist"
+        Menu {
+            if downloaded.count < items.count {
+                Button {
+                    model.download(items, as: group)
+                } label: {
+                    Label("Download \(noun)", systemImage: "arrow.down.circle")
+                }
+            }
+            if !downloaded.isEmpty {
+                Button(role: .destructive) {
+                    downloaded.forEach { model.remove($0.ref) }
+                } label: {
+                    Label("Remove Downloads", systemImage: "trash")
+                }
+            }
+        } label: {
+            Image(systemName: downloaded.count == items.count ? "arrow.down.circle.fill" : "arrow.down.circle")
+        }
+        .accessibilityLabel("\(noun) Downloads")
     }
 }
 
@@ -567,6 +725,7 @@ private struct LibraryMediaLabel: View {
     let usesCollectionSubtitle: Bool
     let compact: Bool
     let isPlaying: Bool
+    var download: DownloadRecord?
 
     private var subtitle: String {
         guard usesCollectionSubtitle else { return item.subtitle }
@@ -586,7 +745,7 @@ private struct LibraryMediaLabel: View {
             : AnyLayout(HStackLayout(spacing: 10))
 
         layout {
-            MediaCover(name: item.artwork, radius: 7)
+            MediaCover(artwork: item.artwork, radius: 7)
                 .frame(width: compact ? 41 : 44, height: compact ? 41 : 44)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -617,15 +776,17 @@ private struct LibraryMediaLabel: View {
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
 
-            if !dynamicTypeSize.isAccessibilitySize {
-                if item.kind != .audiobooks {
-                    Text(formatTime(item.duration))
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(theme.secondary)
-                }
-                if item.kind != .music {
-                    LibraryChevron()
-                }
+            if let download {
+                LibraryDownloadBadge(record: download)
+            }
+
+            if !dynamicTypeSize.isAccessibilitySize, item.kind != .audiobooks {
+                Text(formatTime(item.duration))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(theme.secondary)
+            }
+            if item.kind != .music {
+                LibraryChevron()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -662,6 +823,33 @@ private struct LibraryBookProgress: View {
             }
             .padding(.top, 3)
         }
+    }
+}
+
+/// A track's own download state on album and playlist screens.
+private struct LibraryDownloadBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let record: DownloadRecord
+
+    var body: some View {
+        let theme = NeptoneTheme(colorScheme)
+        Group {
+            switch record.state {
+            case .completed:
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(theme.accent)
+            case .failed, .waitingForStorage:
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(theme.secondary)
+            default:
+                ProgressView(value: record.fractionCompleted)
+                    .progressViewStyle(.circular)
+                    .tint(theme.accent)
+                    .controlSize(.mini)
+            }
+        }
+        .font(.caption)
+        .accessibilityLabel(record.state == .downloading ? "Downloading, \(record.fractionCompleted.formatted(.percent.precision(.fractionLength(0))))" : record.state.title)
     }
 }
 

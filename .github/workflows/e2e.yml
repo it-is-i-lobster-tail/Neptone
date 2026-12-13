@@ -1,0 +1,46 @@
+name: E2E (simulators + NeptoneD compose stack)
+
+# The acceptance suite: the real app on two simulators against the real NeptoneD docker
+# compose stack (E2E/run.sh). Hosted macOS runners have no Docker, so this runs on a
+# self-hosted Mac with Docker, Xcode 27, Go and both "Neptone • …" simulators, and a
+# NeptoneD checkout at NEPTONED_DIR (read only; the stack builds from a copy).
+on:
+  workflow_dispatch:
+    inputs:
+      only:
+        description: Scenario classes to run (comma-separated, empty for all)
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    runs-on: [self-hosted, macOS, docker]
+    timeout-minutes: 120
+    steps:
+      - name: Check out
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Run the suite
+        env:
+          ONLY: ${{ inputs.only }}
+          E2E_RUN: ci${{ github.run_number }}
+        run: E2E/run.sh
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: e2e-results
+          path: |
+            E2E/results/
+            !E2E/results/**/*.pem
+          retention-days: 14

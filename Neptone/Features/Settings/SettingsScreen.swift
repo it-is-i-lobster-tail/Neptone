@@ -3,16 +3,19 @@ import SwiftUI
 enum SettingsPage: Hashable {
     case appearance
     case tabs
-    case sources(SettingsSourceFlow?)
-    case source(PreviewSource)
+    case downloads
+    case streaming
+    case sync
+    case account(opensSignIn: Bool)
     case faq(FAQEntry?)
 }
 
 struct SettingsScreen: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dependencies) private var dependencies
     @AppStorage("appearance") private var appearance: AppAppearance = .system
     @State private var query = ""
-    @State private var sources: [PreviewSource] = []
+    @State private var sync = SyncModel()
 
     private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
 
@@ -42,16 +45,21 @@ struct SettingsScreen: View {
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
+        .task { await sync.bind(dependencies) }
         .navigationDestination(for: SettingsPage.self) { page in
             switch page {
             case .appearance:
                 AppearanceSettingsScreen()
             case .tabs:
                 TabSettingsScreen()
-            case .sources(let opening):
-                SourcesSettingsScreen(sources: $sources, opening: opening)
-            case .source(let source):
-                SourceDetailsScreen(source: source, sources: $sources)
+            case .downloads:
+                DownloadSettingsScreen()
+            case .sync:
+                SyncSettingsScreen()
+            case .streaming:
+                StreamingSettingsScreen()
+            case .account(let opensSignIn):
+                AccountSettingsScreen(opensSignIn: opensSignIn)
             case .faq(let entry):
                 SettingsFAQScreen(opening: entry)
             }
@@ -72,8 +80,27 @@ struct SettingsScreen: View {
             NavigationLink(value: SettingsPage.tabs) {
                 SettingsLabel("Tabs", symbol: "rectangle.bottomthird.inset.filled")
             }
-            NavigationLink(value: SettingsPage.sources(nil)) {
-                SettingsLabel("Sources", symbol: "externaldrive")
+            NavigationLink(value: SettingsPage.streaming) {
+                SettingsLabel("Streaming", symbol: "dot.radiowaves.left.and.right")
+            }
+            .accessibilityIdentifier("settings.streaming")
+            NavigationLink(value: SettingsPage.downloads) {
+                SettingsLabel("Downloads", symbol: "arrow.down.circle")
+            }
+            .accessibilityIdentifier("settings.downloads")
+            NavigationLink(value: SettingsPage.sync) {
+                LabeledContent {
+                    if sync.attentionCount > 0 {
+                        Text("\(sync.attentionCount)")
+                            .foregroundStyle(theme.secondary)
+                    }
+                } label: {
+                    SettingsLabel("Sync", symbol: "arrow.triangle.2.circlepath")
+                }
+            }
+            .accessibilityIdentifier("settings.sync")
+            NavigationLink(value: SettingsPage.account(opensSignIn: false)) {
+                SettingsLabel("NeptoneD", symbol: "server.rack")
             }
         }
         .settingsRows(theme)
@@ -112,16 +139,7 @@ struct SettingsScreen: View {
     }
 
     private func settingMatches(for search: SettingsSearch) -> [SettingMatch] {
-        let addedSources = sources.map { source in
-            SettingMatch(
-                source.name,
-                symbol: source.provider.symbol,
-                path: "Settings › Sources › \(source.provider.title)",
-                keywords: source.details,
-                page: .source(source)
-            )
-        }
-        let matching = (SettingMatch.catalog + addedSources).filter {
+        let matching = SettingMatch.catalog.filter {
             search.matches($0.title, $0.path, $0.keywords)
         }
         let titleMatches = matching.filter { search.matches($0.title) }
@@ -153,15 +171,23 @@ private struct SettingMatch: Identifiable {
     static let catalog = [
         SettingMatch("Appearance", symbol: "circle.lefthalf.filled", path: "Settings", keywords: "theme color mode display", page: .appearance),
         SettingMatch("Tabs", symbol: "rectangle.bottomthird.inset.filled", path: "Settings", keywords: "navigation tab bar hide show customize", page: .tabs),
-        SettingMatch("Sources", symbol: "externaldrive", path: "Settings", keywords: "library libraries servers manage remove delete", page: .sources(nil)),
-        SettingMatch("Add Source", symbol: "plus.circle", path: "Settings › Sources", keywords: "connect server import library demo example add source provider", page: .sources(.choose)),
+        SettingMatch("Downloads", symbol: "arrow.down.circle", path: "Settings", keywords: "offline download storage space limit encrypted", page: .downloads),
+        SettingMatch("Download over Cellular", symbol: "antenna.radiowaves.left.and.right", path: "Settings › Downloads", keywords: "wi-fi only wifi mobile data network music podcasts audiobooks", page: .downloads),
+        SettingMatch("Storage Limit", symbol: "internaldrive", path: "Settings › Downloads", keywords: "space cap gigabytes disk", page: .downloads),
+        SettingMatch("Download Quality", symbol: "dial.medium", path: "Settings › Downloads", keywords: "bitrate profile original high standard data saver cellular music podcasts audiobooks", page: .downloads),
+        SettingMatch("Streaming", symbol: "dot.radiowaves.left.and.right", path: "Settings", keywords: "quality bitrate cellular mobile data wifi stream original", page: .streaming),
+        SettingMatch("Stream on Cellular", symbol: "antenna.radiowaves.left.and.right", path: "Settings › Streaming", keywords: "mobile data network", page: .streaming),
+        SettingMatch("Remove All Downloads", symbol: "trash", path: "Settings › Downloads", keywords: "storage space delete erase clear", page: .downloads),
+        SettingMatch("Auto-Download New Episodes", symbol: "arrow.down.circle.dotted", path: "Settings › Downloads", keywords: "podcast show automatic follow", page: .downloads),
+        SettingMatch("Device and Certificate", symbol: "iphone", path: "Settings › NeptoneD", keywords: "device name certificate expiry renew", page: .account(opensSignIn: false)),
+        SettingMatch("Sync", symbol: "arrow.triangle.2.circlepath", path: "Settings", keywords: "conflict outbox retry discard offline server unreachable status", page: .sync),
+        SettingMatch("NeptoneD", symbol: "server.rack", path: "Settings", keywords: "server account library libraries sign out device", page: .account(opensSignIn: false)),
+        SettingMatch("Sign in to NeptoneD", symbol: "qrcode.viewfinder", path: "Settings › NeptoneD", keywords: "connect server login enroll qr code scan paste add source", page: .account(opensSignIn: true)),
         SettingMatch("FAQ", symbol: "questionmark.circle", path: "Settings", keywords: "frequently asked questions help support", page: .faq(nil))
     ] + AppAppearance.allCases.map { appearance in
         SettingMatch(appearance.title, symbol: appearance.symbol, path: "Settings › Appearance", keywords: appearance.keywords, page: .appearance)
     } + MediaKind.allCases.map { tab in
         SettingMatch(tab.title, symbol: tab.icon, path: "Settings › Tabs", keywords: tab.tabSearchKeywords, page: .tabs)
-    } + PreviewSourceProvider.allCases.map { provider in
-        SettingMatch(provider.title, symbol: provider.symbol, path: "Settings › Sources › Add Source", keywords: provider.keywords, page: .sources(.configure(provider)))
     }
 }
 

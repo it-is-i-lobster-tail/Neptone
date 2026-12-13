@@ -1,0 +1,146 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: the jobs only read the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract:
+    name: Generated API client is current
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27
+        run: |
+          set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -n 1)"
+          sudo xcode-select --switch "${xcode}/Contents/Developer"
+
+      - name: Regenerate and compare
+        run: API/generate.sh --check
+
+  test:
+    name: Build and test (iOS Simulator)
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DERIVED_DATA: ${{ github.workspace }}/.derivedData
+      RESULT_BUNDLE: ${{ github.workspace }}/TestResults.xcresult
+    steps:
+      - name: Check out
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27
+        run: |
+          set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -n 1)"
+          echo "Using ${xcode}"
+          sudo xcode-select --switch "${xcode}/Contents/Developer"
+          xcodebuild -version
+
+      # NeptoneTLS (Transport/go) is built from source, not committed. Any installed Go
+      # works: GOTOOLCHAIN in the scripts pins go1.27.5, fetched from the Go module proxy and
+      # verified against the checksum database.
+      - name: Set up Go
+        run: |
+          set -euo pipefail
+          command -v go >/dev/null || brew install go
+          GOTOOLCHAIN=go1.27.5 go version
+
+      - name: Check and test the transport engine
+        working-directory: Transport/go
+        env:
+          GOTOOLCHAIN: go1.27.5
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          ../check-transport.sh
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./mobile/...
+          go test ./...
+
+      - name: Build NeptoneTLS.xcframework
+        run: Transport/build-xcframework.sh
+
+      - name: Create simulator
+        id: simulator
+        run: |
+          set -euo pipefail
+          # The newest available iOS runtime that supports an "iPhone N Pro", and the
+          # newest such device it supports. A runtime built for one device only is skipped.
+          pick="$(xcrun simctl list runtimes --json | jq -r '
+            def pros: [.supportedDeviceTypes[]? | select(.name | test("^iPhone [0-9]+ Pro$"))]
+                      | sort_by(.name | capture("(?<n>[0-9]+)").n | tonumber);
+            [.runtimes[] | select(.platform == "iOS" and .isAvailable and (pros | length > 0))]
+            | sort_by(.version | split(".") | map(tonumber)) | last
+            | "\(.identifier) \(pros | last | .identifier)"')"
+          runtime="${pick%% *}"
+          device_type="${pick##* }"
+          udid="$(xcrun simctl create "Neptone CI" "${device_type}" "${runtime}")"
+          echo "Created ${udid} (${device_type}, ${runtime})"
+          echo "udid=${udid}" >> "${GITHUB_OUTPUT}"
+
+      - name: Resolve packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project Neptone.xcodeproj -scheme Neptone \
+            -derivedDataPath "${DERIVED_DATA}"
+
+      # Signed ad hoc, not unsigned: an unsigned simulator build has no keychain
+      # entitlement, and the keychain tests fail with errSecMissingEntitlement.
+      - name: Build for testing
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project Neptone.xcodeproj -scheme Neptone \
+            -destination "platform=iOS Simulator,id=${UDID}" \
+            -derivedDataPath "${DERIVED_DATA}" \
+            CODE_SIGN_IDENTITY=- | tee build.log
+
+      - name: Test
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project Neptone.xcodeproj -scheme Neptone \
+            -destination "platform=iOS Simulator,id=${UDID}" \
+            -derivedDataPath "${DERIVED_DATA}" \
+            -resultBundlePath "${RESULT_BUNDLE}" | tee test.log
+
+      - name: Upload results on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            TestResults.xcresult
+            build.log
+            test.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Delete simulator
+        if: always() && steps.simulator.outputs.udid != ''
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+        run: xcrun simctl delete "${UDID}" || true

@@ -61,7 +61,7 @@ struct AudiobookResumeSection: View {
         return VStack(alignment: .leading, spacing: 4) {
             NavigationLink(value: LibraryRoute.item(book.id, source)) {
                 layout {
-                    MediaCover(name: book.artwork, radius: 9)
+                    MediaCover(artwork: book.artwork, radius: 9)
                         .frame(width: coverSize, height: coverSize)
 
                     VStack(alignment: .leading, spacing: 4) {

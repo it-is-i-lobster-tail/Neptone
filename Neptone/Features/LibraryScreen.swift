@@ -2,10 +2,12 @@ import SwiftUI
 
 struct LibraryScreen: View {
     @Environment(ListeningSession.self) private var session
+    @Environment(\.dependencies) private var dependencies
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var query = ""
     @State private var isNarrow = false
+    @State private var sync = SyncModel()
 
     let kind: MediaKind
 
@@ -19,14 +21,15 @@ struct LibraryScreen: View {
             TabHeader(title: kind.title, query: $query, showsNeptune: true)
 
             LibraryScroll(compact: compactMusicLayout) {
+                SyncStatusBanner(model: sync)
                 if catalog.items.isEmpty {
-                    ListeningEmptyState(
-                        "No \(kind.title.lowercased()) yet",
-                        systemImage: kind.icon,
-                        message: "Saved \(kind.title.lowercased()) will appear here."
-                    )
+                    if session.hasLoadedLibrary {
+                        LibraryEmptyState(kind: kind)
+                    }
                 } else if term.isEmpty {
                     libraryContent(catalog)
+                } else if let service = dependencies.catalogService {
+                    ServerSearchResults(term: term, kind: kind, service: service)
                 } else {
                     LibrarySearchResults(
                         items: catalog.items,
@@ -40,9 +43,24 @@ struct LibraryScreen: View {
         .background(NeptoneTheme(colorScheme).background.ignoresSafeArea())
         .navigationTitle(kind.title)
         .toolbarVisibility(.hidden, for: .navigationBar)
+        .task {
+            if dependencies.syncIssues != nil { await sync.bind(dependencies) }
+        }
         .onGeometryChange(for: Bool.self) { geometry in
             geometry.size.width <= 380
         } action: { isNarrow = $0 }
+    }
+
+    /// The server's home, per kind: what's in progress and what's new.
+    @ViewBuilder
+    private func homeSections(_ catalog: LibraryCatalog) -> some View {
+        let continuing = catalog.continueListening.filter { $0.id != session.audiobookToResume?.id }
+        if !continuing.isEmpty {
+            LibraryPreviewSection(title: "Continue Listening", items: continuing, source: .continueListening(kind), compact: compactMusicLayout)
+        }
+        if !catalog.recentlyAdded.isEmpty {
+            LibraryPreviewSection(title: "Recently Added", items: catalog.recentlyAdded, source: .recentlyAdded(kind), compact: compactMusicLayout)
+        }
     }
 
     @ViewBuilder
@@ -50,6 +68,8 @@ struct LibraryScreen: View {
         switch kind {
         case .music:
             LibraryLinkRows(links: catalog.musicLinks, compact: compactMusicLayout)
+
+            homeSections(catalog)
 
             if let featured = catalog.playlists.first {
                 LibraryPreviewSection(
@@ -60,10 +80,19 @@ struct LibraryScreen: View {
                 )
             }
         case .podcasts:
+            homeSections(catalog)
+
             LibraryPreviewSection(
                 title: "Up Next",
                 items: catalog.items(in: .upNext),
                 source: .upNext,
+                emptyMessage: "Choose Play Next or Add to Up Next on an episode. Up Next follows you to your other devices."
+            )
+
+            LibraryPreviewSection(
+                title: "New Episodes",
+                items: catalog.items(in: .newEpisodes),
+                source: .newEpisodes,
                 emptyMessage: "New episodes from your channels will appear here."
             )
 
@@ -80,6 +109,8 @@ struct LibraryScreen: View {
                     upcomingBooks: source.upcomingItems(after: book, in: catalog.items(in: source))
                 )
             }
+
+            homeSections(catalog)
 
             VStack(alignment: .leading, spacing: 12) {
                 SectionTitle("Authors")
@@ -208,17 +239,18 @@ struct MediaDetailScreen: View {
         switch source {
         case .album: "Search album"
         case .playlist: "Search playlist"
-        case .channel, .upNext: "Search episodes"
+        case .channel, .upNext, .newEpisodes: "Search episodes"
         case .series: "Search books and chapters"
-        case .songs: "Search songs"
+        case .songs, .favoriteSongs: "Search songs"
         case .single: "Search chapters"
+        case .recentlyAdded(let kind), .continueListening(let kind): "Search \(kind.itemNoun)s"
         }
     }
 
     @ViewBuilder
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            MediaCover(name: item.artwork, radius: 24)
+            MediaCover(artwork: item.artwork, radius: 24)
                 .frame(maxWidth: compactLayout ? 224 : 330)
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, compactLayout ? 6 : 14)
@@ -244,7 +276,9 @@ struct MediaDetailScreen: View {
             : AnyLayout(HStackLayout(spacing: 10))
         layout {
             playButton
-            if isQueued || session.canEnqueue(item) {
+            if item.kind == .podcasts {
+                if session.currentItem?.id != item.id { upNextButton }
+            } else if isQueued || session.canEnqueue(item) {
                 queueButton
             }
         }
@@ -267,6 +301,15 @@ struct MediaDetailScreen: View {
                 }
             }
         }
+
+        if item.kind.isSpokenAudio {
+            BookmarksSection(item: item) { position in
+                if !isCurrent {
+                    if usesCurrentQueue { session.play(item) } else { session.play(item, queue: upcomingItems, queueKind: queueKind) }
+                }
+                session.seek(to: position)
+            }
+        }
     }
 
     private var playButton: some View {
@@ -280,6 +323,32 @@ struct MediaDetailScreen: View {
                 session.play(item, queue: upcomingItems, queueKind: queueKind)
             }
         }
+        .contextMenu {
+            if item.kind.isSpokenAudio {
+                SpokenItemActions(item: item)
+            } else {
+                DownloadMenuButton(item: item)
+            }
+        }
+    }
+
+    private var upNextButton: some View {
+        let queued = session.isInUpNext(item)
+        return Button {
+            if queued { session.removeFromUpNext(item) } else { session.queueEpisode(item, next: false) }
+        } label: {
+            Label(queued ? "In Up Next" : "Add to Up Next", systemImage: queued ? "checkmark" : "text.badge.plus")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(theme.foreground)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .listeningSurface(radius: 25, theme: theme)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(queued ? "Removes it from Up Next" : "")
+        .accessibilityIdentifier("detail.upNext")
     }
 
     private var queueButton: some View {
@@ -317,7 +386,7 @@ struct MediaRow: View {
             : AnyLayout(HStackLayout(spacing: 12))
 
         layout {
-            MediaCover(name: item.artwork, radius: 10)
+            MediaCover(artwork: item.artwork, radius: 10)
                 .frame(width: 54, height: 54)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -407,14 +476,26 @@ struct ChapterRow: View {
 }
 
 struct MediaCover: View {
-    let name: String
+    private let artwork: Artwork
     var radius: CGFloat
+
+    /// Bundled interface artwork.
+    init(name: String, radius: CGFloat) {
+        artwork = Artwork(name)
+        self.radius = radius
+    }
+
+    /// Library artwork by content hash.
+    init(artwork ref: ArtworkRef, radius: CGFloat) {
+        artwork = Artwork(ref)
+        self.radius = radius
+    }
 
     var body: some View {
         Rectangle()
             .fill(.clear)
             .aspectRatio(1, contentMode: .fit)
-            .overlay { Artwork(name) }
+            .overlay { artwork }
             .clipShape(.rect(cornerRadius: radius))
             .accessibilityHidden(true)
     }
@@ -447,6 +528,40 @@ struct ListeningActionButton: View {
                 .background(theme.accent, in: .capsule)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// An empty library: signed out, it offers sign-in; signed in, the server simply has nothing
+/// of this kind yet.
+private struct LibraryEmptyState: View {
+    @Environment(\.dependencies) private var dependencies
+    @Environment(AppRouter.self) private var router
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var account = AccountModel()
+    let kind: MediaKind
+
+    var body: some View {
+        VStack(spacing: 14) {
+            switch account.state {
+            case .signedIn:
+                ListeningEmptyState(
+                    "No \(kind.title.lowercased()) yet",
+                    systemImage: kind.icon,
+                    message: "Saved \(kind.title.lowercased()) will appear here."
+                )
+            case .signedOut, .revoked, .disabled, .needsReenrollment:
+                ListeningEmptyState(
+                    "Not signed in",
+                    systemImage: kind.icon,
+                    message: "Sign in to your NeptoneD server to see your \(kind.title.lowercased())."
+                )
+                ListeningActionButton("Sign in to NeptoneD", icon: "qrcode.viewfinder") {
+                    router.openSignIn()
+                }
+                .accessibilityIdentifier("library.signIn")
+            }
+        }
+        .task { await account.bind(dependencies.account) }
     }
 }
 
