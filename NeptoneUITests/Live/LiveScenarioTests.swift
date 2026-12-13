@@ -98,11 +98,22 @@ final class E02_Music: LiveE2ETestCase {
         try waitFor(app.buttons["Standard"].firstMatch).tap()
         attachScreenshot("streaming quality")
         let account = account("music")
-        // Each simulator transcodes a different track: the stack (and its cache) is shared.
-        let transcoded = role == "primary" ? "Prelude op. 28 no. 14" : "Prelude op. 28 no. 1"
-        let trackID = try await musicTrackID(transcoded, account: account)
-        let before = try await representation(trackID: trackID, profile: "160", account: account)
-        XCTAssertEqual(before?["ready"] as? Bool, false, "160 should start uncached")
+        // The stack and its cache are shared by both simulators (and playback may run on into
+        // the next tracks), so pick an album track whose 160 kbps representation is not cached.
+        var transcoded = "", trackID = ""
+        for title in ["Prelude op. 28 no. 14", "Prelude op. 28 no. 1", "Prelude op. 28 no. 7, 8"] {
+            let id = try await musicTrackID(title, account: account)
+            if try await representation(trackID: id, profile: "160", account: account)?["ready"] as? Bool == false {
+                transcoded = title
+                trackID = id
+                break
+            }
+        }
+        XCTAssertFalse(transcoded.isEmpty, "every album track's 160 kbps representation was already cached")
+        if transcoded.isEmpty {
+            transcoded = "Prelude op. 28 no. 14"
+            trackID = try await musicTrackID(transcoded, account: account)
+        }
         try tab("Music")
         try openAlbum("The Complete Works of Frédéric Chopin")
         try waitFor(button(startingWith: transcoded + ",")).tap()

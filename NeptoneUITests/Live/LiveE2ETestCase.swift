@@ -270,7 +270,7 @@ class LiveE2ETestCase: XCTestCase {
     func expectNoDownloads(knownGaps: [String: String] = [:], file: StaticString = #filePath, line: UInt = #line) throws {
         for kind in ["music", "podcasts", "audiobooks"] {
             let row = app.descendants(matching: .any).matching(identifier: "storage.\(kind)").firstMatch
-            for _ in 0..<6 where !row.exists { app.swipeDown(velocity: .slow) }
+            _ = try? seek(row, timeout: 20)
             let empty = NSPredicate(format: "label CONTAINS 'None'")
             let cleared = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: empty, object: row)], timeout: 20) == .completed
             let message = "\(kind) downloads remain: \(row.exists ? row.label : "no storage row")"
