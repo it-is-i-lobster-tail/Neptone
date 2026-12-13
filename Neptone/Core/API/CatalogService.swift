@@ -91,7 +91,7 @@ struct CatalogService: Sendable {
         case .musicTrack(let value): MediaRef(.music, value.track.id)
         case .episode(let value): MediaRef(.podcasts, value.episode.id)
         case .book(let value): MediaRef(.audiobooks, value.book.id)
-        case .album, .artist, .genre, .show, .playlist: nil
+        case .album, .artist, .genre, .show, .playlist, ._unknown: nil
         }
     }
 
@@ -109,7 +109,7 @@ struct CatalogService: Sendable {
             // Prefer the stored book: it has the tracks and chapters.
             let stored = try? await database.writer.read { db in try Book.fetchOne(db, key: value.book.id) }
             return .book(stored ?? CatalogMapping.book(value.book, detail: nil))
-        case .genre: return nil
+        case .genre, ._unknown: return nil
         }
     }
 

@@ -20,6 +20,17 @@ struct RecordedFixtureTests {
         ("GET v1/search", 200, "search.json"),
     ]
 
+    /// Values the server derives (ids, revisions) change with every recording; read them back
+    /// from the fixture instead of pinning them.
+    static func json(_ file: String) throws -> [String: Any] {
+        try #require(try JSONSerialization.jsonObject(with: FixtureHTTP.data(file)) as? [String: Any])
+    }
+
+    static func syncTrack(titled title: String) throws -> [String: Any]? {
+        let changes = try json("sync-snapshot.json")["changes"] as? [[String: Any]] ?? []
+        return changes.lazy.compactMap { ($0["item"] as? [String: Any])?["track"] as? [String: Any] }.first { $0["title"] as? String == title }
+    }
+
     private func remote(_ routes: [(String, Int, String)] = catalogRoutes, database: AppDatabase? = nil) throws -> LiveRemoteAPI {
         LiveRemoteAPI(http: FixtureHTTP(routes), catalog: StoreCatalogLookup(database: try database ?? AppDatabase.inMemory()))
     }
@@ -35,7 +46,11 @@ struct RecordedFixtureTests {
         #expect(account.maxOfflineDays == 30)
         #expect(account.certificateNotAfter == Date(timeIntervalSince1970: 1_797_760_406))
         #expect(account.certificateRenewAfter == Date(timeIntervalSince1970: 1_797_457_976))
-        #expect(account.deviceID == "52f029af270be29e694dc347d3e38dd0")
+        #expect(account.deviceID == (try Self.json("me.json")["device"] as? [String: Any])?["id"] as? String)
+        #expect(account.deviceName == "test-a")
+        #expect(account.lossyCodec == "opus-mp4")
+        #expect(account.transcodingProfiles?[.music]?.contains(AudioProfile("160")) == true)
+        #expect(account.transcodingProfiles?[.audiobooks]?.contains(AudioProfile("32")) == true)
         #expect(account.displayName == nil, "an empty display name means none")
         #expect(me.serverTime == FixtureHTTP.serverDate)
     }
@@ -53,12 +68,14 @@ struct RecordedFixtureTests {
         #expect(page.serverTime == FixtureHTTP.serverDate)
         #expect(!page.nextCursor.isEmpty)
 
-        let single = try #require(tracks.first { $0.id == "a1c0c7b100bde0a8a63c3de890d908f4" })
-        #expect(single.title == "Mixed Single")
+        let single = try #require(tracks.first { $0.title == "Mixed Single" })
+        let recorded = try #require(try Self.syncTrack(titled: "Mixed Single"))
+        #expect(single.id == recorded["id"] as? String)
         #expect(single.artistName == "Synthetic Artist")
-        #expect(single.albumID == "92407fa0b8015496693427fa96cd1f00")
+        #expect(single.albumID == (recorded["album"] as? [String: Any])?["id"] as? String)
         #expect(single.duration == 3)
-        #expect(single.audioVersion == "73017f4d9179319078a2d5932562898a3a9359bc141474e3c78be28cf27d1f74")
+        #expect(single.audioVersion == recorded["audio_version"] as? String)
+        #expect(single.audioVersion.count == 64)
         let withArt = try #require(albums.first { $0.artwork != nil })
         #expect(withArt.artwork?.contentHash.hasPrefix("sha256:") == true)
     }
@@ -68,8 +85,9 @@ struct RecordedFixtureTests {
 
         let books = try #require(snapshot.books)
         #expect(books.count == 3)
-        let twoPart = try #require(books.first { $0.id == "25462bb8c2f8cadcef7a650ff59d562c" })
-        #expect(twoPart.tracks.map(\.id) == ["0af59d8092d4828e406191d8f9ac3dde", "4f81696b179197f84722d9e21ca23bd8"])
+        let twoPart = try #require(books.first { $0.title == "Two Part Book" })
+        let detail = try Self.json("book-detail.json")
+        #expect(twoPart.tracks.map(\.id) == (detail["tracks"] as? [[String: Any]])?.compactMap { $0["id"] as? String })
         #expect(twoPart.tracks.map(\.start) == [0, 3], "track starts are cumulative")
         #expect(twoPart.duration == 6)
         #expect(twoPart.chapters.count == 2)
@@ -81,9 +99,9 @@ struct RecordedFixtureTests {
         #expect(shows.map(\.title) == ["Neptone Synthetic Podcast"])
         let episodes = try #require(snapshot.episodes)
         #expect(episodes.count == 2)
-        let second = try #require(episodes.first { $0.id == "bd1ffd3cdeb17344da3bf5e45338958e" })
+        let second = try #require(episodes.first { $0.title == "Synthetic episode 2" })
         #expect(second.showTitle == "Neptone Synthetic Podcast")
-        #expect(second.editionID == "fafb810f63f08337f48966359ea1c31b")
+        #expect(second.editionID?.count == 32)
         #expect(second.isAvailable)
         #expect(second.isNew)
         #expect(second.publishedOrder > (episodes.first { $0.id != second.id }?.publishedOrder ?? .max))
@@ -94,12 +112,13 @@ struct RecordedFixtureTests {
         let withEntries = try #require(playlists.first { !$0.trackIDs.isEmpty })
         #expect(withEntries.entryIDs.count == withEntries.trackIDs.count)
 
-        #expect(snapshot.favorites == [MediaRef(.music, "2006eed8a47d25d29573d748b1b0c965")])
+        let favourite = try #require((try Self.json("favourites.json")["favourites"] as? [[String: Any]])?.first?["id"] as? String)
+        #expect(snapshot.favorites == [MediaRef(.music, favourite)])
 
         let bookProgress = try #require(snapshot.progress.first { $0.ref.kind == .audiobooks })
-        #expect(bookProgress.ref.id == "25462bb8c2f8cadcef7a650ff59d562c")
+        #expect(bookProgress.ref.id == twoPart.id)
         #expect(bookProgress.position == 1.5)
-        #expect(bookProgress.serverRevision == "8ac0d7451e9ca0c683b0c5cf045456eb")
+        #expect(bookProgress.serverRevision == (try Self.json("book-progress.json"))["revision"] as? String)
         #expect(snapshot.serverTime == FixtureHTTP.serverDate)
     }
 
@@ -122,7 +141,8 @@ struct RecordedFixtureTests {
         #expect(try problem("problem-precondition.json", status: 412) == .staleRevision(current: nil))
         let parsed = APIProblem(status: 412, body: try FixtureHTTP.data("problem-precondition.json"), headers: [:])
         #expect(parsed.code == "stale_revision")
-        #expect(parsed.requestID == "3f69cf08900eb23c985540d26a54aff2")
+        #expect(parsed.requestID == (try Self.json("problem-precondition.json"))["request_id"] as? String)
+        #expect(parsed.requestID?.count == 32)
     }
 
     @Test func cursorExpiryFromTheServerIsReported() async throws {

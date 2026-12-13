@@ -9,6 +9,14 @@ protocol CatalogLookup: Sendable {
     func episode(_ id: Episode.ID) async -> Episode?
     func showTitle(_ id: Show.ID) async -> String?
     func playlist(_ id: Playlist.ID) async -> Playlist?
+    /// Kinds the change feed has delivered (`SyncKind` raw values); see `AppDatabase.Key.feedKinds`.
+    func feedKinds() async -> Set<String>
+    func noteFeedKinds(_ kinds: Set<String>) async
+}
+
+extension CatalogLookup {
+    func feedKinds() async -> Set<String> { [] }
+    func noteFeedKinds(_ kinds: Set<String>) async {}
 }
 
 struct StoreCatalogLookup: CatalogLookup {
@@ -18,6 +26,12 @@ struct StoreCatalogLookup: CatalogLookup {
     func episode(_ id: Episode.ID) async -> Episode? { try? await database.writer.read { db in try Episode.fetchOne(db, key: id) } }
     func showTitle(_ id: Show.ID) async -> String? { try? await database.writer.read { db in try Show.fetchOne(db, key: id)?.title } }
     func playlist(_ id: Playlist.ID) async -> Playlist? { try? await database.writer.read { db in try Playlist.fetchOne(db, key: id) } }
+    func feedKinds() async -> Set<String> { (try? database.codable(Set<String>.self, for: .feedKinds)) ?? [] }
+    func noteFeedKinds(_ kinds: Set<String>) async {
+        let known = await feedKinds()
+        guard !kinds.isSubset(of: known) else { return }
+        try? database.setCodable(known.union(kinds), for: .feedKinds)
+    }
 }
 
 /// Runs one generated-client call with its response metadata captured, and maps failures to
@@ -99,6 +113,9 @@ struct LiveRemoteAPI: RemoteAPI {
 
     // MARK: Change feed
 
+    /// Kinds reconciled from list routes until the feed is seen to carry them.
+    static let listReconciledKinds: Set<String> = ["book", "show", "episode", "playlist", "favourite"]
+
     func fetchChanges(since cursor: String?, limit: Int) async throws -> ChangePage {
         let (output, capture) = try await api.call { client in
             try await client.syncChanges(query: .init(cursor: cursor, limit: min(max(limit, 1), 500)))
@@ -109,6 +126,10 @@ struct LiveRemoteAPI: RemoteAPI {
         var shows: [Show.ID: String] = [:]
         var bookIDs: [String] = []
         var playlistIDs: [String] = []
+        // Feature detection: a kind that shows up in the feed is taken from the feed from then
+        // on, and its list route is no longer reconciled (`fetchAccountState`).
+        let delivered = Set(page.changes.map(\.kind.rawValue)).intersection(Self.listReconciledKinds)
+        if !delivered.isEmpty { await catalog.noteFeedKinds(delivered) }
         for change in page.changes where change.op == .upsert {
             switch change.item {
             case .show(let item): shows[item.show.id] = item.show.title
@@ -134,7 +155,7 @@ struct LiveRemoteAPI: RemoteAPI {
                 case .artist(let value): upserts.append(.artist(CatalogMapping.artist(value.artist)))
                 case .album(let value): upserts.append(.album(CatalogMapping.album(value.album)))
                 case .musicTrack(let value): upserts.append(.track(CatalogMapping.track(value.track)))
-                case .genre: break
+                case .genre, ._unknown: break
                 case .show(let value): upserts.append(.show(CatalogMapping.show(value.show)))
                 case .episode(let value):
                     let title = await showTitle(value.episode.showId, known: shows)
@@ -145,6 +166,8 @@ struct LiveRemoteAPI: RemoteAPI {
                     let detail = playlists[value.playlist.id] ?? nil
                     upserts.append(.playlist(detail.map(CatalogMapping.playlist) ?? CatalogMapping.playlist(value.playlist, entries: nil)))
                 }
+            case ._unknown:
+                continue
             case .delete:
                 guard let type = CatalogMapping.entityType(change.kind) else { continue }
                 if type == .favorite {
@@ -214,10 +237,11 @@ struct LiveRemoteAPI: RemoteAPI {
         snapshot.serverTime = capture.serverDate
         let continuing = try ok.body.json
 
-        snapshot.books = try await allBooks()
-        snapshot.playlists = try await allPlaylists()
-        snapshot.favorites = try await allFavourites()
-        if let (shows, episodes) = try await allPodcasts() {
+        let fromFeed = await catalog.feedKinds()
+        if !fromFeed.contains("book") { snapshot.books = try await allBooks() }
+        if !fromFeed.contains("playlist") { snapshot.playlists = try await allPlaylists() }
+        if !fromFeed.contains("favourite") { snapshot.favorites = try await allFavourites() }
+        if !fromFeed.contains("show") || !fromFeed.contains("episode"), let (shows, episodes) = try await allPodcasts() {
             snapshot.shows = shows
             snapshot.episodes = episodes
         }

@@ -163,14 +163,14 @@ actor ServerDownloadFetcher: DownloadFetcher {
         switch download.state {
         case .failed: throw ServerDownloadError.failed(download.failureCode)
         case .stale: throw ServerDownloadError.stale
-        case .queued, .transcoding, .ready: break
+        case .queued, .transcoding, .ready, ._unknown: break
         }
         guard download.filesTotal <= 1 else { throw ServerDownloadError.multiFileBook }
         guard let file = download.files.first else { return nil }
         switch file.state {
         case .failed: throw ServerDownloadError.failed(file.failureCode)
         case .stale: throw ServerDownloadError.stale
-        case .queued, .transcoding: return nil
+        case .queued, .transcoding, ._unknown: return nil
         case .ready:
             guard let sha = file.sha256, let bytes = file.bytes, bytes > 0 else { return nil }
             return Job(downloadID: download.id, fileID: file.fileId, revision: download.revision, sha256: sha, bytes: bytes, mimeType: file.mimeType)

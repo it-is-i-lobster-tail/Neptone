@@ -203,6 +203,14 @@ struct ServerAccount: Hashable, Sendable, Codable {
     var certificateNotAfter: Date?
     var certificateRenewAfter: Date?
     var maxOfflineDays: Int?
+    /// The device's name on the server (the last part of its `urn:neptone:device:` URI).
+    var deviceName: String?
+    var renewalAvailable: Bool?
+    /// Profiles the server can produce, by kind (`GET /v1/me` `transcoding.profiles`); nil
+    /// when the server doesn't transcode.
+    var transcodingProfiles: [MediaKind: [AudioProfile]]?
+    /// `opus-mp4`, `aac`… for lossy output.
+    var lossyCodec: String?
 
     /// Whether the server offers this kind at all (a server without podcasts configured
     /// lacks the `podcast` feature). Unknown before the first `/me`: assume yes.

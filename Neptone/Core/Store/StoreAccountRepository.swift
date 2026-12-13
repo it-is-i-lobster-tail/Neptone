@@ -80,6 +80,10 @@ actor StoreAccountRepository: AccountRepository {
         account.certificateNotAfter = me.certificateNotAfter
         account.certificateRenewAfter = me.certificateRenewAfter
         account.maxOfflineDays = me.maxOfflineDays
+        account.deviceName = me.deviceName
+        account.renewalAvailable = me.renewalAvailable
+        account.transcodingProfiles = me.transcodingProfiles
+        account.lossyCodec = me.lossyCodec
         if !me.deviceID.isEmpty { account.deviceID = me.deviceID }
         try? database.setCodable(account, for: .account)
         if (try? database.value(for: .accountStatus)) == "disabled" { try? database.setValue(nil, for: .accountStatus) }

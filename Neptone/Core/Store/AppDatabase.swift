@@ -328,6 +328,9 @@ extension AppDatabase {
         case musicQueueRevision
         /// `PlaybackQuality` (JSON): streaming quality choices.
         case playbackQuality
+        /// Sync kinds the change feed has been seen to carry (JSON array). Kinds listed here
+        /// come from the feed; the rest are reconciled from their list routes.
+        case feedKinds
     }
 
     func value(for key: Key) throws -> String? {
@@ -373,7 +376,7 @@ extension AppDatabase {
                           "progress", "favorite", "queueEntry", "recent", "outbox", "bookmark"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
-            for key in [Key.syncCursor, .offlineClock, .home, .episodeQueueRevision, .musicQueueRevision] {
+            for key in [Key.syncCursor, .offlineClock, .home, .episodeQueueRevision, .musicQueueRevision, .feedKinds] {
                 try Self.setValue(nil, for: key, in: db)
             }
         }

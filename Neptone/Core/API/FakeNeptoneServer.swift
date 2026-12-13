@@ -652,6 +652,10 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             "grants": grants,
             "limits": ["max_request_body_bytes": 16_384, "requests_per_minute": 600, "streams_per_device": 4],
             "offline_policy": ["max_offline_days": 30],
+            "transcoding": [
+                "lossy_codec": "opus-mp4", "lossless_codec": "flac-mp4", "live_streaming": true,
+                "profiles": ["music": ["original", "flac", "320", "160", "96", "24"], "podcast": ["original", "64", "32", "24"], "audiobook": ["original", "64", "32", "24"]],
+            ],
             "role": "listener",
         ])
     }

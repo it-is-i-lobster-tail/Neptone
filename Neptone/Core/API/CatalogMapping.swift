@@ -152,7 +152,7 @@ enum CatalogMapping {
         case .musicTrack: MediaRef(.music, id)
         case .episode: MediaRef(.podcasts, id)
         case .book: MediaRef(.audiobooks, id)
-        case .album, .artist: nil
+        case .album, .artist, ._unknown: nil
         }
     }
 
@@ -174,7 +174,7 @@ enum CatalogMapping {
         case .episode: .episode
         case .playlist: .playlist
         case .favourite: .favorite
-        case .library, .genre: nil
+        case .library, .genre, ._unknown: nil
         }
     }
 }
