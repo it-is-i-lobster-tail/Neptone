@@ -36,6 +36,30 @@ jobs:
           sudo xcode-select --switch "${xcode}/Contents/Developer"
           xcodebuild -version
 
+      # NeptoneTLS (Transport/go) is built from source, not committed. Any installed Go
+      # works: GOTOOLCHAIN in the scripts pins go1.27.5, fetched from the Go module proxy and
+      # verified against the checksum database.
+      - name: Set up Go
+        run: |
+          set -euo pipefail
+          command -v go >/dev/null || brew install go
+          GOTOOLCHAIN=go1.27.5 go version
+
+      - name: Check and test the transport engine
+        working-directory: Transport/go
+        env:
+          GOTOOLCHAIN: go1.27.5
+          GOWORK: "off"
+        run: |
+          set -euo pipefail
+          ../check-transport.sh
+          test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+          go vet ./mobile/...
+          go test ./...
+
+      - name: Build NeptoneTLS.xcframework
+        run: Transport/build-xcframework.sh
+
       - name: Create simulator
         id: simulator
         run: |
