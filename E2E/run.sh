@@ -92,7 +92,7 @@ echo "stack up in $(( $(date +%s) - start )) s"
 
 log "build the app and the UI tests (Debug: the paste hook is debug-only)"
 cd "$root"
-"$root/Transport/go/build-xcframework.sh" >"$out/xcframework.log" 2>&1
+"$root/Transport/build-xcframework.sh" >"$out/xcframework.log" 2>&1
 derived="$here/.build/DerivedData"
 xcodebuild build-for-testing -project Neptone.xcodeproj -scheme Neptone \
   -destination "generic/platform=iOS Simulator" ARCHS=arm64 -derivedDataPath "$derived" >"$out/build.log" 2>&1 \
