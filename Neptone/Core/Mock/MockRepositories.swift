@@ -29,6 +29,44 @@ actor MockMusicRepository: MusicRepository {
         broadcaster.send()
     }
 
+    func createPlaylist(named name: String, trackIDs: [Track.ID]) -> Playlist.ID {
+        let id = "local-\(UUID().uuidString)"
+        storedPlaylists.append(Playlist(id: id, title: name, trackIDs: trackIDs))
+        broadcaster.send()
+        return id
+    }
+
+    func renamePlaylist(_ id: Playlist.ID, to name: String) {
+        edit(id) { $0.title = name }
+    }
+
+    func setRating(_ trackID: Track.ID, stars: Int?) {}
+
+    func deletePlaylist(_ id: Playlist.ID) {
+        storedPlaylists.removeAll { $0.id == id }
+        broadcaster.send()
+    }
+
+    func addTracks(_ trackIDs: [Track.ID], toPlaylist id: Playlist.ID) {
+        edit(id) { playlist in
+            for track in trackIDs where !playlist.trackIDs.contains(track) { playlist.trackIDs.append(track) }
+        }
+    }
+
+    func removeEntries(at offsets: IndexSet, fromPlaylist id: Playlist.ID) {
+        edit(id) { $0.trackIDs.remove(atOffsets: offsets) }
+    }
+
+    func moveEntry(at source: Int, to destination: Int, inPlaylist id: Playlist.ID) {
+        edit(id) { $0.trackIDs.move(fromOffsets: IndexSet(integer: source), toOffset: destination) }
+    }
+
+    private func edit(_ id: Playlist.ID, _ change: (inout Playlist) -> Void) {
+        guard let index = storedPlaylists.firstIndex(where: { $0.id == id }) else { return }
+        change(&storedPlaylists[index])
+        broadcaster.send()
+    }
+
     nonisolated func changes() -> AsyncStream<Void> { broadcaster.stream() }
 }
 
@@ -43,6 +81,8 @@ actor MockPodcastRepository: PodcastRepository {
     }
 
     func shows() -> [Show] { isEmpty ? [] : MockCatalog.shows }
+    func setPlayed(_ episodeID: Episode.ID, _ played: Bool) {}
+    func setFollowing(_ showID: Show.ID, _ following: Bool) {}
     func episodes() -> [Episode] { isEmpty ? [] : MockCatalog.episodes }
     func recentShowIDs() -> [Show.ID] { recent }
 
@@ -109,6 +149,16 @@ actor MockListeningStateRepository: ListeningStateRepository {
 
     func queue() -> [MediaRef] { storedQueue }
     func saveQueue(_ refs: [MediaRef]) { storedQueue = refs }
+    private var storedUpNext: [Episode.ID] = []
+    private let upNextBroadcaster = Broadcaster<Void>()
+    func upNext() -> [Episode.ID] { storedUpNext }
+    func saveUpNext(_ episodeIDs: [Episode.ID]) {
+        guard storedUpNext != episodeIDs else { return }
+        storedUpNext = episodeIDs
+        upNextBroadcaster.send()
+    }
+    func saveMusicQueue(_ trackIDs: [Track.ID], currentIndex: Int, position: TimeInterval) {}
+    nonisolated func upNextChanges() -> AsyncStream<Void> { upNextBroadcaster.stream() }
     func favorites() -> Set<MediaRef> { storedFavorites }
 
     func setFavorite(_ ref: MediaRef, _ isFavorite: Bool) {
@@ -122,6 +172,17 @@ actor MockListeningStateRepository: ListeningStateRepository {
 
     func setFavorite(_ favorite: CollectionFavorite, _ isFavorite: Bool) {
         if isFavorite { storedCollectionFavorites.insert(favorite) } else { storedCollectionFavorites.remove(favorite) }
+        broadcaster.send()
+    }
+
+    private var storedBookmarks: [BookmarkRecord] = []
+    func bookmarks() -> [BookmarkRecord] { storedBookmarks.sorted { $0.createdAt > $1.createdAt } }
+    func addBookmark(_ ref: MediaRef, at position: TimeInterval, note: String) {
+        storedBookmarks.append(BookmarkRecord(id: "local-\(UUID().uuidString)", kind: ref.kind, itemID: ref.id, position: position, note: note, createdAt: Date()))
+        broadcaster.send()
+    }
+    func deleteBookmark(_ id: BookmarkRecord.ID) {
+        storedBookmarks.removeAll { $0.id == id }
         broadcaster.send()
     }
 

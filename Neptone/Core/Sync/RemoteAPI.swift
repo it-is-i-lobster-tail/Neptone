@@ -37,7 +37,7 @@ enum CatalogEntity: Hashable, Sendable {
     /// A bookmark in a book or episode (feed `book_bookmark` / `episode_bookmark`).
     case bookmark(BookmarkRecord)
     /// The episode queue's revision (feed `episode_queue`), for the next conditional write.
-    case episodeQueue(revision: Revision)
+    case episodeQueue(revision: Revision, episodeIDs: [Episode.ID])
 }
 
 struct EntityKey: Hashable, Sendable {
@@ -80,8 +80,13 @@ struct ServerProgress: Hashable, Sendable {
 struct AccountSnapshot: Hashable, Sendable {
     var progress: [PlaybackProgress] = []
     var playlists: [Playlist]?
+    /// Single playlists fetched again (after "use the server's version" when the feed carries
+    /// playlists); nil entries are gone from the server.
+    var refetchedPlaylists: [Playlist.ID: Playlist?] = [:]
     var favorites: Set<MediaRef>?
     var collectionFavorites: Set<CollectionFavorite>?
+    /// Every bookmark, from `GET /me/bookmarks`, when the feed doesn't carry them.
+    var bookmarks: [BookmarkRecord]?
     var books: [Book]?
     var shows: [Show]?
     var episodes: [Episode]?

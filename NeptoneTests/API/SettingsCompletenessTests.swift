@@ -81,8 +81,8 @@ struct SettingsCompletenessTests {
 
     @Test func storageIsCountedPerKindAndRemoveAllErasesEverything() async throws {
         let repository = MockDownloadsRepository()
-        try await repository.enqueue(DownloadRequest(ref: MediaRef(.music, "t1"), title: "T1", audioVersion: "a", expectedDigest: nil))
-        try await repository.enqueue(DownloadRequest(ref: MediaRef(.audiobooks, "b1"), title: "B1", audioVersion: "b", expectedDigest: nil))
+        await repository.enqueue(DownloadRequest(ref: MediaRef(.music, "t1"), title: "T1", audioVersion: "a", expectedDigest: nil))
+        await repository.enqueue(DownloadRequest(ref: MediaRef(.audiobooks, "b1"), title: "B1", audioVersion: "b", expectedDigest: nil))
         let model = DownloadsModel()
         await model.bind(repository)
         await model.reload()

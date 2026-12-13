@@ -14,6 +14,17 @@ protocol MusicRepository: Sendable {
     func tracks() async throws -> [Track]
     func playlists() async throws -> [Playlist]
     func addTrack(_ trackID: Track.ID, toPlaylist playlistID: Playlist.ID) async throws
+    /// Playlist edits: applied locally at once, then queued for the server. Positions are
+    /// indices into `Playlist.trackIDs`. Throws `PlaylistEditError.notYetSynced` for rows the
+    /// server doesn't know yet.
+    func createPlaylist(named name: String, trackIDs: [Track.ID]) async throws -> Playlist.ID
+    func renamePlaylist(_ id: Playlist.ID, to name: String) async throws
+    func deletePlaylist(_ id: Playlist.ID) async throws
+    func addTracks(_ trackIDs: [Track.ID], toPlaylist id: Playlist.ID) async throws
+    func removeEntries(at offsets: IndexSet, fromPlaylist id: Playlist.ID) async throws
+    func moveEntry(at source: Int, to destination: Int, inPlaylist id: Playlist.ID) async throws
+    /// Rates a track 1–5 stars, or clears its rating (nil).
+    func setRating(_ trackID: Track.ID, stars: Int?) async throws
     func changes() -> AsyncStream<Void>
 }
 
@@ -23,6 +34,10 @@ protocol PodcastRepository: Sendable {
     /// Shows ordered by most recent listening, newest first.
     func recentShowIDs() async throws -> [Show.ID]
     func noteListened(toShow showID: Show.ID) async throws
+    /// Mark as played (read and completed) or unplayed (`PATCH /me/episodes/{id}`).
+    func setPlayed(_ episodeID: Episode.ID, _ played: Bool) async throws
+    /// Follow or unfollow a show (`PUT`/`DELETE /me/follows/{id}`).
+    func setFollowing(_ showID: Show.ID, _ following: Bool) async throws
     func changes() -> AsyncStream<Void>
 }
 
@@ -42,11 +57,25 @@ protocol ListeningStateRepository: Sendable {
     func saveProgress(_ ref: MediaRef, position: TimeInterval, isFinished: Bool, sync: Bool) async throws
     func queue() async throws -> [MediaRef]
     func saveQueue(_ refs: [MediaRef]) async throws
+    /// Podcast Up Next, synced with the server's episode queue (`PUT /me/queue`, feed
+    /// `episode_queue`).
+    func upNext() async throws -> [Episode.ID]
+    /// Saves Up Next and, when it changed, queues it for the server.
+    func saveUpNext(_ episodeIDs: [Episode.ID]) async throws
+    /// Queues the music queue for `PUT /me/music-queue` when its tracks changed.
+    func saveMusicQueue(_ trackIDs: [Track.ID], currentIndex: Int, position: TimeInterval) async throws
+    /// Pings when Up Next may have changed (another device's change arrived).
+    func upNextChanges() -> AsyncStream<Void>
     func favorites() async throws -> Set<MediaRef>
     func setFavorite(_ ref: MediaRef, _ isFavorite: Bool) async throws
     /// Favourite albums and artists (kept locally and synced like item favourites).
     func collectionFavorites() async throws -> Set<CollectionFavorite>
     func setFavorite(_ favorite: CollectionFavorite, _ isFavorite: Bool) async throws
+    /// Audiobook and episode bookmarks (from the feed, plus ones made here), newest first.
+    func bookmarks() async throws -> [BookmarkRecord]
+    /// A bookmark at a position on the item's timeline; `note` may be empty.
+    func addBookmark(_ ref: MediaRef, at position: TimeInterval, note: String) async throws
+    func deleteBookmark(_ id: BookmarkRecord.ID) async throws
     /// Server conflicts awaiting the listener's choice.
     func progressConflicts() async throws -> [ProgressConflict]
     func resolveConflict(_ conflict: ProgressConflict, keeping choice: ProgressConflict.Choice) async throws

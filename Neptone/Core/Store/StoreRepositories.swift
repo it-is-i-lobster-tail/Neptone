@@ -24,12 +24,7 @@ struct StoreMusicRepository: MusicRepository {
     }
 
     func addTrack(_ trackID: Track.ID, toPlaylist playlistID: Playlist.ID) async throws {
-        try await database.writer.write { db in
-            guard var playlist = try Playlist.fetchOne(db, key: playlistID), !playlist.trackIDs.contains(trackID) else { return }
-            playlist.trackIDs.append(trackID)
-            try playlist.update(db)
-            try OutboxEntry.enqueue(.addToPlaylist(playlistID: playlistID, trackID: trackID), in: db)
-        }
+        try await addTracks([trackID], toPlaylist: playlistID)
     }
 
     func changes() -> AsyncStream<Void> {
@@ -60,6 +55,24 @@ struct StorePodcastRepository: PodcastRepository {
                 INSERT INTO recent (kind, itemID, listenedAt) VALUES (?, ?, ?)
                 ON CONFLICT(kind, itemID) DO UPDATE SET listenedAt = excluded.listenedAt
                 """, arguments: [MediaKind.podcasts.rawValue, showID, Date()])
+        }
+    }
+
+    func setPlayed(_ episodeID: Episode.ID, _ played: Bool) async throws {
+        try await database.writer.write { db in
+            guard var episode = try Episode.fetchOne(db, key: episodeID) else { return }
+            episode.isNew = !played
+            try episode.update(db)
+            try OutboxEntry.enqueue(.setEpisodeState(episodeID: episodeID, read: played, pinned: nil, completed: played), in: db)
+        }
+    }
+
+    func setFollowing(_ showID: Show.ID, _ following: Bool) async throws {
+        try await database.writer.write { db in
+            guard var show = try Show.fetchOne(db, key: showID), show.isFollowed != following else { return }
+            show.isFollowed = following
+            try show.update(db)
+            try OutboxEntry.enqueue(.setFollowing(showID: showID, isFollowing: following), in: db)
         }
     }
 
@@ -141,6 +154,39 @@ struct StoreListeningStateRepository: ListeningStateRepository {
         }
     }
 
+    func upNext() async throws -> [Episode.ID] {
+        try await database.writer.read { db in try AppDatabase.codable([Episode.ID].self, for: .episodeQueue, in: db) ?? [] }
+    }
+
+    func saveUpNext(_ episodeIDs: [Episode.ID]) async throws {
+        let now = clock.now()
+        try await database.writer.write { db in
+            let current = try AppDatabase.codable([Episode.ID].self, for: .episodeQueue, in: db) ?? []
+            guard current != episodeIDs else { return }
+            try AppDatabase.setCodable(episodeIDs, for: .episodeQueue, in: db)
+            let revision = try AppDatabase.value(for: .episodeQueueRevision, in: db)
+            try OutboxEntry.enqueue(.replaceEpisodeQueue(episodeIDs: episodeIDs, baseRevision: revision), in: db, now: now)
+        }
+    }
+
+    func saveMusicQueue(_ trackIDs: [Track.ID], currentIndex: Int, position: TimeInterval) async throws {
+        let now = clock.now()
+        try await database.writer.write { db in
+            let current = try AppDatabase.codable([Track.ID].self, for: .musicQueue, in: db)
+            guard current != trackIDs else { return }
+            try AppDatabase.setCodable(trackIDs, for: .musicQueue, in: db)
+            let revision = try AppDatabase.value(for: .musicQueueRevision, in: db)
+            try OutboxEntry.enqueue(.replaceMusicQueue(
+                trackIDs: trackIDs, currentIndex: currentIndex,
+                positionMs: Int64(max(0, position) * 1000), baseRevision: revision
+            ), in: db, now: now)
+        }
+    }
+
+    func upNextChanges() -> AsyncStream<Void> {
+        database.changes(tracking: ["keyValue"])
+    }
+
     func favorites() async throws -> Set<MediaRef> {
         try await database.writer.read { db in
             Set(try FavoriteRecord.fetchAll(db).map { MediaRef($0.kind, $0.itemID) })
@@ -172,6 +218,42 @@ struct StoreListeningStateRepository: ListeningStateRepository {
                 _ = try CollectionFavoriteRecord.deleteOne(db, key: ["collection": favorite.collection.rawValue, "itemID": favorite.id])
             }
             try OutboxEntry.enqueue(.setCollectionFavorite(collection: favorite.collection, id: favorite.id, isFavorite: isFavorite), in: db, now: now)
+        }
+    }
+
+    func bookmarks() async throws -> [BookmarkRecord] {
+        try await database.writer.read { db in try BookmarkRecord.order(Column("createdAt").desc).fetchAll(db) }
+    }
+
+    func addBookmark(_ ref: MediaRef, at position: TimeInterval, note: String) async throws {
+        guard ref.kind.isSpokenAudio else { return }
+        let now = clock.now()
+        let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        try await database.writer.write { db in
+            let id = "local-\(UUID().uuidString)"
+            try BookmarkRecord(id: id, kind: ref.kind, itemID: ref.id, position: max(0, position), note: note, createdAt: now).insert(db)
+            try OutboxEntry.enqueue(.createBookmark(ref: ref, position: max(0, position), note: note, localID: id), in: db, now: now)
+        }
+    }
+
+    /// A bookmark whose create was never sent is forgotten; otherwise the delete follows the
+    /// create (and is moved to the server's id when the create's receipt arrives).
+    func deleteBookmark(_ id: BookmarkRecord.ID) async throws {
+        let now = clock.now()
+        try await database.writer.write { db in
+            _ = try BookmarkRecord.deleteOne(db, key: id)
+            if !id.hasPrefix("local-") {
+                try OutboxEntry.enqueue(.deleteBookmark(id: id), in: db, now: now)
+                return
+            }
+            let create = try OutboxEntry.fetchAll(db).first { entry in
+                if case .createBookmark(_, _, _, let localID) = entry.mutation { localID == id } else { false }
+            }
+            if let create, create.attempts == 0 || create.state == .failed {
+                try create.delete(db)
+            } else if create != nil {
+                try OutboxEntry.enqueue(.deleteBookmark(id: id), in: db, now: now)
+            }
         }
     }
 
@@ -220,7 +302,7 @@ struct StoreListeningStateRepository: ListeningStateRepository {
     }
 
     func changes() -> AsyncStream<Void> {
-        database.changes(tracking: ["progress", "favorite", "collectionFavorite", "outbox"])
+        database.changes(tracking: ["progress", "favorite", "collectionFavorite", "bookmark", "outbox"])
     }
 }
 

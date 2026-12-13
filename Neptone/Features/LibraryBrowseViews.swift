@@ -48,6 +48,7 @@ struct LibraryBrowsePage<Content: View>: View {
 
 struct LibraryIndexScreen: View {
     @Environment(ListeningSession.self) private var session
+    @Environment(AppRouter.self) private var router
     @State private var isSeriesExpanded = true
     @State private var isStandaloneExpanded = true
 
@@ -62,7 +63,11 @@ struct LibraryIndexScreen: View {
                 let links = catalog.links(in: index)
 
                 if links.isEmpty {
-                    ListeningEmptyState("Nothing here yet", systemImage: "tray")
+                    if index == .playlists {
+                        ListeningEmptyState("No playlists yet", systemImage: "music.note.list", message: "Tap + to make one, or choose Add to Playlist from a song or album.")
+                    } else {
+                        ListeningEmptyState("Nothing here yet", systemImage: "tray")
+                    }
                 } else {
                     switch index {
                     case .albums, .artist:
@@ -83,6 +88,16 @@ struct LibraryIndexScreen: View {
             }
         }
         .toolbar {
+            if index == .playlists {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        router.newPlaylist = NewPlaylistRequest(items: [])
+                    } label: {
+                        Label("New Playlist", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("playlist.new")
+                }
+            }
             if case .artist(let name) = index, kind == .music, let id = catalog.artistID(named: name) {
                 ToolbarItem(placement: .topBarTrailing) {
                     FavoriteToolbarButton(favorite: CollectionFavorite(collection: .artist, id: id), noun: "Artist")
@@ -158,6 +173,7 @@ struct LibraryCollectionScreen: View {
     @Environment(ListeningSession.self) private var session
     @Environment(\.dependencies) private var dependencies
     @State private var downloads = DownloadsModel()
+    @State private var isEditingUpNext = false
 
     let collection: LibraryCollection
     let kind: MediaKind
@@ -176,7 +192,7 @@ struct LibraryCollectionScreen: View {
                         title: title,
                         summary: summary,
                         creatorItem: showsCreator ? first : nil,
-                        artwork: collection == .upNext ? nil : first.artwork,
+                        artwork: collection == .upNext || collection == .newEpisodes ? nil : first.artwork,
                         symbol: collection.previewSymbol,
                         play: canPlayCollection ? {
                             session.play(first, queue: collection.upcomingItems(after: first, in: items))
@@ -199,8 +215,42 @@ struct LibraryCollectionScreen: View {
                     CollectionDownloadMenu(items: items, group: group, model: downloads)
                 }
             }
+            if case .playlist(let id) = collection, catalog.playlists.contains(where: { $0.id == id }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    PlaylistToolbarMenu(playlistID: id)
+                }
+            }
+            if case .channel(let name) = collection, let show = session.libraryModel.shows.first(where: { $0.title == name }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button(show.isFollowed ? "Following" : "Follow") {
+                        session.libraryModel.setFollowing(show.id, !show.isFollowed)
+                    }
+                    .accessibilityLabel(show.isFollowed ? "Unfollow \(name)" : "Follow \(name)")
+                    .accessibilityValue(show.isFollowed ? "Following" : "Not following")
+                    .accessibilityIdentifier("show.follow")
+                }
+            }
+            if collection == .upNext, !items.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Edit") { isEditingUpNext = true }
+                        .accessibilityLabel("Edit Up Next")
+                        .accessibilityIdentifier("upNext.edit")
+                }
+            }
         }
         .task { await downloads.bind(dependencies.downloads) }
+        .sheet(isPresented: $isEditingUpNext) {
+            MediaListEditorSheet(
+                title: "Up Next",
+                emptyMessage: "Up Next is empty.",
+                items: { session.upNextItems },
+                move: { session.moveUpNext(from: $0, to: $1) },
+                delete: { offsets in
+                    let items = session.upNextItems
+                    for index in offsets where items.indices.contains(index) { session.removeFromUpNext(items[index]) }
+                }
+            )
+        }
     }
 
     /// Albums and playlists download as the server's `album` / `playlist` downloads.
@@ -217,7 +267,7 @@ struct LibraryCollectionScreen: View {
 
     private var canPlayCollection: Bool {
         switch collection {
-        case .album, .playlist, .channel, .upNext, .recentlyAdded, .continueListening: true
+        case .album, .playlist, .favoriteSongs, .channel, .upNext, .newEpisodes, .recentlyAdded, .continueListening: true
         default: false
         }
     }
@@ -231,9 +281,9 @@ struct LibraryCollectionScreen: View {
 
     private func collectionSummary(count: Int) -> String? {
         switch collection {
-        case .album, .playlist:
+        case .album, .playlist, .favoriteSongs:
             countLabel(count, singular: "song")
-        case .channel, .upNext:
+        case .channel, .upNext, .newEpisodes:
             countLabel(count, singular: "episode")
         case .series:
             countLabel(count, singular: "book")
@@ -409,6 +459,7 @@ struct LibrarySearchResults: View {
 }
 
 struct LibraryGrid: View {
+    @Environment(ListeningSession.self) private var session
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -448,6 +499,17 @@ struct LibraryGrid: View {
                     .accessibilityElement(children: .combine)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    if case .collection(let collection) = link.route, case .album = collection {
+                        let songs = LibraryCatalog(session: session, kind: .music).items(in: collection)
+                        Button {
+                            if let first = songs.first { session.playSong(first, queue: Array(songs.dropFirst())) }
+                        } label: {
+                            Label("Play Album", systemImage: "play")
+                        }
+                        AddToPlaylistMenu(items: songs)
+                    }
+                }
             }
         }
     }
@@ -541,6 +603,9 @@ struct LibraryMediaRows: View {
                     mediaLabel(for: item, in: collection)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    SpokenItemActions(item: item)
+                }
             }
         }
     }
