@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 
 /// Keeps the store in step with the server while the app runs: refreshes the account from
 /// `/v1/me`, pushes and pulls through `SyncEngine`, and queues new episodes of followed shows
@@ -11,10 +12,17 @@ actor ServerSession {
     private let downloads: DownloadManager?
     private let interval: Duration
     private let engine: SyncEngine?
-    private var wake: AsyncStream<Void>.Continuation?
+    private var wake: AsyncStream<Wake>.Continuation?
+    /// Unsent outbox entries already handed to a push (or present at launch). Sequence numbers
+    /// restart once the outbox empties, so entries are told apart by id.
+    private var flushedIDs: Set<UUID> = []
+    private let flushDelay: Duration
+
+    private enum Wake { case refresh, flush }
     private(set) var lastError: RemoteAPIError?
 
-    init(http: any AuthenticatedHTTP, database: AppDatabase, account: any AccountRepository, downloads: DownloadManager?, engine: SyncEngine?, interval: Duration = .seconds(900)) {
+    init(http: any AuthenticatedHTTP, database: AppDatabase, account: any AccountRepository, downloads: DownloadManager?, engine: SyncEngine?, interval: Duration = .seconds(900), flushDelay: Duration = .milliseconds(300)) {
+        self.flushDelay = flushDelay
         accountAPI = AccountAPI(http: http)
         self.engine = engine
         self.database = database
@@ -28,25 +36,66 @@ actor ServerSession {
         Task { await self.signal() }
     }
 
-    private func signal() { wake?.yield() }
+    private func signal() { wake?.yield(.refresh) }
 
-    /// Refreshes on start, on request, and every `interval` until cancelled.
+    /// Refreshes on start, on request, and every `interval` until cancelled. A new local
+    /// change (mark played, follow, a playlist edit…) is pushed right away instead of waiting
+    /// for the next refresh.
     func run() async {
-        let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        let (stream, continuation) = AsyncStream.makeStream(of: Wake.self, bufferingPolicy: .bufferingNewest(8))
         wake = continuation
+        flushedIDs = unsentIDs()
         let interval = interval
         let ticker = Task {
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
-                continuation.yield()
+                continuation.yield(.refresh)
             }
         }
-        defer { ticker.cancel() }
-        await refresh()
-        for await _ in stream {
-            if Task.isCancelled { break }
-            await refresh()
+        let outbox = database.changes(tracking: ["outbox"])
+        let flushDelay = flushDelay
+        let watcher = Task { [weak self] in
+            for await _ in outbox {
+                // Let a burst of edits land, then push them together.
+                try? await Task.sleep(for: flushDelay)
+                await self?.flushIfNewChanges()
+            }
         }
+        defer {
+            ticker.cancel()
+            watcher.cancel()
+        }
+        await refresh()
+        for await reason in stream {
+            if Task.isCancelled { break }
+            switch reason {
+            case .refresh: await refresh()
+            case .flush: await flush()
+            }
+        }
+    }
+
+    /// Only entries newer than the last push trigger one: a push that fails keeps its entries
+    /// (and updates them), which must not trigger another.
+    private func flushIfNewChanges() {
+        let unsent = unsentIDs()
+        guard !unsent.isSubset(of: flushedIDs) else { return }
+        flushedIDs = unsent
+        wake?.yield(.flush)
+    }
+
+    private func unsentIDs() -> Set<UUID> {
+        let ids = try? database.writer.read { db in
+            try OutboxEntry.filter(Column("state") == OutboxState.pending.rawValue && Column("attempts") == 0).fetchAll(db).map(\.id)
+        }
+        return Set(ids ?? [])
+    }
+
+    /// Sends the outbox now (no pull: the next refresh brings other devices' changes).
+    private func flush() async {
+        guard let engine, case .signedIn = await account.state() else { return }
+        flushedIDs.formUnion(unsentIDs())
+        _ = await engine.push()
     }
 
     /// One full round: account, then sync, then auto-downloads.

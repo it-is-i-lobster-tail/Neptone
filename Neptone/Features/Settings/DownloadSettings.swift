@@ -241,6 +241,7 @@ struct DownloadSettingsScreen: View {
         }
         .confirmationDialog("Remove all downloads?", isPresented: $confirmsRemoveAll, titleVisibility: .visible) {
             Button("Remove All Downloads", role: .destructive) { model.removeAll() }
+                .accessibilityIdentifier("storage.confirmRemoveAll")
         } message: {
             Text("\(ByteCount.format(model.usedBytes)) of music, podcasts and audiobooks will be erased from this iPhone. You can download them again.")
         }

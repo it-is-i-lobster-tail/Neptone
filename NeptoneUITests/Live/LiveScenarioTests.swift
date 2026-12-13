@@ -391,8 +391,10 @@ final class E06_Downloads: LiveE2ETestCase {
         let removeAll = app.buttons["storage.removeAll"].firstMatch
         for _ in 0..<6 where !(removeAll.exists && removeAll.isHittable) { app.swipeDown(velocity: .slow) }
         try scrollTo(removeAll).tap()
-        try waitFor(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Remove All'")).element(boundBy: app.buttons.matching(NSPredicate(format: "label CONTAINS 'Remove All'")).count - 1)).tap()
-        try expectNoDownloads(knownGaps: ["music": "Settings › Downloads › Remove All Downloads leaves a downloaded album's tracks (DownloadManager.removeAll, Core/Downloads/DownloadManager.swift:213, via DownloadsModel.removeAll); podcasts and audiobooks clear"])
+        // The dialog's own button: matching "Remove All" by label could pick the storage row's
+        // button again (now covered by the dialog), and then nothing was erased.
+        try waitFor(app.buttons["storage.confirmRemoveAll"].firstMatch).tap()
+        try expectNoDownloads()
     }
 }
 
