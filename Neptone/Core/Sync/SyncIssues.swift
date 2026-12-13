@@ -177,7 +177,7 @@ struct StoreSyncIssuesRepository: SyncIssuesRepository {
         case .renamePlaylist(let id, let name): "Rename \(try playlist(id)) to \u{201C}\(name)\u{201D}"
         case .deletePlaylist(let id): "Delete \(try playlist(id))"
         case .removeFromPlaylist(let id, _): "Remove songs from \(try playlist(id))"
-        case .reorderPlaylist(let id, _): "Reorder \(try playlist(id))"
+        case .reorderPlaylist(let id, _), .movePlaylistEntry(let id, _, _, _): "Reorder \(try playlist(id))"
         case .setEpisodeState(let id, _, _, _): "Episode state for \(try title(MediaRef(.podcasts, id)))"
         case .setFollowing(_, let on): on ? "Follow a show" : "Unfollow a show"
         case .replaceEpisodeQueue: "Up Next order"

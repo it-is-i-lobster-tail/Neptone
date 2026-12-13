@@ -34,6 +34,10 @@ enum CatalogEntity: Hashable, Sendable {
     case favorite(MediaRef)
     /// A favourited album or artist.
     case collectionFavorite(CollectionFavorite)
+    /// A bookmark in a book or episode (feed `book_bookmark` / `episode_bookmark`).
+    case bookmark(BookmarkRecord)
+    /// The episode queue's revision (feed `episode_queue`), for the next conditional write.
+    case episodeQueue(revision: Revision)
 }
 
 struct EntityKey: Hashable, Sendable {
@@ -43,6 +47,9 @@ struct EntityKey: Hashable, Sendable {
         case favorite
         /// `id` is `CollectionFavorite.key` (`album:<id>`).
         case collectionFavorite
+        case bookmark
+        /// `id` is the item's `MediaRef.description`.
+        case progress
     }
 
     var type: EntityType
@@ -54,7 +61,7 @@ struct EntityKey: Hashable, Sendable {
         case .track: MediaRef(.music, id)
         case .episode: MediaRef(.podcasts, id)
         case .book: MediaRef(.audiobooks, id)
-        case .artist, .album, .playlist, .show, .favorite, .collectionFavorite: nil
+        case .artist, .album, .playlist, .show, .favorite, .collectionFavorite, .bookmark, .progress: nil
         }
     }
 }

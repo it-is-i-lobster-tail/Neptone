@@ -449,6 +449,8 @@ extension AppDatabase {
                     try FavoriteRecord(kind: ref.kind, itemID: ref.id, createdAt: Date()).insert(db, onConflict: .ignore)
                 case .collectionFavorite(let favorite):
                     try CollectionFavoriteRecord(collection: favorite.collection, itemID: favorite.id, createdAt: Date()).insert(db, onConflict: .ignore)
+                case .bookmark(let bookmark): try bookmark.save(db)
+                case .episodeQueue(let revision): try Self.setValue(revision, for: .episodeQueueRevision, in: db)
                 }
             }
         }

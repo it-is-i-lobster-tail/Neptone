@@ -166,6 +166,8 @@ actor FakeRemoteAPI: RemoteAPI {
         case .progress(let value): "progress:\(value.ref)"
         case .favorite(let ref): "favorite:\(ref)"
         case .collectionFavorite(let value): "collection-favorite:\(value.key)"
+        case .bookmark(let value): "bookmark:\(value.id)"
+        case .episodeQueue: "episode-queue"
         }
     }
 }

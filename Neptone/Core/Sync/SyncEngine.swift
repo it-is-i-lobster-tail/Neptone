@@ -241,6 +241,11 @@ actor SyncEngine {
                 let key = OutboxMutation.setCollectionFavorite(collection: favorite.collection, id: favorite.id, isFavorite: true).coalesceKey
                 guard try OutboxEntry.filter(Column("coalesceKey") == key).fetchCount(db) == 0 else { continue }
                 try CollectionFavoriteRecord(collection: favorite.collection, itemID: favorite.id, createdAt: Date()).insert(db, onConflict: .ignore)
+            case .bookmark(let bookmark): try bookmark.save(db)
+            case .episodeQueue(let revision):
+                // An unsent local reorder keeps its own base revision (it conflicts at push time).
+                let pending = try OutboxEntry.fetchAll(db).contains { if case .replaceEpisodeQueue = $0.mutation { true } else { false } }
+                if !pending { try AppDatabase.setValue(revision, for: .episodeQueueRevision, in: db) }
             }
         }
         var deleted: [MediaRef] = []
@@ -262,7 +267,17 @@ actor SyncEngine {
                 try db.execute(sql: "DELETE FROM collectionFavorite WHERE collection = ? AND itemID = ?", arguments: [collection.rawValue, parts[1]])
                 continue
             }
+            if key.type == .progress {
+                let parts = key.id.split(separator: "/", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let kind = MediaKind(rawValue: parts[0]) else { continue }
+                let outboxKey = OutboxMutation.setProgress(ref: MediaRef(kind, parts[1]), position: 0, isFinished: false, baseRevision: nil).coalesceKey
+                guard try OutboxEntry.filter(Column("coalesceKey") == outboxKey).fetchCount(db) == 0 else { continue }
+                try db.execute(sql: "DELETE FROM progress WHERE kind = ? AND itemID = ?", arguments: [kind.rawValue, parts[1]])
+                continue
+            }
             let table = switch key.type {
+            case .progress: "progress"
+            case .bookmark: "bookmark"
             case .favorite: "favorite"
             case .collectionFavorite: "collectionFavorite"
             case .artist: "artist"
@@ -437,7 +452,7 @@ actor SyncEngine {
             }
         case .deletePlaylist(let id):
             try db.execute(sql: "DELETE FROM playlist WHERE id = ?", arguments: [id])
-        case .addToPlaylist, .renamePlaylist, .removeFromPlaylist, .reorderPlaylist:
+        case .addToPlaylist, .renamePlaylist, .removeFromPlaylist, .reorderPlaylist, .movePlaylistEntry:
             if let playlist = receipt.playlist {
                 try playlist.save(db)
             } else if let revision = receipt.newRevision, let id = mutation.playlistID {

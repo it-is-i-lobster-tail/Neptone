@@ -80,6 +80,23 @@ struct RecordedFixtureTests {
         #expect(withArt.artwork?.contentHash.hasPrefix("sha256:") == true)
     }
 
+    @Test func syncFeedCarriesBooksShowsEpisodesAndPositions() async throws {
+        let snapshot = try await remote().fetchChanges(since: nil, limit: 500)
+        let books = snapshot.upserts.compactMap { if case .book(let book) = $0 { book } else { nil } }
+        #expect(books.count == 3)
+        let twoPart = try #require(books.first { $0.title == "Two Part Book" })
+        #expect(twoPart.tracks.map(\.start) == [0, 3], "tracks with start_ms from the feed, no detail fetch")
+        #expect(snapshot.upserts.contains { if case .show = $0 { true } else { false } })
+        #expect(snapshot.upserts.count { if case .episode = $0 { true } else { false } } == 2)
+
+        let incremental = try await remote([("GET v1/sync", 200, "sync-incremental.json")] + Self.catalogRoutes).fetchChanges(since: snapshot.nextCursor, limit: 500)
+        let positions = incremental.upserts.compactMap { if case .progress(let value) = $0 { value } else { nil } }
+        let bookPosition = try #require(positions.first { $0.ref == MediaRef(.audiobooks, twoPart.id) })
+        #expect(bookPosition.position == 1.5)
+        #expect(bookPosition.serverRevision == (try Self.json("book-progress.json"))["revision"] as? String)
+        #expect(positions.contains { $0.ref.kind == .podcasts && $0.position == 1.2 })
+    }
+
     @Test func listRoutesMapBooksEpisodesPlaylistsFavouritesAndPositions() async throws {
         let snapshot = try await remote().fetchAccountState()
 
@@ -115,8 +132,7 @@ struct RecordedFixtureTests {
         let favourite = try #require((try Self.json("favourites.json")["favourites"] as? [[String: Any]])?.first?["id"] as? String)
         #expect(snapshot.favorites == [MediaRef(.music, favourite)])
 
-        let bookProgress = try #require(snapshot.progress.first { $0.ref.kind == .audiobooks })
-        #expect(bookProgress.ref.id == twoPart.id)
+        let bookProgress = try #require(snapshot.progress.first { $0.ref == MediaRef(.audiobooks, twoPart.id) })
         #expect(bookProgress.position == 1.5)
         #expect(bookProgress.serverRevision == (try Self.json("book-progress.json"))["revision"] as? String)
         #expect(snapshot.serverTime == FixtureHTTP.serverDate)

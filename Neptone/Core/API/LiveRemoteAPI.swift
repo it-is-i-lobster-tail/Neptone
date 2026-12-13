@@ -114,7 +114,7 @@ struct LiveRemoteAPI: RemoteAPI {
     // MARK: Change feed
 
     /// Kinds reconciled from list routes until the feed is seen to carry them.
-    static let listReconciledKinds: Set<String> = ["book", "show", "episode", "playlist", "favourite"]
+    static let listReconciledKinds: Set<String> = ["book", "show", "episode", "playlist", "favourite", "book_progress", "episode_progress"]
 
     func fetchChanges(since cursor: String?, limit: Int) async throws -> ChangePage {
         let (output, capture) = try await api.call { client in
@@ -133,7 +133,8 @@ struct LiveRemoteAPI: RemoteAPI {
         for change in page.changes where change.op == .upsert {
             switch change.item {
             case .show(let item): shows[item.show.id] = item.show.title
-            case .book(let item): bookIDs.append(item.book.id)
+            // A current server sends the tracks with the book; an older one needs the detail.
+            case .book(let item) where item.book.tracks == nil: bookIDs.append(item.book.id)
             case .playlist(let item): playlistIDs.append(item.playlist.id)
             default: break
             }
@@ -143,6 +144,7 @@ struct LiveRemoteAPI: RemoteAPI {
 
         var upserts: [CatalogEntity] = []
         var deletions: [EntityKey] = []
+        var pageBooks: [Book.ID: Book] = [:]
         for change in page.changes {
             switch change.op {
             case .upsert:
@@ -162,7 +164,25 @@ struct LiveRemoteAPI: RemoteAPI {
                     let title = await showTitle(value.episode.showId, known: shows)
                     upserts.append(.episode(CatalogMapping.episode(value.episode, showTitle: title)))
                 case .book(let value):
-                    upserts.append(.book(CatalogMapping.book(value.book, detail: books[value.book.id] ?? nil)))
+                    let book = CatalogMapping.book(value.book, detail: books[value.book.id] ?? nil)
+                    pageBooks[book.id] = book
+                    upserts.append(.book(book))
+                case .bookProgress(let value):
+                    let state = value.bookProgress
+                    let book: Book? = if let known = pageBooks[state.bookId] { known } else { await catalog.book(state.bookId) }
+                    upserts.append(.progress(CatalogMapping.bookProgress(state, book: book)))
+                case .episodeProgress(let value):
+                    upserts.append(.progress(CatalogMapping.episodeProgress(value.episodeProgress)))
+                case .bookBookmark(let value):
+                    let mark = value.bookBookmark
+                    let book: Book? = if let known = pageBooks[mark.bookId] { known } else { await catalog.book(mark.bookId) }
+                    let start = book?.tracks.first { $0.id == mark.trackId }?.start ?? 0
+                    upserts.append(.bookmark(BookmarkRecord(id: mark.id, kind: .audiobooks, itemID: mark.bookId, position: start + CatalogMapping.seconds(mark.positionMs), note: mark.label, createdAt: clock())))
+                case .episodeBookmark(let value):
+                    let mark = value.episodeBookmark
+                    upserts.append(.bookmark(BookmarkRecord(id: mark.id, kind: .podcasts, itemID: mark.episodeId, position: CatalogMapping.seconds(mark.positionMs), note: mark.label, createdAt: clock())))
+                case .episodeQueue(let value):
+                    upserts.append(.episodeQueue(revision: value.episodeQueue.revision))
                 case .playlist(let value):
                     let detail = playlists[value.playlist.id] ?? nil
                     upserts.append(.playlist(detail.map(CatalogMapping.playlist) ?? CatalogMapping.playlist(value.playlist, entries: nil)))
@@ -181,6 +201,9 @@ struct LiveRemoteAPI: RemoteAPI {
                     }
                     guard let ref = CatalogMapping.favoriteRef(kind: kind, id: parts[1]) else { continue }
                     deletions.append(EntityKey(type: .favorite, id: ref.description))
+                } else if type == .progress {
+                    let kind: MediaKind = change.kind == .bookProgress ? .audiobooks : .podcasts
+                    deletions.append(EntityKey(type: .progress, id: MediaRef(kind, change.id).description))
                 } else {
                     deletions.append(EntityKey(type: type, id: change.id))
                 }
@@ -243,6 +266,8 @@ struct LiveRemoteAPI: RemoteAPI {
         let continuing = try ok.body.json
 
         let fromFeed = await catalog.feedKinds()
+        let bookProgressFromFeed = fromFeed.contains("book_progress")
+        let episodeProgressFromFeed = fromFeed.contains("episode_progress")
         if !fromFeed.contains("book") { snapshot.books = try await allBooks() }
         if !fromFeed.contains("playlist") { snapshot.playlists = try await allPlaylists() }
         if !fromFeed.contains("favourite"), let favourites = try await allFavourites() {
@@ -256,11 +281,11 @@ struct LiveRemoteAPI: RemoteAPI {
 
         let now = clock()
         let books = Dictionary((snapshot.books ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        for item in continuing.books {
+        for item in continuing.books where !bookProgressFromFeed {
             let book: Book? = if let known = books[item.bookId] { known } else { await catalog.book(item.bookId) }
             snapshot.progress.append(CatalogMapping.bookProgress(item.position, book: book, bookID: item.bookId, updatedAt: now))
         }
-        for item in continuing.episodes ?? [] {
+        for item in continuing.episodes ?? [] where !episodeProgressFromFeed {
             snapshot.progress.append(CatalogMapping.episodeProgress(item.position, episodeID: item.episodeId, updatedAt: now))
         }
         return snapshot
@@ -468,6 +493,17 @@ struct LiveRemoteAPI: RemoteAPI {
                 try await client.reorderPlaylistItems(
                     path: .init(id: id), headers: .init(ifMatch: Self.etag(revision), idempotencyKey: key),
                     body: .json(.init(entryIds: entryIDs))
+                )
+            }
+            guard case .ok(let ok) = output else { throw try await playlistFailure(capture, id: id) }
+            return playlistReceipt(CatalogMapping.playlist(try ok.body.json), capture)
+
+        case .movePlaylistEntry(let id, let entryID, let before, let after):
+            let revision = try await playlistRevision(id)
+            let (output, capture) = try await api.call { client in
+                try await client.movePlaylistItem(
+                    path: .init(id: id), headers: .init(ifMatch: Self.etag(revision), idempotencyKey: key),
+                    body: .json(.init(entryId: entryID, before: before, after: after))
                 )
             }
             guard case .ok(let ok) = output else { throw try await playlistFailure(capture, id: id) }
