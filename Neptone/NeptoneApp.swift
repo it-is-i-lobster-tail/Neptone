@@ -82,7 +82,8 @@ extension AppDependencies {
         if arguments.contains("-useMockData") {
             return .mock(emptyLibrary: arguments.contains("--empty-library"), neptuneUnavailable: neptuneUnavailable)
         }
-        if arguments.contains("--fake-server"), var connected = AppDependencies.fakeServer() {
+        let scenario = UserDefaults.standard.string(forKey: "fakeScenario").flatMap(FakeScenario.init(rawValue:))
+        if arguments.contains("--fake-server"), var connected = AppDependencies.fakeServer(scenario: scenario) {
             connected.neptuneUnavailable = neptuneUnavailable
             return connected
         }

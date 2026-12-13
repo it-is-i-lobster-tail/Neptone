@@ -43,6 +43,14 @@ final class AppRouter {
         settingsPath = path
     }
 
+    /// A Settings page, from elsewhere in the app (the library's sync status line).
+    func openSettings(_ page: SettingsPage) {
+        selectedTab = .settings
+        var path = NavigationPath()
+        path.append(page)
+        settingsPath = path
+    }
+
     func dismissPlayer() {
         sheet = nil
     }

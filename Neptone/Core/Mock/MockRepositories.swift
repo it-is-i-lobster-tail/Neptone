@@ -116,6 +116,15 @@ actor MockListeningStateRepository: ListeningStateRepository {
         broadcaster.send()
     }
 
+    private var storedCollectionFavorites: Set<CollectionFavorite> = []
+
+    func collectionFavorites() -> Set<CollectionFavorite> { storedCollectionFavorites }
+
+    func setFavorite(_ favorite: CollectionFavorite, _ isFavorite: Bool) {
+        if isFavorite { storedCollectionFavorites.insert(favorite) } else { storedCollectionFavorites.remove(favorite) }
+        broadcaster.send()
+    }
+
     func progressConflicts() -> [ProgressConflict] { conflicts }
 
     func resolveConflict(_ conflict: ProgressConflict, keeping choice: ProgressConflict.Choice) {
@@ -187,8 +196,18 @@ actor MockDownloadsRepository: DownloadsRepository {
             profile: storedSettings.profile(for: request.ref.kind, onCellular: false),
             state: .completed, audioVersion: request.audioVersion, expectedDigest: request.expectedDigest,
             totalBytes: 1, receivedBytes: 1, contentType: nil, fileName: UUID().uuidString,
-            attempts: 1, failureReason: nil, createdAt: Date(), updatedAt: Date()
+            attempts: 1, failureReason: nil, createdAt: Date(), updatedAt: Date(),
+            group: request.group, partCount: request.parts.count
         )
+        broadcaster.send()
+    }
+
+    func enqueue(_ requests: [DownloadRequest]) {
+        requests.forEach { enqueue($0) }
+    }
+
+    func removeAll() {
+        records.removeAll()
         broadcaster.send()
     }
 

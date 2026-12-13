@@ -14,11 +14,34 @@ protocol DownloadFetcher: Sendable {
     func confirm(_ ref: MediaRef, profile: AudioProfile, digest: String) async
     /// The listener removed the download (server downloads: `DELETE`).
     func release(_ ref: MediaRef) async
+
+    // An item that is one file of a server download expanding to several (book, album,
+    // playlist). The defaults ignore the group: a fetcher without server downloads fetches
+    // every file on its own.
+    func contentInfo(for ref: MediaRef, group: DownloadGroup?, profile: AudioProfile) async throws -> MediaContentInfo
+    func bytes(for ref: MediaRef, group: DownloadGroup?, profile: AudioProfile, from offset: Int64, length: Int64) -> AsyncThrowingStream<Data, any Error>
+    func confirm(_ ref: MediaRef, group: DownloadGroup?, profile: AudioProfile, digest: String) async
+    /// The whole group is no longer wanted (book removed, playlist snapshot replaced).
+    func release(group: DownloadGroup) async
 }
 
 extension DownloadFetcher {
     func confirm(_ ref: MediaRef, profile: AudioProfile, digest: String) async {}
     func release(_ ref: MediaRef) async {}
+
+    func contentInfo(for ref: MediaRef, group: DownloadGroup?, profile: AudioProfile) async throws -> MediaContentInfo {
+        try await contentInfo(for: ref, profile: profile)
+    }
+
+    func bytes(for ref: MediaRef, group: DownloadGroup?, profile: AudioProfile, from offset: Int64, length: Int64) -> AsyncThrowingStream<Data, any Error> {
+        bytes(for: ref, profile: profile, from: offset, length: length)
+    }
+
+    func confirm(_ ref: MediaRef, group: DownloadGroup?, profile: AudioProfile, digest: String) async {
+        await confirm(ref, profile: profile, digest: digest)
+    }
+
+    func release(group: DownloadGroup) async {}
 }
 
 /// Downloads through the same `MediaDataProvider` the player streams from, in fixed-size

@@ -18,6 +18,8 @@ trap 'rm -rf "$scratch"' EXIT
     --config "$here/openapi-generator-config.yaml" \
     --output-directory "$scratch" >/dev/null 2>"$scratch.log" || { cat "$scratch.log" >&2; exit 1; }
 rm -f "$scratch.log"
+# Unknown enum values and item kinds from a newer server must not fail a whole response.
+python3 -I "$here/tolerate-unknown.py" "$scratch"/*.swift
 
 # Grep for the contract digest, so a contract change without regeneration is caught too.
 digest="$(shasum -a 256 "$here/neptone.yaml" | cut -d' ' -f1)"

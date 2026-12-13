@@ -63,7 +63,7 @@ enum CatalogMapping {
     // MARK: Podcasts
 
     static func show(_ dto: Schemas.Show) -> Show {
-        Show(id: dto.id, title: dto.title, author: dto.publisher.isEmpty ? nil : dto.publisher, artwork: nil, isFollowed: dto.followed)
+        Show(id: dto.id, title: dto.title, author: dto.publisher.isEmpty ? nil : dto.publisher, artwork: artwork(dto.artworkHash), isFollowed: dto.followed)
     }
 
     static func episode(_ dto: Schemas.Episode, showTitle: String) -> Episode {
@@ -72,7 +72,7 @@ enum CatalogMapping {
             number: 0, publishedOrder: publishedOrder(dto.publishedAt),
             duration: seconds(dto.durationMs),
             audioVersion: dto.editionId ?? "",
-            artwork: nil,
+            artwork: artwork(dto.artworkHash),
             isNew: !dto.read && !dto.completed,
             editionID: dto.editionId,
             isAvailable: dto.availability == .available
@@ -90,14 +90,19 @@ enum CatalogMapping {
 
     // MARK: Audiobooks
 
-    /// A book from the change feed has no tracks; `detail` (from `GET /books/{id}`) adds the
-    /// tracks and chapters that make up its single listening timeline.
+    /// The book's tracks and chapters make up its single listening timeline. A feed upsert
+    /// from a current server carries the tracks in play order; otherwise `detail` (from
+    /// `GET /books/{id}`) does. Unavailable tracks (no `index`) are left out of the timeline;
+    /// `start_ms` places a track when the server gives it, else the running sum.
     static func book(_ dto: Schemas.Book, detail: Schemas.BookDetail?) -> Book {
         var start: TimeInterval = 0
         var tracks: [BookTrack] = []
         var chapters: [Chapter] = []
-        for (index, track) in (detail?.tracks ?? []).enumerated() {
+        let source = dto.tracks ?? detail?.tracks ?? []
+        let playable = source.contains { $0.index != nil } ? source.filter { $0.index != nil && $0.available }.sorted { $0.index! < $1.index! } : source
+        for (index, track) in playable.enumerated() {
             let duration = seconds(track.durationMs)
+            if let startMs = track.startMs { start = seconds(startMs) }
             tracks.append(BookTrack(id: track.id, index: index, start: start, duration: duration, audioVersion: track.mediaRevision))
             for (chapterIndex, chapter) in track.chapters.enumerated() {
                 chapters.append(Chapter(id: "\(track.id)-\(chapterIndex)", title: chapter.title, start: start + seconds(chapter.startMs)))
@@ -108,7 +113,7 @@ enum CatalogMapping {
             id: dto.id, title: dto.title,
             authors: names(dto.author), narrators: names(dto.narrator),
             series: dto.series.isEmpty ? nil : BookSeries(title: dto.series, position: 0),
-            artwork: nil, wideArtwork: nil,
+            artwork: artwork(dto.artworkHash), wideArtwork: nil,
             duration: start,
             audioVersion: ContentDigest.sha256(tracks.map(\.audioVersion).joined(separator: ",")),
             chapters: chapters, tracks: tracks, releaseOrder: 0, isNew: false,
@@ -119,7 +124,8 @@ enum CatalogMapping {
     static func bookSummary(_ detail: Schemas.BookDetail) -> Schemas.Book {
         Schemas.Book(
             id: detail.id, libraryId: detail.libraryId, title: detail.title, author: detail.author,
-            narrator: detail.narrator, series: detail.series, available: detail.available
+            narrator: detail.narrator, series: detail.series, available: detail.available,
+            artworkHash: detail.artworkHash, durationMs: detail.durationMs, trackCount: detail.trackCount
         )
     }
 
@@ -138,6 +144,22 @@ enum CatalogMapping {
         )
     }
 
+    /// A feed `book_progress` state (with the time of the write).
+    static func bookProgress(_ dto: Schemas.BookProgressState, book: Book?) -> PlaybackProgress {
+        let start = book?.tracks.first { $0.id == dto.trackId }?.start ?? 0
+        return PlaybackProgress(
+            ref: MediaRef(.audiobooks, dto.bookId), position: start + seconds(dto.positionMs),
+            isFinished: dto.completed, updatedAt: dto.updatedAt, serverRevision: dto.revision
+        )
+    }
+
+    static func episodeProgress(_ dto: Schemas.EpisodeProgressState) -> PlaybackProgress {
+        PlaybackProgress(
+            ref: MediaRef(.podcasts, dto.episodeId), position: seconds(dto.positionMs),
+            isFinished: dto.completed, updatedAt: dto.updatedAt, serverRevision: dto.revision
+        )
+    }
+
     static func episodeProgress(_ dto: Schemas.EpisodeProgress, episodeID: Episode.ID, updatedAt: Date) -> PlaybackProgress {
         PlaybackProgress(
             ref: MediaRef(.podcasts, episodeID), position: seconds(dto.positionMs),
@@ -152,7 +174,15 @@ enum CatalogMapping {
         case .musicTrack: MediaRef(.music, id)
         case .episode: MediaRef(.podcasts, id)
         case .book: MediaRef(.audiobooks, id)
-        case .album, .artist: nil
+        case .album, .artist, ._unknown: nil
+        }
+    }
+
+    static func collectionFavorite(kind: Schemas.FavouriteKind, id: String) -> CollectionFavorite? {
+        switch kind {
+        case .album: CollectionFavorite(collection: .album, id: id)
+        case .artist: CollectionFavorite(collection: .artist, id: id)
+        case .musicTrack, .episode, .book, ._unknown: nil
         }
     }
 
@@ -174,7 +204,9 @@ enum CatalogMapping {
         case .episode: .episode
         case .playlist: .playlist
         case .favourite: .favorite
-        case .library, .genre: nil
+        case .bookBookmark, .episodeBookmark: .bookmark
+        case .bookProgress, .episodeProgress: .progress
+        case .library, .genre, .episodeQueue, ._unknown: nil
         }
     }
 }

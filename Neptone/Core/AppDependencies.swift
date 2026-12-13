@@ -31,9 +31,17 @@ struct AppDependencies: Sendable {
     var server: ServerSession?
     /// Server search and home with a local fallback (nil without a transport).
     var catalogService: CatalogService?
+    /// Playlist conflicts and refused changes (nil for the demo catalog).
+    var syncIssues: (any SyncIssuesRepository)?
+    /// Settings › Streaming.
+    var streamingQuality: any StreamingQualityStore = InMemoryStreamingQuality()
     var neptuneUnavailable = false
     /// The connection to the NeptoneD server; nil for the demo catalog.
     var transport: Transport?
+    #if DEBUG
+    /// Runs before the background services start (`-fakeScenario`).
+    var prepare: (@Sendable () async -> Void)?
+    #endif
     /// Set when the app had to start without its saved library (e.g. a database written by a
     /// newer version). The UI explains it; the files on disk are left untouched.
     var startupIssue: String?
@@ -117,6 +125,8 @@ struct AppDependencies: Sendable {
             let engine = dependencies.makeSyncEngine(database: database, remote: LiveRemoteAPI(http: http, catalog: StoreCatalogLookup(database: database)))
             dependencies.server = ServerSession(http: http, database: database, account: dependencies.account, downloads: downloads, engine: engine)
             dependencies.catalogService = CatalogService(http: http, database: database)
+            dependencies.syncIssues = StoreSyncIssuesRepository(database: database)
+            dependencies.streamingQuality = StoreStreamingQuality(database: database)
         }
         return dependencies
     }
@@ -171,6 +181,9 @@ struct AppDependencies: Sendable {
     /// Long-running background work for the live store: downloads and their account rules, and
     /// the transport (start, account-level server answers, automatic certificate renewal).
     func runBackgroundServices() async {
+        #if DEBUG
+        await prepare?()
+        #endif
         let downloads = downloads as? DownloadManager
         let account = account
         let server = server
@@ -241,16 +254,26 @@ struct AppDependencies: Sendable {
 
     #if DEBUG
     /// A throwaway signed-in store connected to an in-memory NeptoneD (UI tests).
-    static func fakeServer(_ server: FakeNeptoneServer = FakeNeptoneServer()) -> AppDependencies? {
+    static func fakeServer(_ server: FakeNeptoneServer = FakeNeptoneServer(), network: any NetworkMonitoring = SystemNetworkMonitor(), scenario: FakeScenario? = nil, database: AppDatabase? = nil) -> AppDependencies? {
         let scratch = FileManager.default.temporaryDirectory.appending(path: "neptone-fake-\(UUID().uuidString)", directoryHint: .isDirectory)
         let secrets = InMemorySecretStore()
-        guard let database = try? AppDatabase.inMemory(),
-              let dependencies = try? live(database: database, secrets: secrets, downloadsDirectory: scratch, http: server)
+        guard let database = database ?? (try? AppDatabase.inMemory()),
+              let dependencies = try? live(database: database, secrets: secrets, downloadsDirectory: scratch, http: server, network: network)
         else { return nil }
         // After `live`, which clears credentials left by an earlier install of a new store.
         try? secrets.set(Data("fake-credential".utf8), for: StoreAccountRepository.credentialAccount)
         try? database.setCodable(ServerAccount(serverName: "Fake NeptoneD", apiAddress: "fake.invalid", deviceID: server.deviceID, grants: []), for: .account)
-        return dependencies
+        var prepared = dependencies
+        if let scenario {
+            let downloads = dependencies.downloads
+            let session = dependencies.server
+            prepared.prepare = {
+                // Downloads need the catalog first (the first sync drops downloads of unknown items).
+                if scenario == .downloaded { _ = await session?.refresh() }
+                try? await scenario.prepare(server: server, database: database, downloads: downloads)
+            }
+        }
+        return prepared
     }
 
     /// Shared instance for SwiftUI previews.

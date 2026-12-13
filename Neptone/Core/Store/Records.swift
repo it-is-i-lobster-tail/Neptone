@@ -13,6 +13,7 @@ extension AudioProfile: DatabaseValueConvertible {
     }
 }
 extension DownloadState: DatabaseValueConvertible {}
+extension DownloadGroup.Kind: DatabaseValueConvertible {}
 
 extension Artist: FetchableRecord, PersistableRecord { static let databaseTableName = "artist" }
 extension Album: FetchableRecord, PersistableRecord { static let databaseTableName = "album" }
@@ -77,6 +78,10 @@ struct DownloadRow: Codable, FetchableRecord, PersistableRecord {
     var failureReason: String?
     var createdAt: Date
     var updatedAt: Date
+    var groupKind: DownloadGroup.Kind?
+    var groupID: String?
+    var groupRevision: String?
+    var partCount: Int
 
     init(_ record: DownloadRecord) {
         kind = record.ref.kind
@@ -94,13 +99,19 @@ struct DownloadRow: Codable, FetchableRecord, PersistableRecord {
         failureReason = record.failureReason
         createdAt = record.createdAt
         updatedAt = record.updatedAt
+        groupKind = record.group?.kind
+        groupID = record.group?.id
+        groupRevision = record.group?.revision
+        partCount = record.partCount
     }
 
     var record: DownloadRecord {
         DownloadRecord(ref: MediaRef(kind, itemID), title: title, profile: profile, state: state,
                        audioVersion: audioVersion, expectedDigest: expectedDigest, totalBytes: totalBytes,
                        receivedBytes: receivedBytes, contentType: contentType, fileName: fileName,
-                       attempts: attempts, failureReason: failureReason, createdAt: createdAt, updatedAt: updatedAt)
+                       attempts: attempts, failureReason: failureReason, createdAt: createdAt, updatedAt: updatedAt,
+                       group: groupKind.flatMap { kind in groupID.map { DownloadGroup(kind: kind, id: $0, revision: groupRevision) } },
+                       partCount: partCount)
     }
 }
 
@@ -130,6 +141,8 @@ enum OutboxMutation: Hashable, Sendable, Codable {
     case removeFromPlaylist(playlistID: Playlist.ID, entryIDs: [String])
     /// `PUT /me/playlists/{id}/items/order`: every entry id, in the new order.
     case reorderPlaylist(playlistID: Playlist.ID, entryIDs: [String])
+    /// `POST /me/playlists/{id}/items/move`: one entry to just before or after another (a drag).
+    case movePlaylistEntry(playlistID: Playlist.ID, entryID: String, before: String?, after: String?)
     /// `PATCH /me/episodes/{id}`.
     case setEpisodeState(episodeID: Episode.ID, read: Bool?, pinned: Bool?, completed: Bool?)
     /// `PUT`/`DELETE /me/follows/{id}`.
@@ -156,7 +169,7 @@ enum OutboxMutation: Hashable, Sendable, Codable {
         case .replaceEpisodeQueue: "episode-queue"
         case .replaceMusicQueue: "music-queue"
         case .setEpisodeState, .addToPlaylist, .createPlaylist, .renamePlaylist, .deletePlaylist, .removeFromPlaylist,
-             .reorderPlaylist, .createBookmark, .deleteBookmark, .reportPlay: nil
+             .reorderPlaylist, .movePlaylistEntry, .createBookmark, .deleteBookmark, .reportPlay: nil
         }
     }
 
@@ -170,7 +183,7 @@ enum OutboxMutation: Hashable, Sendable, Codable {
     var playlistID: Playlist.ID? {
         switch self {
         case .addToPlaylist(let id, _), .renamePlaylist(let id, _), .deletePlaylist(let id),
-             .removeFromPlaylist(let id, _), .reorderPlaylist(let id, _): id
+             .removeFromPlaylist(let id, _), .reorderPlaylist(let id, _), .movePlaylistEntry(let id, _, _, _): id
         case .createPlaylist(let id, _, _): id
         default: nil
         }
@@ -185,6 +198,7 @@ enum OutboxMutation: Hashable, Sendable, Codable {
         case .deletePlaylist(let id): .deletePlaylist(playlistID: swap(id))
         case .removeFromPlaylist(let id, let entries): .removeFromPlaylist(playlistID: swap(id), entryIDs: entries)
         case .reorderPlaylist(let id, let entries): .reorderPlaylist(playlistID: swap(id), entryIDs: entries)
+        case .movePlaylistEntry(let id, let entry, let before, let after): .movePlaylistEntry(playlistID: swap(id), entryID: entry, before: before, after: after)
         default: self
         }
     }
@@ -192,6 +206,37 @@ enum OutboxMutation: Hashable, Sendable, Codable {
 
 enum MusicCollection: String, Hashable, Sendable, Codable {
     case album, artist
+}
+
+extension MusicCollection: DatabaseValueConvertible {}
+
+/// A favourited album or artist.
+struct CollectionFavorite: Hashable, Sendable, Codable {
+    var collection: MusicCollection
+    var id: String
+
+    /// `album:<id>` / `artist:<id>`, as the feed names a favourite.
+    var key: String { "\(collection.rawValue):\(id)" }
+}
+
+struct CollectionFavoriteRecord: Codable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "collectionFavorite"
+    var collection: MusicCollection
+    var itemID: String
+    var createdAt: Date
+
+    var favorite: CollectionFavorite { CollectionFavorite(collection: collection, id: itemID) }
+}
+
+/// A saved place in a book or episode (book positions are book-wide).
+struct BookmarkRecord: Codable, FetchableRecord, PersistableRecord, Hashable, Sendable {
+    static let databaseTableName = "bookmark"
+    var id: String
+    var kind: MediaKind
+    var itemID: String
+    var position: TimeInterval
+    var note: String
+    var createdAt: Date
 }
 
 enum RatingTarget: String, Hashable, Sendable, Codable {

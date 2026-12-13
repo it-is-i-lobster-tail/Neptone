@@ -106,7 +106,10 @@ final class SettingsUITests: NeptoneUITestCase {
         tab("Settings")
         waitFor(button("Downloads")).tap()
         waitFor(app.switches.firstMatch)
+        // Below Quality, Podcasts and Storage.
+        for _ in 0..<4 where !app.staticTexts["Nothing downloaded yet."].isHittable { app.swipeUp() }
         XCTAssertTrue(app.staticTexts["Nothing downloaded yet."].exists)
+        XCTAssertFalse(app.buttons["storage.removeAll"].isEnabled, "nothing to remove")
         app.navigationBars.buttons.firstMatch.tap()
 
         waitFor(button("FAQ")).tap()
@@ -327,10 +330,164 @@ final class FakeServerUITests: XCTestCase {
         XCTAssertTrue(episode.waitForExistence(timeout: 10), "episodes come from the list routes")
 
         app.tabBars.buttons["Audiobooks"].tap()
-        let author = app.buttons["Fake Author, 2 books"].firstMatch
+        let author = app.buttons["Fake Author, 3 books"].firstMatch
         XCTAssertTrue(author.waitForExistence(timeout: 10), "books come from their list route")
         author.tap()
         let book = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Fake Book")).firstMatch
         XCTAssertTrue(book.waitForExistence(timeout: 10))
+    }
+}
+
+/// Each sync and account state shows in the library's status line and in Settings › Sync, and
+/// conflicts and refused changes can be resolved there (`--fake-server -fakeScenario`).
+@MainActor
+final class SyncStateUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private func launch(_ scenario: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--fake-server", "--lamplight", "-fakeScenario", scenario]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        return app
+    }
+
+    /// The library's status line names the state; tapping it opens Settings › Sync, which says the same.
+    @discardableResult
+    private func expectStatus(_ app: XCUIApplication, _ name: String) -> XCUIApplication {
+        let banner = app.buttons["library.syncStatus.\(name)"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 15), "library status line for \(name)")
+        banner.tap()
+        XCTAssertTrue(app.navigationBars["Sync"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["sync.status.\(name)"].waitForExistence(timeout: 10), "Settings › Sync for \(name)")
+        return app
+    }
+
+    private func expectUpToDate(_ app: XCUIApplication) {
+        XCTAssertTrue(app.descendants(matching: .any)["sync.status.ok"].waitForExistence(timeout: 15), "resolved")
+    }
+
+    func testRevoked() {
+        let app = expectStatus(launch("revoked"), "revoked")
+        XCTAssertTrue(app.buttons["sync.signIn"].exists, "offers signing in again")
+    }
+
+    func testDisabled() {
+        let app = expectStatus(launch("disabled"), "disabled")
+        XCTAssertFalse(app.buttons["sync.signIn"].exists, "signing in again doesn't help")
+    }
+
+    func testNeedsReenrollment() {
+        let app = expectStatus(launch("reenroll"), "reenroll")
+        XCTAssertTrue(app.buttons["sync.signIn"].exists)
+    }
+
+    func testServerUnreachable() {
+        expectStatus(launch("unreachable"), "unreachable")
+    }
+
+    func testOfflineLimitApproaching() {
+        let app = expectStatus(launch("offlineApproaching"), "offlineApproaching")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Downloads pause in 4 days")).firstMatch.exists)
+    }
+
+    func testOfflineLimitExpired() {
+        expectStatus(launch("offlineExpired"), "offlineExpired")
+    }
+
+    func testProgressConflictTakesTheServersPosition() {
+        let app = expectStatus(launch("progressConflict"), "conflicts")
+        app.buttons["sync.progressConflict"].tap()
+        XCTAssertTrue(app.navigationBars["Choose a Position"].waitForExistence(timeout: 10))
+        let server = app.buttons["conflict.keepServer"]
+        XCTAssertTrue(server.label.contains("0:20"), server.label)
+        XCTAssertTrue(app.buttons["conflict.keepLocal"].label.contains("0:08"))
+        server.tap()
+        expectUpToDate(app)
+    }
+
+    func testPlaylistConflictKeepsBoth() {
+        let app = expectStatus(launch("playlistConflict"), "conflicts")
+        app.buttons["sync.playlistConflict"].tap()
+        XCTAssertTrue(app.navigationBars["Playlist Changed"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["conflict.keepMine"].exists)
+        XCTAssertTrue(app.buttons["conflict.takeServers"].exists)
+        app.buttons["conflict.duplicate"].tap()
+        expectUpToDate(app)
+    }
+
+    func testRefusedChangeCanBeRetried() {
+        let app = expectStatus(launch("failedChange"), "failed")
+        XCTAssertTrue(app.descendants(matching: .any)["sync.failedChange"].exists)
+        XCTAssertTrue(app.buttons["sync.discard"].exists)
+        app.buttons["sync.retry"].tap()
+        expectUpToDate(app)
+    }
+}
+
+/// Settings against the plan: streaming per kind, storage with Remove All, device details.
+@MainActor
+final class SettingsPlanUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private func openSettings(_ arguments: [String]) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = arguments + ["--lamplight"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        app.tabBars.buttons["Settings"].tap()
+        return app
+    }
+
+    func testStreamingQualityPerKindAndCellularRule() {
+        let app = openSettings(["--fake-server"])
+        app.buttons["settings.streaming"].tap()
+        XCTAssertTrue(app.navigationBars["Streaming"].waitForExistence(timeout: 10))
+        for kind in ["music", "podcasts", "audiobooks"] {
+            XCTAssertTrue(app.buttons["streaming.\(kind).wifi"].exists || app.descendants(matching: .any)["streaming.\(kind).wifi"].exists, kind)
+        }
+        let cellular = app.switches["streaming.cellular"]
+        XCTAssertEqual(cellular.value as? String, "1")
+        cellular.switches.firstMatch.tap()
+        XCTAssertEqual(cellular.value as? String, "0")
+        XCTAssertTrue(app.staticTexts["On cellular only downloads play. Streaming resumes on Wi-Fi."].exists)
+    }
+
+    func testStorageShowsEachKindAndRemovesAllAfterConfirming() {
+        let app = openSettings(["--fake-server", "-fakeScenario", "downloaded"])
+        app.buttons["settings.downloads"].tap()
+        XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
+        let music = app.descendants(matching: .any)["storage.music"]
+        let removeAll = app.buttons["storage.removeAll"]
+        if !removeAll.exists { app.swipeUp() }
+        XCTAssertTrue(music.waitForExistence(timeout: 10))
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "2 items"), evaluatedWith: music)
+        expectation(for: NSPredicate(format: "label CONTAINS %@", "1 item"), evaluatedWith: app.descendants(matching: .any)["storage.audiobooks"])
+        waitForExpectations(timeout: 15)
+        XCTAssertTrue(removeAll.isEnabled)
+        removeAll.tap()
+        let confirm = app.buttons["Remove All Downloads"].firstMatch
+        XCTAssertTrue(app.staticTexts["Remove all downloads?"].waitForExistence(timeout: 5))
+        app.sheets.buttons["Remove All Downloads"].exists ? app.sheets.buttons["Remove All Downloads"].tap() : confirm.tap()
+        let emptied = NSPredicate(format: "label CONTAINS %@", "0 items")
+        expectation(for: emptied, evaluatedWith: app.descendants(matching: .any)["storage.music"])
+        waitForExpectations(timeout: 10)
+    }
+
+    func testDeviceAndCertificateDetails() {
+        let app = openSettings(["--fake-server"])
+        app.buttons["NeptoneD"].firstMatch.tap()
+        let name = app.descendants(matching: .any)["device.name"]
+        XCTAssertTrue(name.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["device.expires"].exists)
+        XCTAssertTrue(app.descendants(matching: .any)["device.renewAfter"].exists)
+        app.swipeUp()
+        app.buttons["Sign Out"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Sign out of this server?"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "downloads on it, will be erased")).firstMatch.exists)
     }
 }
