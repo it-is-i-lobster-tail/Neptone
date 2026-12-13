@@ -206,8 +206,9 @@ final class E04_Podcast: LiveE2ETestCase {
         closePlayer()
 
         try openEpisode("Episode 128")
-        try waitFor(app.buttons["Add to queue"].firstMatch).tap()
-        try waitFor(app.buttons["Queued"].firstMatch)
+        let upNext = try waitFor(app.buttons["detail.upNext"].firstMatch)
+        upNext.tap()
+        try eventuallyLabel(upNext, contains: "In Up Next")
         try openPlayer()
         app.buttons["player.queue"].tap()
         try waitFor(element(containing: "Episode 128"))
@@ -215,14 +216,45 @@ final class E04_Podcast: LiveE2ETestCase {
         app.buttons["Done"].firstMatch.tap()
         closePlayer()
 
-        try openEpisode("Episode 123")
-        knownGap("No 'Mark as Played' control on the episode page or rows (Features); the listening state supports it but no view offers it.") {
-            self.button(containing: "Mark as Played").exists || self.button(containing: "Mark Played").exists
+        // Mark as played: the Play button's context menu, then the server's episode state.
+        let account = account("podcast")
+        try openEpisode("Episode 129")
+        playButton.press(forDuration: 1.2)
+        try waitFor(app.buttons["Mark as Played"].firstMatch).tap()
+        backgroundAndReturn() // the outbox is sent on the next sync; activation starts one
+        try await eventually("Episode 129 read on the server", timeout: 60, interval: 2) {
+            try await self.episode("Episode 129", account: account)?["read"] as? Bool == true
         }
+        playButton.press(forDuration: 1.2)
+        try waitFor(app.buttons["Mark as Unplayed"].firstMatch)
+        app.tap() // dismiss the menu
+        attachScreenshot("marked played")
+
+        // Follow from the show page; the server's show lists it as followed, then unfollow.
         app.buttons["BackButton"].firstMatch.tap()
-        knownGap("No Follow / Unfollow control on the show page (Features); /v1/me/follows is not reachable from the UI.") {
-            self.button(containing: "Follow").exists
+        let follow = try waitFor(app.buttons["show.follow"].firstMatch)
+        let wasFollowed = follow.label.hasPrefix("Unfollow")
+        follow.tap()
+        backgroundAndReturn()
+        try await eventually("show follow state changed on the server", timeout: 60, interval: 2) {
+            try await self.show("LibriVox Community Podcast", account: account)?["followed"] as? Bool == !wasFollowed
         }
+        try waitFor(app.buttons["show.follow"].firstMatch).tap()
+        backgroundAndReturn()
+        try await eventually("show follow state restored on the server", timeout: 60, interval: 2) {
+            try await self.show("LibriVox Community Podcast", account: account)?["followed"] as? Bool == wasFollowed
+        }
+    }
+
+    func show(_ title: String, account: String) async throws -> [String: Any]? {
+        let shows = try await serverGET(account: account, "/v1/shows") as? [String: Any]
+        return (shows?["shows"] as? [[String: Any]])?.first { $0["title"] as? String == title }
+    }
+
+    func episode(_ prefix: String, account: String) async throws -> [String: Any]? {
+        guard let id = try await show("LibriVox Community Podcast", account: account)?["id"] as? String else { return nil }
+        let episodes = try await serverGET(account: account, "/v1/shows/\(id)/episodes") as? [String: Any]
+        return (episodes?["episodes"] as? [[String: Any]])?.first { ($0["title"] as? String)?.hasPrefix(prefix) == true }
     }
 }
 

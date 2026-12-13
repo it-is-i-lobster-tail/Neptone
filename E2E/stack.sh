@@ -33,7 +33,7 @@ compose() { docker compose --project-name "$NEPTONE_COMPOSE_PROJECT" -f "$copy/d
 
 sync_copy() {
   mkdir -p "$build"
-  rsync -a --delete --exclude .git --exclude fixtures/cache --exclude deploy/compose/.dev --exclude console/node_modules "$neptoned/" "$copy/"
+  rsync -a --delete --exclude .git --exclude fixtures/cache --exclude deploy/compose/.dev --exclude console/node_modules --exclude e2e/.work "$neptoned/" "$copy/"
   git -C "$neptoned" rev-parse --short HEAD >"$build/neptoned.rev"
   # The admin console image is not needed here (the suite uses the operator API), and it
   # fails to build when the console's generated API types lag the spec. Skip it.

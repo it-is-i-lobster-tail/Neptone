@@ -277,6 +277,13 @@ class LiveE2ETestCase: XCTestCase {
         popToRoot()
     }
 
+    func eventuallyLabel(_ element: XCUIElement, contains text: String, timeout: TimeInterval = 10) throws {
+        let match = NSPredicate(format: "label CONTAINS %@", text)
+        guard XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: match, object: element)], timeout: timeout) == .completed else {
+            throw UIError(description: "\(element) never read \"\(text)\" (it reads \"\(element.exists ? element.label : "-")\")")
+        }
+    }
+
     /// On Settings › Downloads: every kind's storage row reads None.
     /// `knownGaps` maps a kind to the note for an app defect that leaves it behind.
     func expectNoDownloads(knownGaps: [String: String] = [:], file: StaticString = #filePath, line: UInt = #line) throws {
