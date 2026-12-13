@@ -168,9 +168,15 @@ final class SystemPlaybackIntegration {
         guard let ref else { return nil }
         if let cached = artworkCache, cached.0 == ref { return cached.1 }
         guard let name = artwork.bundledAssetName(for: ref), let image = UIImage(named: name) else { return nil }
-        let item = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        let item = Self.artwork(for: image)
         artworkCache = (ref, item)
         return item
+    }
+
+    /// MediaPlayer calls the request handler on its own queue, so it must not inherit this
+    /// class's main-actor isolation (that traps at runtime).
+    private nonisolated static func artwork(for image: UIImage) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
     }
 
     private func registerCommands() {

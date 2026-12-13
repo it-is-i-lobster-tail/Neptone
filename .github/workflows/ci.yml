@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# Least privilege: the jobs only read the repository.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and test (iOS Simulator)
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      DERIVED_DATA: ${{ github.workspace }}/.derivedData
+      RESULT_BUNDLE: ${{ github.workspace }}/TestResults.xcresult
+    steps:
+      - name: Check out
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27
+        run: |
+          set -euo pipefail
+          xcode="$(ls -d /Applications/Xcode_27*.app | sort -V | tail -n 1)"
+          echo "Using ${xcode}"
+          sudo xcode-select --switch "${xcode}/Contents/Developer"
+          xcodebuild -version
+
+      - name: Create simulator
+        id: simulator
+        run: |
+          set -euo pipefail
+          runtime="$(xcrun simctl list runtimes --json | jq -r '[.runtimes[] | select(.platform == "iOS" and .isAvailable)] | sort_by(.version | split(".") | map(tonumber)) | last | .identifier')"
+          device_type="$(xcrun simctl list devicetypes --json | jq -r '[.devicetypes[] | select(.name | test("^iPhone [0-9]+ Pro$"))] | last | .identifier')"
+          udid="$(xcrun simctl create "Neptone CI" "${device_type}" "${runtime}")"
+          echo "Created ${udid} (${device_type}, ${runtime})"
+          echo "udid=${udid}" >> "${GITHUB_OUTPUT}"
+
+      - name: Resolve packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project Neptone.xcodeproj -scheme Neptone \
+            -derivedDataPath "${DERIVED_DATA}"
+
+      - name: Build for testing
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project Neptone.xcodeproj -scheme Neptone \
+            -destination "platform=iOS Simulator,id=${UDID}" \
+            -derivedDataPath "${DERIVED_DATA}" \
+            CODE_SIGNING_ALLOWED=NO | tee build.log
+
+      - name: Test
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project Neptone.xcodeproj -scheme Neptone \
+            -destination "platform=iOS Simulator,id=${UDID}" \
+            -derivedDataPath "${DERIVED_DATA}" \
+            -resultBundlePath "${RESULT_BUNDLE}" | tee test.log
+
+      - name: Upload results on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            TestResults.xcresult
+            build.log
+            test.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Delete simulator
+        if: always() && steps.simulator.outputs.udid != ''
+        env:
+          UDID: ${{ steps.simulator.outputs.udid }}
+        run: xcrun simctl delete "${UDID}" || true

@@ -1,10 +1,199 @@
 import XCTest
 
+/// Shared launch helpers. Every UI test runs on the demo catalog (`-useMockData`).
 @MainActor
-final class LaunchUITests: XCTestCase {
-    func testLaunches() {
-        let app = XCUIApplication()
+class NeptoneUITestCase: XCTestCase {
+    var app: XCUIApplication!
+
+    override func setUp() async throws {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchArguments = ["-useMockData", "--lamplight"]
         app.launch()
-        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+    }
+
+    func tab(_ name: String) {
+        app.tabBars.buttons[name].tap()
+    }
+
+    func button(_ label: String) -> XCUIElement {
+        app.buttons[label].firstMatch
+    }
+
+    /// Any element whose label or value contains `text` (LabeledContent rows merge both).
+    func element(containing text: String) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text))
+            .firstMatch
+    }
+
+    @discardableResult
+    func waitFor(_ element: XCUIElement, timeout: TimeInterval = 10, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        XCTAssertTrue(element.waitForExistence(timeout: timeout), "Missing \(element)", file: file, line: line)
+        return element
+    }
+
+    /// Opens Now Playing from the mini player and checks the title and transport.
+    func assertNowPlaying(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
+        let mini = waitFor(app.buttons["mini-player"], file: file, line: line)
+        XCTAssertEqual(mini.label, "Open Now Playing, \(title)", file: file, line: line)
+        if !app.buttons["player.playPause"].exists { mini.tap() }
+        let playPause = waitFor(app.buttons["player.playPause"], file: file, line: line)
+        XCTAssertEqual(playPause.label, "Pause", "should be playing", file: file, line: line)
+        XCTAssertTrue(app.staticTexts[title].exists, file: file, line: line)
+        waitFor(app.sliders["player.position"].firstMatch, file: file, line: line)
+
+        playPause.tap()
+        XCTAssertEqual(app.buttons["player.playPause"].label, "Play", file: file, line: line)
+        app.buttons["player.playPause"].tap()
+        XCTAssertEqual(app.buttons["player.playPause"].label, "Pause", file: file, line: line)
+        app.buttons["player.close"].tap()
+        XCTAssertTrue(app.buttons["player.playPause"].waitForNonExistence(timeout: 5), file: file, line: line)
+    }
+}
+
+final class LaunchUITests: NeptoneUITestCase {
+    func testLaunchShowsDemoLibrary() {
+        waitFor(button("Artists, 12"))
+        XCTAssertTrue(button("Songs, 133").exists)
+        XCTAssertFalse(app.buttons["mini-player"].exists)
+    }
+}
+
+final class BrowseAndPlayUITests: NeptoneUITestCase {
+    func testMusic() {
+        waitFor(button("River Road, Juniper & Ash · Field Notes, 3:54")).tap()
+        assertNowPlaying("River Road")
+    }
+
+    func testMusicFromAlbum() {
+        waitFor(button("Albums, 19")).tap()
+        waitFor(app.staticTexts["Field Notes"].firstMatch).tap()
+        waitFor(button("Play Field Notes")).tap()
+        assertNowPlaying("River Road")
+    }
+
+    func testPodcasts() {
+        tab("Podcasts")
+        waitFor(button("A Signal from Europa, Signals After Sundown · Episode 11, 44:02")).tap()
+        waitFor(button("Play")).tap()
+        assertNowPlaying("A Signal from Europa")
+    }
+
+    func testAudiobooksResume() {
+        tab("Audiobooks")
+        waitFor(button("Resume")).tap()
+        waitFor(app.buttons["player.playPause"])
+        XCTAssertTrue(app.staticTexts["Light in the Orchard"].exists, "resumes in the saved chapter")
+        assertNowPlaying("The Night Orchard")
+    }
+
+    func testAudiobookChapters() {
+        tab("Audiobooks")
+        waitFor(button("Resume")).tap()
+        waitFor(app.buttons["player.chapters"]).tap()
+        let firstChapter = app.buttons.containing(NSPredicate(format: "label CONTAINS 'The Letter'")).firstMatch
+        waitFor(firstChapter).tap()
+        waitFor(app.buttons["player.playPause"])
+        XCTAssertTrue(waitFor(element(containing: "The Letter")).exists, "jumped to chapter 1")
+        XCTAssertEqual(app.buttons["player.playPause"].label, "Pause")
+    }
+}
+
+final class SettingsUITests: NeptoneUITestCase {
+    func testSettingsPages() {
+        tab("Settings")
+        waitFor(button("Downloads")).tap()
+        waitFor(app.switches.firstMatch)
+        XCTAssertTrue(app.staticTexts["Nothing downloaded yet."].exists)
+        app.navigationBars.buttons.firstMatch.tap()
+
+        waitFor(button("FAQ")).tap()
+        waitFor(button("How do I sign in?"))
+        XCTAssertFalse(app.staticTexts["What is Podcast Index?"].exists)
+        XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Local Files'")).firstMatch.exists)
+        app.navigationBars.buttons.firstMatch.tap()
+
+        waitFor(button("Appearance, Lamplight")).tap()
+        waitFor(button("Observatory, Dark"))
+    }
+
+    func testSettingsSearchFindsDownloads() {
+        tab("Settings")
+        let search = app.textFields.firstMatch.exists ? app.textFields.firstMatch : app.searchFields.firstMatch
+        waitFor(search).tap()
+        search.typeText("wi-fi")
+        waitFor(button("Download on Wi-Fi Only, Settings › Downloads"))
+    }
+}
+
+final class SignInUITests: NeptoneUITestCase {
+    /// A valid v1 code for a fake server, expiring an hour from now.
+    func signInCode(code: String = "K7Q2-PL9X") -> String {
+        let expires = Int(Date().timeIntervalSince1970) + 3_600
+        let json = #"{"api_address":"home.example.net:8443","code":"\#(code)","enroll_address":"home.example.net:8443","expires_at":\#(expires),"server_ca_sha256":"\#(String(repeating: "0f", count: 32))","server_name":"Home Server"}"#
+        let base64url = Data(json.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "neptone://enroll?v=1&d=\(base64url)"
+    }
+
+    func openSignIn() {
+        tab("Settings")
+        waitFor(button("NeptoneD")).tap()
+        waitFor(app.buttons["signInToNeptoneD"]).tap()
+        waitFor(app.navigationBars["Sign in to NeptoneD"])
+        XCTAssertTrue(button("Scan QR Code").exists)
+    }
+
+    func enter(_ text: String) {
+        let field = waitFor(app.textFields["signInCode"].exists ? app.textFields["signInCode"] : app.textViews["signInCode"])
+        // The sheet can still be settling; retry until the field really has focus.
+        for _ in 0..<5 where (field.value(forKey: "hasKeyboardFocus") as? Bool) != true {
+            field.tap()
+            _ = app.keyboards.firstMatch.waitForExistence(timeout: 1)
+        }
+        field.typeText(text)
+        app.buttons["signInContinue"].tap()
+    }
+
+    func testSignInWithPastedCode() {
+        openSignIn()
+        enter(signInCode())
+        if !element(containing: "Home Server").waitForExistence(timeout: 5) {
+            print("SIGNIN-DUMP\n" + app.debugDescription)
+        }
+        waitFor(element(containing: "Home Server"))
+        XCTAssertTrue(element(containing: "0F:0F:0F:0F:0F:0F:0F:0F").exists)
+        app.buttons["signInConfirm"].tap()
+
+        // Back on the account page, signed in.
+        waitFor(element(containing: "home.example.net:8443"), timeout: 10)
+        XCTAssertTrue(button("Sign Out").exists)
+
+        button("Sign Out").tap()
+        waitFor(app.sheets.buttons["Sign Out"]).tap()
+        waitFor(app.buttons["signInToNeptoneD"])
+    }
+
+    func testRejectsInvalidCode() {
+        openSignIn()
+        enter("not a sign-in code")
+        waitFor(element(containing: "isn’t a NeptoneD sign-in code"))
+    }
+
+    func testServerRejectsCode() {
+        openSignIn()
+        enter(signInCode(code: "bad-1"))
+        app.buttons["signInConfirm"].tap()
+        waitFor(element(containing: "didn’t accept"))
+    }
+
+    func testScannerFallsBackOnSimulator() {
+        openSignIn()
+        button("Scan QR Code").tap()
+        waitFor(app.staticTexts["Scanning Isn’t Available"])
     }
 }
