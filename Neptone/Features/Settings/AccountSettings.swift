@@ -30,6 +30,13 @@ final class SignInModel {
         self.account = account
         self.deviceName = deviceName
         self.now = now
+        #if DEBUG
+        // UI tests and manual simulator runs: `-enrollmentPayload 'neptone://enroll?…'`
+        // pre-fills the paste field (launch arguments land in UserDefaults' argument domain).
+        if let text = UserDefaults.standard.string(forKey: "enrollmentPayload") {
+            codeText = text
+        }
+        #endif
     }
 
     /// Reads a scanned or pasted code. Returns whether it was a valid sign-in code.
@@ -105,6 +112,7 @@ struct AccountSettingsScreen: View {
     @State private var model = AccountModel()
     @State private var showsSignIn: Bool
     @State private var confirmsSignOut = false
+    @State private var keyConflict: Date?
 
     init(opensSignIn: Bool = false) {
         _showsSignIn = State(initialValue: opensSignIn)
@@ -132,6 +140,17 @@ struct AccountSettingsScreen: View {
                 }
                 .settingsRows(theme)
             case .signedIn(let account):
+                if keyConflict != nil {
+                    Section {
+                        Label("Another device may be using this iPhone’s sign-in", systemImage: "exclamationmark.shield")
+                            .foregroundStyle(theme.foreground)
+                            .accessibilityIdentifier("renewalConflict")
+                    } footer: {
+                        Text("\(account.serverName) renewed this iPhone’s certificate for a key this iPhone doesn’t have, so its key was probably copied. Ask your administrator to revoke this device, then sign in again with a new code.")
+                            .foregroundStyle(theme.secondary)
+                    }
+                    .settingsRows(theme)
+                }
                 Section("Server") {
                     LabeledContent("Name", value: account.serverName)
                     LabeledContent("Address", value: account.apiAddress)
@@ -165,6 +184,13 @@ struct AccountSettingsScreen: View {
         .settingsForm(theme)
         .settingsPage("NeptoneD")
         .task { await model.bind(dependencies.account) }
+        .task {
+            guard let transport = dependencies.transport else { return }
+            keyConflict = await transport.renewalConflict()
+            for await event in transport.events() where event == .renewalConflict {
+                keyConflict = await transport.renewalConflict()
+            }
+        }
         .sheet(isPresented: $showsSignIn) {
             SignInSheet(model: SignInModel(enrollment: dependencies.enrollment, account: dependencies.account))
         }
@@ -318,13 +344,11 @@ struct SignInSheet: View {
         .settingsRows(theme)
     }
 
-    /// The first 8 bytes of the fingerprint in pairs, for comparing by eye.
-    nonisolated static func shortFingerprint(_ hex: String) -> String {
-        let pairs = stride(from: 0, to: min(hex.count, 16), by: 2).map { offset -> String in
-            let start = hex.index(hex.startIndex, offsetBy: offset)
-            return String(hex[start..<hex.index(start, offsetBy: 2)]).uppercased()
-        }
-        return pairs.joined(separator: ":")
+    /// The first 16 characters of the base64url fingerprint in groups of four, for comparing
+    /// by eye with the `server_ca_sha256` the server shows.
+    nonisolated static func shortFingerprint(_ fingerprint: String) -> String {
+        let prefix = Array(fingerprint.prefix(16))
+        return stride(from: 0, to: prefix.count, by: 4).map { String(prefix[$0..<min($0 + 4, prefix.count)]) }.joined(separator: " ")
     }
 }
 

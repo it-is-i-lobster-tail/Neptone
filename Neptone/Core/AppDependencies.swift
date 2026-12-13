@@ -7,7 +7,9 @@ enum PlaybackConfiguration: Sendable {
     case simulated
     /// Real output through `AVPlaybackEngine`. Remote bytes come from `provider`; downloads
     /// are decrypted through `encryptedFileSource`.
-    case audio(provider: any MediaDataProvider, encryptedFileSource: (@Sendable (URL) -> any ByteSource)?)
+    /// `streams`, when set, plays `.remote` sources from server URLs (live transcodes need it).
+    case audio(provider: any MediaDataProvider, encryptedFileSource: (@Sendable (URL) -> any ByteSource)?,
+               streams: (any RemoteStreamOpening)? = nil)
 }
 
 /// Every service the UI depends on, injected through the environment.
@@ -30,6 +32,8 @@ struct AppDependencies: Sendable {
     /// Server search and home with a local fallback (nil without a transport).
     var catalogService: CatalogService?
     var neptuneUnavailable = false
+    /// The connection to the NeptoneD server; nil for the demo catalog.
+    var transport: Transport?
     /// Set when the app had to start without its saved library (e.g. a database written by a
     /// newer version). The UI explains it; the files on disk are left untouched.
     var startupIssue: String?
@@ -52,27 +56,26 @@ struct AppDependencies: Sendable {
     }
     #endif
 
-    /// The enrollment service used when none is injected. Debug builds can exercise the
-    /// sign-in UI against the fake; release builds never sign in to anything that isn't real.
-    static var defaultEnrollment: any EnrollmentService {
-        #if DEBUG
-        FakeEnrollmentService()
-        #else
-        UnavailableEnrollmentService()
-        #endif
-    }
-
-    /// The real app: everything reads from the on-device store, which `SyncEngine` fills.
+    /// The real app: everything reads from the on-device store, which `SyncEngine` fills, and
+    /// talks to the NeptoneD server through `Transport` (mutual TLS via the NeptoneTLS engine).
+    ///
+    /// `http` replaces the transport for the API layer (the in-memory fake server in tests and
+    /// `--fake-server`); then there is no `Transport` and media come from `mediaData`.
     static func live(
         database: AppDatabase? = nil,
         secrets: any SecretStore = KeychainSecretStore(),
-        mediaData: any MediaDataProvider = UnavailableMediaDataProvider(),
+        transport: Transport? = nil,
+        mediaData: (any MediaDataProvider)? = nil,
         enrollment: (any EnrollmentService)? = nil,
         downloadsDirectory: URL? = nil,
         http: (any AuthenticatedHTTP)? = nil,
         network: any NetworkMonitoring = SystemNetworkMonitor()
     ) throws -> AppDependencies {
         let database = try database ?? AppDatabase.openShared()
+        let transport: Transport? = http == nil ? (transport ?? Transport(secrets: secrets)) : nil
+        let http: any AuthenticatedHTTP = http ?? transport!
+        let mediaData: any MediaDataProvider = mediaData ?? transport.map { TransportMediaDataProvider(transport: $0) } ?? UnavailableMediaDataProvider()
+        let enrollment: any EnrollmentService = enrollment ?? transport.map { TransportEnrollmentService(transport: $0) } ?? Self.enrollmentWithoutTransport
         let fileManager = FileManager.default
         let caches = try fileManager.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -84,33 +87,33 @@ struct AppDependencies: Sendable {
         let downloads = DownloadManager(
             database: database,
             directory: downloadsDirectory,
-            fetcher: http.map { ServerDownloadFetcher(http: $0) } ?? ProviderDownloadFetcher(provider: mediaData),
+            fetcher: ServerDownloadFetcher(http: http),
             keyring: keyring,
             network: network
         )
         let artworkDirectory = caches.appending(path: "Artwork", directoryHint: .isDirectory)
-        let artwork: any ArtworkResolver = http.map { RemoteArtworkLoader(http: $0, directory: artworkDirectory) } ?? ArtworkCache(directory: artworkDirectory)
-        let streaming: any PlayableSourceResolver = http.map {
-            QualitySourceResolver(selector: StreamingProfileSelector(http: $0, database: database, network: network))
-        } ?? RemoteSourceResolver()
+        let artwork: any ArtworkResolver = RemoteArtworkLoader(http: http, directory: artworkDirectory)
+        let streaming: any PlayableSourceResolver = QualitySourceResolver(selector: StreamingProfileSelector(http: http, database: database, network: network))
         var dependencies = AppDependencies(
             music: StoreMusicRepository(database: database),
             podcasts: StorePodcastRepository(database: database),
             audiobooks: StoreAudiobookRepository(database: database),
             listening: StoreListeningStateRepository(database: database),
             account: StoreAccountRepository(database: database, secrets: secrets, onSignOut: {
+                await transport?.eraseCredentials()
                 try? database.eraseAccountContent()
                 await downloads.eraseAll()
             }),
             downloads: downloads,
-            enrollment: enrollment ?? defaultEnrollment,
+            enrollment: enrollment,
             artwork: artwork,
             sources: DownloadAwareSourceResolver(downloads: downloads, fallback: streaming),
             playback: .audio(provider: mediaData, encryptedFileSource: { url in
                 EncryptedFileByteSource(url: url, keyring: keyring)
-            })
+            }, streams: transport),
+            transport: transport
         )
-        if let http {
+        do {
             let engine = dependencies.makeSyncEngine(database: database, remote: LiveRemoteAPI(http: http, catalog: StoreCatalogLookup(database: database)))
             dependencies.server = ServerSession(http: http, database: database, account: dependencies.account, downloads: downloads, engine: engine)
             dependencies.catalogService = CatalogService(http: http, database: database)
@@ -118,11 +121,22 @@ struct AppDependencies: Sendable {
         return dependencies
     }
 
+    /// Only for an injected `http` (the fake server, debug builds): there is no transport to
+    /// enroll through.
+    private static var enrollmentWithoutTransport: any EnrollmentService {
+        #if DEBUG
+        FakeEnrollmentService()
+        #else
+        TransportlessEnrollment()
+        #endif
+    }
+
     /// The Keychain survives deleting the app; the database doesn't. When the database is new,
     /// secrets left by an earlier install (device credential, download master key) belong to
     /// nothing and are removed, along with any stray download files.
     static func forgetPreviousInstall(secrets: any SecretStore, downloadsDirectory: URL) {
-        try? secrets.set(nil, for: StoreAccountRepository.credentialAccount)
+        try? CredentialStore(secrets: secrets).eraseAll() // current, pending, renewal key, conflict
+        try? secrets.set(nil, for: Transport.enrollmentKeyAccount)
         try? DownloadKeyring(secrets: secrets).destroyMasterKey()
         if let files = try? FileManager.default.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: nil) {
             files.forEach { try? FileManager.default.removeItem(at: $0) }
@@ -154,14 +168,47 @@ struct AppDependencies: Sendable {
         )
     }
 
-    /// Long-running background work for the live store (downloads and their account rules).
+    /// Long-running background work for the live store: downloads and their account rules, and
+    /// the transport (start, account-level server answers, automatic certificate renewal).
     func runBackgroundServices() async {
         let downloads = downloads as? DownloadManager
         let account = account
         let server = server
+        let transport = transport
         await withTaskGroup(of: Void.self) { group in
             if let downloads { group.addTask { await downloads.follow(account) } }
             if let server { group.addTask { await server.run() } }
+            if let transport {
+                group.addTask { await Self.followTransport(transport, account: account, server: server) }
+                group.addTask { await Self.renewPeriodically(transport) }
+            }
+        }
+    }
+
+    /// Account-level answers the transport sees on any request (including playback and
+    /// downloads, which don't go through `ServerSession`).
+    private static func followTransport(_ transport: Transport, account: any AccountRepository, server: ServerSession?) async {
+        for await event in transport.events() {
+            switch event {
+            case .deviceDenied: await account.markRevoked()
+            case .credentialExpired:
+                await transport.stop()
+                await account.markNeedsReenrollment()
+            case .accountDisabled: await account.markDisabled()
+            case .renewed: server?.requestRefresh() // new certificate dates for the account
+            case .serverContact, .renewalConflict: break // ServerSession / the account screen
+            }
+        }
+    }
+
+    /// Renews the device certificate once it is past half its life. Checks at launch and every
+    /// six hours while the app runs; `Transport` makes repeated calls cheap.
+    private static func renewPeriodically(_ transport: Transport) async {
+        while !Task.isCancelled {
+            if await transport.isEnrolled {
+                _ = try? await transport.renewIfDue()
+            }
+            try? await Task.sleep(for: .seconds(6 * 3_600))
         }
     }
 
@@ -197,19 +244,21 @@ struct AppDependencies: Sendable {
         switch playback {
         case .simulated:
             SimulatedPlaybackEngine()
-        case .audio(let provider, let encryptedFileSource):
-            AVPlaybackEngine(dataProvider: provider, encryptedFileSource: encryptedFileSource)
+        case .audio(let provider, let encryptedFileSource, let streams):
+            AVPlaybackEngine(dataProvider: provider, encryptedFileSource: encryptedFileSource, streams: streams)
         }
-    }
-}
-
-/// Release builds until the real enrollment client is injected: every attempt fails plainly.
-struct UnavailableEnrollmentService: EnrollmentService {
-    func enroll(_ payload: EnrollmentPayload, deviceName: String) async throws -> EnrollmentResult {
-        throw EnrollmentError.unreachable
     }
 }
 
 extension EnvironmentValues {
     @Entry var dependencies: AppDependencies = .environmentDefault
 }
+
+#if !DEBUG
+/// Never used in release (it always has a transport); refuses plainly if it ever were.
+private struct TransportlessEnrollment: EnrollmentService {
+    func enroll(_ payload: EnrollmentPayload, deviceName: String) async throws -> EnrollmentResult {
+        throw EnrollmentError.unreachable
+    }
+}
+#endif
