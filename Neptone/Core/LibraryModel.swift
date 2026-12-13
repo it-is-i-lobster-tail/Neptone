@@ -314,11 +314,11 @@ final class LibraryModel {
         onUpNextChange?(ids)
     }
 
-    /// New Episodes: the server's inbox when known, else every unplayed episode. Episodes
-    /// marked played here leave it at once.
+    /// New Episodes: the server's inbox (followed shows) when known and something is followed,
+    /// else every unplayed episode. Episodes marked played here leave it at once.
     var newEpisodes: [MediaItem] {
         let episodes = items.filter { $0.kind == .podcasts && $0.isNew }
-        guard let inboxIDs else { return episodes.sorted { $0.releaseOrder > $1.releaseOrder } }
+        guard let inboxIDs, shows.contains(where: \.isFollowed) else { return episodes.sorted { $0.releaseOrder > $1.releaseOrder } }
         let byID = Dictionary(episodes.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return inboxIDs.compactMap { byID[$0] }
     }

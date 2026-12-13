@@ -602,8 +602,8 @@ final class ListeningFeaturesUITests: NeptoneUITestCase {
         XCTAssertEqual(rating.value as? String, "Not rated")
         rating.swipeUp()
         snap("now-playing-music")
-        app.swipeDown(velocity: .fast)
-        app.buttons["player.close"].tap()
+        if !app.buttons["player.close"].isHittable { app.swipeDown(velocity: .slow) }
+        if app.buttons["player.close"].exists { app.buttons["player.close"].tap() }
 
         app.swipeDown(velocity: .fast)
         reveal(musicLink("Favourites")).tap()
