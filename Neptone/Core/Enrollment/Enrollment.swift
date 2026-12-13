@@ -1,51 +1,54 @@
 import Foundation
 
-/// Everything a device needs to enroll with a NeptoneD server, as shown in the server's QR code.
+/// Everything a device needs to enroll with a NeptoneD server, as shown in the server's QR code
+/// (NeptoneD `docs/enrollment.md`, "QR payload (version 1)").
 ///
 /// ## Encoding (version 1)
 ///
-///     neptone://enroll?v=1&d=<base64url(JSON)>
+///     neptone://enroll?v=1&n=<server_name>&e=<enroll host:port>&a=<api host:port>&ca=<server_ca_sha256>&c=<code>&x=<expires_at>
 ///
-/// `d` is unpadded base64url (RFC 4648 §5) of a UTF-8 JSON object:
-///
-///     {"server_name":"Home","enroll_address":"neptone.example.net:8443",
-///      "api_address":"neptone.example.net:8443",
-///      "server_ca_sha256":"<64 lowercase hex>","code":"<one-time code>",
-///      "expires_at":1765584000}
-///
-/// `expires_at` is integer Unix seconds. Addresses are `host:port` with no scheme, path or
-/// credentials; IPv6 hosts are bracketed. Unknown JSON keys are ignored so the server can add
-/// optional fields within a version; a new required field means a new `v`. When pasted as
-/// text, the bare base64url string or the raw JSON object is also accepted.
+/// The keys appear in exactly this order, each exactly once, with no other keys. `ca` is
+/// unpadded base64url (43 characters) of SHA-256 over the server root certificate's DER; `c` is
+/// 34 characters `[a-z2-7]`; `x` is Unix seconds. Values use `[A-Za-z0-9.-_:~]`, anything else
+/// (IPv6 brackets) percent-encoded. Pasted text is the same string; surrounding whitespace is
+/// ignored. Parsing is strict on purpose: the payload is the root of trust for enrollment.
 struct EnrollmentPayload: Hashable, Sendable {
     static let currentVersion = 1
     static let scheme = "neptone"
     static let host = "enroll"
+    static let keys = ["v", "n", "e", "a", "ca", "c", "x"]
 
     var version: Int
     var serverName: String
     var enrollAddress: String
     var apiAddress: String
-    /// SHA-256 of the server CA certificate (DER), lowercase hex. The transport pins this.
+    /// SHA-256 of the server root certificate (DER), unpadded base64url. The engine pins it.
     var serverCASHA256: String
     var code: String
     var expiresAt: Date
 
     enum ParseError: Error, Equatable, LocalizedError {
         case unrecognizedFormat
-        case unsupportedVersion(Int)
-        case missingField(String)
+        case unsupportedVersion(String)
+        /// Missing, duplicate, unknown or out-of-order keys.
+        case malformedKeys
+        case invalidServerName
         case invalidAddress(String)
         case invalidFingerprint
+        case invalidCode
+        case invalidExpiry
         case expired
 
         var errorDescription: String? {
             switch self {
             case .unrecognizedFormat: "This isn’t a NeptoneD sign-in code."
             case .unsupportedVersion(let version): "This sign-in code uses version \(version), which this version of Neptone can’t read. Update Neptone and try again."
-            case .missingField(let field): "The sign-in code is missing “\(field)”."
+            case .malformedKeys: "This sign-in code is damaged. Copy or scan it again."
+            case .invalidServerName: "The server name in this sign-in code isn’t valid."
             case .invalidAddress(let address): "“\(address)” isn’t a valid server address."
             case .invalidFingerprint: "The server certificate fingerprint is malformed."
+            case .invalidCode: "The one-time code in this sign-in code is malformed."
+            case .invalidExpiry: "The expiry time in this sign-in code is malformed."
             case .expired: "This sign-in code has expired. Ask for a new one."
             }
         }
@@ -53,29 +56,16 @@ struct EnrollmentPayload: Hashable, Sendable {
 
     // MARK: Encoding
 
-    func encodedURL() -> URL {
-        var components = URLComponents()
-        components.scheme = Self.scheme
-        components.host = Self.host
-        components.queryItems = [
-            URLQueryItem(name: "v", value: String(version)),
-            URLQueryItem(name: "d", value: Base64URL.encode(jsonData()))
-        ]
-        return components.url!
+    /// The canonical version 1 string (what the server puts in the QR code).
+    func encodedString() -> String {
+        "neptone://enroll?v=\(version)&n=\(Self.escape(serverName))&e=\(Self.escape(enrollAddress))&a=\(Self.escape(apiAddress))"
+            + "&ca=\(serverCASHA256)&c=\(code)&x=\(Int64(expiresAt.timeIntervalSince1970))"
     }
 
-    func jsonData() -> Data {
-        let wire = Wire(
-            server_name: serverName,
-            enroll_address: enrollAddress,
-            api_address: apiAddress,
-            server_ca_sha256: serverCASHA256,
-            code: code,
-            expires_at: Int64(expiresAt.timeIntervalSince1970)
-        )
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .sortedKeys
-        return (try? encoder.encode(wire)) ?? Data()
+    private static let unreserved = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_:~".utf8)
+
+    static func escape(_ value: String) -> String {
+        value.utf8.map { unreserved.contains($0) ? String(UnicodeScalar($0)) : String(format: "%%%02X", $0) }.joined()
     }
 
     // MARK: Decoding
@@ -83,87 +73,57 @@ struct EnrollmentPayload: Hashable, Sendable {
     /// Parses a scanned or pasted code and validates it against `now`.
     static func parse(_ text: String, now: Date = Date()) throws(ParseError) -> EnrollmentPayload {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let json: Data
-        let version: Int
+        guard trimmed.utf8.count <= 1_024, let components = URLComponents(string: trimmed),
+              components.scheme == scheme else { throw .unrecognizedFormat }
+        guard components.host == host, components.user == nil, components.password == nil, components.port == nil,
+              components.fragment == nil, components.path.isEmpty || components.path == "/",
+              let rawQuery = components.percentEncodedQuery else { throw .unrecognizedFormat }
 
-        if let components = URLComponents(string: trimmed), components.scheme?.lowercased() == scheme {
-            guard components.host?.lowercased() == host else { throw .unrecognizedFormat }
-            let items = components.queryItems ?? []
-            guard let versionText = items.first(where: { $0.name == "v" })?.value,
-                  let parsedVersion = Int(versionText) else { throw .missingField("v") }
-            guard parsedVersion == currentVersion else { throw .unsupportedVersion(parsedVersion) }
-            guard let encoded = items.first(where: { $0.name == "d" })?.value,
-                  let decoded = Base64URL.decode(encoded) else { throw .missingField("d") }
-            json = decoded
-            version = parsedVersion
-        } else if trimmed.hasPrefix("{") {
-            json = Data(trimmed.utf8)
-            version = currentVersion
-        } else if let decoded = Base64URL.decode(trimmed), decoded.first == UInt8(ascii: "{") {
-            json = decoded
-            version = currentVersion
-        } else {
-            throw .unrecognizedFormat
+        // Exactly v, n, e, a, ca, c, x in that order, each once, nothing else.
+        let pairs = rawQuery.split(separator: "&", omittingEmptySubsequences: false).map { pair -> (String, String?) in
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            return (String(parts[0]), parts.count == 2 ? String(parts[1]).removingPercentEncoding : nil)
         }
-
-        let wire: PartialWire
-        do {
-            wire = try JSONDecoder().decode(PartialWire.self, from: json)
-        } catch {
-            throw .unrecognizedFormat
-        }
-        if let embedded = wire.v, embedded != currentVersion { throw .unsupportedVersion(embedded) }
-
-        func required(_ value: String?, _ name: String) throws(ParseError) -> String {
-            guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else {
-                throw .missingField(name)
+        guard pairs.map(\.0) == keys else {
+            if let v = pairs.first(where: { $0.0 == "v" })?.1, v != "1", pairs.filter({ $0.0 == "v" }).count == 1 {
+                throw .unsupportedVersion(v)
             }
-            return value
+            throw .malformedKeys
         }
+        let values = pairs.map(\.1)
+        guard values.allSatisfy({ $0 != nil }) else { throw .malformedKeys }
+        let field = { (key: String) -> String in values[keys.firstIndex(of: key)!]! }
 
-        let serverName = try required(wire.server_name, "server_name")
-        let enrollAddress = try required(wire.enroll_address, "enroll_address")
-        let apiAddress = try required(wire.api_address, "api_address")
-        let fingerprint = try required(wire.server_ca_sha256, "server_ca_sha256").lowercased()
-        let code = try required(wire.code, "code")
-        guard let expiresAtSeconds = wire.expires_at else { throw .missingField("expires_at") }
-
+        guard field("v") == "1" else { throw .unsupportedVersion(field("v")) }
+        let serverName = field("n")
+        guard isDNSName(serverName) else { throw .invalidServerName }
+        let enrollAddress = field("e"), apiAddress = field("a")
         for address in [enrollAddress, apiAddress] where !HostPort.isValid(address) {
             throw .invalidAddress(address)
         }
-        guard fingerprint.count == 64, fingerprint.allSatisfy(\.isHexDigit) else { throw .invalidFingerprint }
-
-        let expiresAt = Date(timeIntervalSince1970: TimeInterval(expiresAtSeconds))
+        let fingerprint = field("ca")
+        guard fingerprint.count == 43, let digest = Base64URL.decode(fingerprint), digest.count == 32,
+              Base64URL.encode(digest) == fingerprint else { throw .invalidFingerprint }
+        let code = field("c")
+        guard code.utf8.count == 34, code.utf8.allSatisfy({ (0x61...0x7a).contains($0) || (0x32...0x37).contains($0) }) else {
+            throw .invalidCode
+        }
+        let expiry = field("x")
+        guard let seconds = Int64(expiry), seconds > 0, String(seconds) == expiry else { throw .invalidExpiry }
+        let expiresAt = Date(timeIntervalSince1970: TimeInterval(seconds))
         guard expiresAt > now else { throw .expired }
 
-        return EnrollmentPayload(
-            version: version,
-            serverName: serverName,
-            enrollAddress: enrollAddress,
-            apiAddress: apiAddress,
-            serverCASHA256: fingerprint,
-            code: code,
-            expiresAt: expiresAt
-        )
+        return EnrollmentPayload(version: 1, serverName: serverName, enrollAddress: enrollAddress, apiAddress: apiAddress,
+                                 serverCASHA256: fingerprint, code: code, expiresAt: expiresAt)
     }
 
-    private struct Wire: Encodable {
-        let server_name: String
-        let enroll_address: String
-        let api_address: String
-        let server_ca_sha256: String
-        let code: String
-        let expires_at: Int64
-    }
-
-    private struct PartialWire: Decodable {
-        let v: Int?
-        let server_name: String?
-        let enroll_address: String?
-        let api_address: String?
-        let server_ca_sha256: String?
-        let code: String?
-        let expires_at: Int64?
+    /// RFC 1123 host name, as NeptoneD validates `server_name`.
+    static func isDNSName(_ name: String) -> Bool {
+        guard !name.isEmpty, name.utf8.count <= 253 else { return false }
+        return name.split(separator: ".", omittingEmptySubsequences: false).allSatisfy { label in
+            (1...63).contains(label.count) && label.first != "-" && label.last != "-"
+                && label.utf8.allSatisfy { ($0 >= 0x61 && $0 <= 0x7a) || ($0 >= 0x41 && $0 <= 0x5a) || ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x2d }
+        }
     }
 }
 
@@ -175,37 +135,34 @@ enum Base64URL {
             .replacingOccurrences(of: "=", with: "")
     }
 
+    /// Strict unpadded base64url.
     static func decode(_ string: String) -> Data? {
-        guard !string.isEmpty,
-              string.allSatisfy({ $0.isLetter && $0.isASCII || $0.isNumber && $0.isASCII || $0 == "-" || $0 == "_" || $0 == "=" })
+        guard !string.isEmpty, string.count % 4 != 1,
+              string.utf8.allSatisfy({ ($0 >= 0x41 && $0 <= 0x5a) || ($0 >= 0x61 && $0 <= 0x7a) || ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x2d || $0 == 0x5f })
         else { return nil }
-        var base64 = string
-            .replacingOccurrences(of: "=", with: "")
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
+        var base64 = string.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
         base64 += String(repeating: "=", count: (4 - base64.count % 4) % 4)
         return Data(base64Encoded: base64)
     }
 }
 
 enum HostPort {
-    /// `host:port`, where host is a DNS name, dotted IPv4 or bracketed IPv6.
+    /// `host:port` as NeptoneD's `core.ValidAddress` accepts it: a host made of
+    /// `[A-Za-z0-9.-:]` (IPv6 in brackets) and a canonical port 1–65535.
     static func isValid(_ address: String) -> Bool {
-        guard !address.contains("/"), !address.contains("@"), !address.contains(where: \.isWhitespace),
-              let separator = address.lastIndex(of: ":") else { return false }
-        let host = address[..<separator]
-        guard let port = Int(address[address.index(after: separator)...]), (1...65_535).contains(port),
-              !host.isEmpty else { return false }
-
-        if host.hasPrefix("[") {
-            guard host.hasSuffix("]"), host.count > 2 else { return false }
-            return host.dropFirst().dropLast().allSatisfy { $0.isHexDigit || $0 == ":" || $0 == "." }
+        guard address.utf8.count <= 255, let separator = address.lastIndex(of: ":") else { return false }
+        var host = Substring(address[..<separator])
+        let port = address[address.index(after: separator)...]
+        guard let number = Int(port), (1...65_535).contains(number), String(number) == port else { return false }
+        if host.hasPrefix("[") || host.hasSuffix("]") {
+            guard host.hasPrefix("["), host.hasSuffix("]"), host.count > 2 else { return false }
+            host = host.dropFirst().dropLast()
+            guard host.contains(":") else { return false }
+        } else if host.contains(":") {
+            return false // unbracketed IPv6
         }
-        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
-        return labels.allSatisfy { label in
-            (1...63).contains(label.count)
-                && label.first != "-" && label.last != "-"
-                && label.allSatisfy { ($0.isLetter || $0.isNumber) && $0.isASCII || $0 == "-" }
+        return !host.isEmpty && host.utf8.allSatisfy {
+            ($0 >= 0x41 && $0 <= 0x5a) || ($0 >= 0x61 && $0 <= 0x7a) || ($0 >= 0x30 && $0 <= 0x39) || $0 == 0x2e || $0 == 0x2d || $0 == 0x3a
         }
     }
 }
@@ -213,10 +170,11 @@ enum HostPort {
 // MARK: Service seam
 
 /// Redeemed enrollment: who we are on the server, plus the device credential to keep in the
-/// Keychain. The generated client implements the real exchange.
+/// Keychain.
 struct EnrollmentResult: Hashable, Sendable {
     var account: ServerAccount
-    /// Opaque refresh credential. Stored only in the Keychain, never in the database.
+    /// The encoded `DeviceCredential` (key reference, chain, pinned root). Stored only in the
+    /// Keychain, never in the database.
     var credential: Data
 }
 
@@ -239,7 +197,7 @@ protocol EnrollmentService: Sendable {
     func enroll(_ payload: EnrollmentPayload, deviceName: String) async throws -> EnrollmentResult
 }
 
-/// Stand-in until the generated client exists. Accepts any unexpired code except those
+/// Stand-in for previews and `-useMockData`. Accepts any unexpired code except those
 /// beginning with `bad`, which it rejects, so the failure path can be exercised by hand.
 struct FakeEnrollmentService: EnrollmentService {
     var delay: Duration = .milliseconds(400)

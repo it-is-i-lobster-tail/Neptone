@@ -5,104 +5,128 @@ import Testing
 @Suite("Enrollment payload")
 struct EnrollmentPayloadTests {
     let now = Date(timeIntervalSince1970: 1_800_000_000)
-    let fingerprint = String(repeating: "ab", count: 32)
+    /// base64url SHA-256 (43 characters).
+    let fingerprint = "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq80"
+    let code = "abcdefgh234567abcdefgh234567abcdef"
 
     var payload: EnrollmentPayload {
-        EnrollmentPayload(version: 1, serverName: "Home", enrollAddress: "neptone.example.net:8443",
-                          apiAddress: "neptone.example.net:9443", serverCASHA256: fingerprint,
-                          code: "K7Q2-PL9X", expiresAt: now + 600)
+        EnrollmentPayload(version: 1, serverName: "neptone.example.net", enrollAddress: "neptone.example.net:8444",
+                          apiAddress: "neptone.example.net:8443", serverCASHA256: fingerprint,
+                          code: code, expiresAt: now + 600)
     }
 
-    func json(_ fields: [String: Any]) -> String {
-        String(data: try! JSONSerialization.data(withJSONObject: fields, options: .sortedKeys), encoding: .utf8)!
+    var text: String {
+        "neptone://enroll?v=1&n=neptone.example.net&e=neptone.example.net:8444&a=neptone.example.net:8443&ca=\(fingerprint)&c=\(code)&x=1800000600"
     }
 
-    var fields: [String: Any] {
-        ["server_name": "Home", "enroll_address": "neptone.example.net:8443", "api_address": "neptone.example.net:9443",
-         "server_ca_sha256": fingerprint, "code": "K7Q2-PL9X", "expires_at": 1_800_000_600]
+    /// The payload with one `key=value` replaced (or removed with nil).
+    func with(_ key: String, _ value: String?) -> String {
+        var parts = text.replacingOccurrences(of: "neptone://enroll?", with: "").split(separator: "&").map(String.init)
+        let index = parts.firstIndex { $0.hasPrefix(key + "=") }!
+        if let value { parts[index] = "\(key)=\(value)" } else { parts.remove(at: index) }
+        return "neptone://enroll?" + parts.joined(separator: "&")
     }
 
-    @Test func urlRoundTrip() throws {
-        let url = payload.encodedURL()
-        #expect(url.scheme == "neptone")
-        #expect(url.host == "enroll")
-        #expect(url.absoluteString.hasPrefix("neptone://enroll?v=1&d="))
-        #expect(!url.absoluteString.contains("="  + "&") && !url.absoluteString.hasSuffix("="), "unpadded")
-        #expect(try EnrollmentPayload.parse(url.absoluteString, now: now) == payload)
+    @Test func parsesTheServerFormat() throws {
+        #expect(try EnrollmentPayload.parse(text, now: now) == payload)
+        #expect(payload.encodedString() == text)
     }
 
-    @Test func wireFormatIsStable() {
-        let expected = #"{"api_address":"neptone.example.net:9443","code":"K7Q2-PL9X","enroll_address":"neptone.example.net:8443","expires_at":1800000600,"server_ca_sha256":"\#(fingerprint)","server_name":"Home"}"#
-        #expect(String(data: payload.jsonData(), encoding: .utf8) == expected)
+    @Test func acceptsPastedTextWithWhitespace() throws {
+        #expect(try EnrollmentPayload.parse("  \n" + text + "\n\t", now: now) == payload)
     }
 
-    @Test func acceptsRawJSONAndBareBase64URL() throws {
-        let raw = json(fields)
-        #expect(try EnrollmentPayload.parse(raw, now: now) == payload)
-        #expect(try EnrollmentPayload.parse(Base64URL.encode(Data(raw.utf8)), now: now) == payload)
-        #expect(try EnrollmentPayload.parse("  \n" + payload.encodedURL().absoluteString + "\n", now: now) == payload)
+    /// NeptoneD's own encoder output (internal/enroll QR.String) for an IPv6 enroll address.
+    @Test func decodesPercentEncodedIPv6() throws {
+        let v6 = text.replacingOccurrences(of: "e=neptone.example.net:8444", with: "e=%5Bfd00::1%5D:8444")
+        let parsed = try EnrollmentPayload.parse(v6, now: now)
+        #expect(parsed.enrollAddress == "[fd00::1]:8444")
+        #expect(parsed.encodedString() == v6)
     }
 
-    @Test func ignoresUnknownKeysAndHonoursEmbeddedVersion() throws {
-        var extended = fields
-        extended["future_hint"] = "x"
-        extended["v"] = 1
-        #expect(try EnrollmentPayload.parse(json(extended), now: now) == payload)
-        extended["v"] = 2
-        #expect(throws: EnrollmentPayload.ParseError.unsupportedVersion(2)) { try EnrollmentPayload.parse(json(extended), now: now) }
+    @Test(arguments: [
+        "v=1&n=a.example&e=a.example:1&a=a.example:2&c=CODE&ca=FP&x=1800000600", // order
+        "v=1&n=a.example&e=a.example:1&a=a.example:2&ca=FP&c=CODE&x=1800000600&extra=1", // unknown key
+        "v=1&n=a.example&n=a.example&e=a.example:1&a=a.example:2&ca=FP&c=CODE&x=1800000600", // duplicate
+        "v=1&n=a.example&e=a.example:1&a=a.example:2&ca=FP&c=CODE", // missing
+        "n=a.example&e=a.example:1&a=a.example:2&ca=FP&c=CODE&x=1800000600", // missing v
+        "v=1&n=a.example&e=a.example:1&a=a.example:2&ca=FP&c&x=1800000600", // key without value
+    ])
+    func rejectsWrongKeys(_ query: String) {
+        let text = "neptone://enroll?" + query.replacingOccurrences(of: "FP", with: fingerprint).replacingOccurrences(of: "CODE", with: code)
+        #expect(throws: EnrollmentPayload.ParseError.malformedKeys) { try EnrollmentPayload.parse(text, now: now) }
     }
 
-    @Test func rejectsOtherVersionsInTheURL() {
-        let d = Base64URL.encode(payload.jsonData())
-        #expect(throws: EnrollmentPayload.ParseError.unsupportedVersion(2)) {
-            try EnrollmentPayload.parse("neptone://enroll?v=2&d=\(d)", now: now)
-        }
-        #expect(throws: EnrollmentPayload.ParseError.missingField("v")) {
-            try EnrollmentPayload.parse("neptone://enroll?d=\(d)", now: now)
-        }
+    @Test func rejectsOtherVersions() {
+        #expect(throws: EnrollmentPayload.ParseError.unsupportedVersion("2")) { try EnrollmentPayload.parse(with("v", "2"), now: now) }
+        #expect(throws: EnrollmentPayload.ParseError.unsupportedVersion("01")) { try EnrollmentPayload.parse(with("v", "01"), now: now) }
+    }
+
+    @Test(arguments: ["https://enroll?v=1", "neptone://play?v=1", "neptone://enroll", "neptone://user@enroll?v=1",
+                      "neptone://enroll:1?v=1", "NEPTONE://enroll?v=1"])
+    func rejectsOtherSchemesAndHosts(_ prefix: String) {
+        let text = prefix + "&" + self.text.replacingOccurrences(of: "neptone://enroll?v=1&", with: "")
+        #expect(throws: EnrollmentPayload.ParseError.self) { try EnrollmentPayload.parse(text, now: now) }
+    }
+
+    @Test func rejectsFragmentAndPath() {
+        #expect(throws: EnrollmentPayload.ParseError.unrecognizedFormat) { try EnrollmentPayload.parse(text + "#x", now: now) }
         #expect(throws: EnrollmentPayload.ParseError.unrecognizedFormat) {
-            try EnrollmentPayload.parse("neptone://play?v=1&d=\(d)", now: now)
+            try EnrollmentPayload.parse(text.replacingOccurrences(of: "enroll?", with: "enroll/x?"), now: now)
         }
     }
 
-    @Test(arguments: ["server_name", "enroll_address", "api_address", "server_ca_sha256", "code", "expires_at"])
-    func requiresEveryField(_ name: String) {
-        var partial = fields
-        partial[name] = nil
-        #expect(throws: EnrollmentPayload.ParseError.missingField(name)) { try EnrollmentPayload.parse(json(partial), now: now) }
+    @Test(arguments: [
+        "AAAA", // too short
+        "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq80=", // padded
+        "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8+", // standard alphabet
+        "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq8", // 42 chars (31 bytes)
+        "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq83A", // 44 chars (33 bytes)
+        "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq81", // non-canonical trailing bits
+    ])
+    func rejectsBadFingerprints(_ value: String) {
+        #expect(throws: EnrollmentPayload.ParseError.invalidFingerprint) { try EnrollmentPayload.parse(with("ca", value), now: now) }
     }
 
-    @Test(arguments: ["https://neptone.example.net:8443", "neptone.example.net", "user@host:443", "host:0", "host:70000",
-                      "-bad.example:443", "has space:443", "[zz::1]:443", "a/b:443"])
+    @Test(arguments: ["abcdefgh234567abcdefgh234567abcde", "abcdefgh234567abcdefgh234567abcdefg",
+                      "ABCDEFGH234567ABCDEFGH234567ABCDEF", "abcdefgh234567abcdefgh234567abcde1", "abcdefgh234567abcdefgh234567abcde8"])
+    func rejectsBadCodes(_ value: String) {
+        #expect(throws: EnrollmentPayload.ParseError.invalidCode) { try EnrollmentPayload.parse(with("c", value), now: now) }
+    }
+
+    @Test(arguments: ["0", "-5", "+1800000600", "01800000600", "1.5", "soon"])
+    func rejectsBadExpiry(_ value: String) {
+        #expect(throws: EnrollmentPayload.ParseError.invalidExpiry) { try EnrollmentPayload.parse(with("x", value), now: now) }
+    }
+
+    @Test func rejectsExpiredCodes() {
+        #expect(throws: EnrollmentPayload.ParseError.expired) { try EnrollmentPayload.parse(text, now: now + 600) }
+    }
+
+    @Test(arguments: ["-bad.example", "bad-.example", "has_underscore.example", "a..b", ""])
+    func rejectsBadServerNames(_ value: String) {
+        #expect(throws: EnrollmentPayload.ParseError.invalidServerName) { try EnrollmentPayload.parse(with("n", value), now: now) }
+    }
+
+    @Test(arguments: ["neptone.example.net", "neptone.example.net:0", "neptone.example.net:70000", "neptone.example.net:0443",
+                      "user%40host:443", "fd00::1:443", "%5Bfd00::1:443", "has%20space:443", "a/b:443"])
     func rejectsBadAddresses(_ address: String) {
-        var bad = fields
-        bad["api_address"] = address
-        #expect(throws: EnrollmentPayload.ParseError.invalidAddress(address)) { try EnrollmentPayload.parse(json(bad), now: now) }
+        #expect(throws: EnrollmentPayload.ParseError.self) { try EnrollmentPayload.parse(with("a", address), now: now) }
     }
 
-    @Test(arguments: ["neptone.example.net:443", "192.168.1.20:8443", "[fd00::1]:443", "localhost:1"])
+    @Test(arguments: ["neptone.example.net:443", "192.168.1.20:8443", "[fd00::1]:443", "localhost:1", "127.0.0.1:28441"])
     func acceptsGoodAddresses(_ address: String) {
         #expect(HostPort.isValid(address))
     }
 
-    @Test func validatesFingerprintAndExpiry() throws {
-        var bad = fields
-        bad["server_ca_sha256"] = "abc"
-        #expect(throws: EnrollmentPayload.ParseError.invalidFingerprint) { try EnrollmentPayload.parse(json(bad), now: now) }
-        var upper = fields
-        upper["server_ca_sha256"] = fingerprint.uppercased()
-        #expect(try EnrollmentPayload.parse(json(upper), now: now).serverCASHA256 == fingerprint)
-        #expect(throws: EnrollmentPayload.ParseError.expired) { try EnrollmentPayload.parse(json(fields), now: now + 601) }
-    }
-
     @Test func rejectsGarbage() {
-        for text in ["", "hello", "https://example.com", "{not json", Base64URL.encode(Data("plain".utf8))] {
+        for text in ["", "hello", "https://example.com", "{\"code\":1}", "neptone://enroll?v=1&d=e30"] {
             #expect(throws: EnrollmentPayload.ParseError.self) { try EnrollmentPayload.parse(text, now: now) }
         }
     }
 
     @Test func shortFingerprintForComparison() {
-        #expect(SignInSheet.shortFingerprint(fingerprint) == "AB:AB:AB:AB:AB:AB:AB:AB")
+        #expect(SignInSheet.shortFingerprint(fingerprint) == "q83v EjRW eJq8 3vEj")
     }
 }
 
@@ -115,10 +139,11 @@ struct SignInModelTests {
         SignInModel(enrollment: FakeEnrollmentService(delay: .zero), account: account, deviceName: "Test iPhone")
     }
 
-    func code(_ code: String = "K7Q2", expiresIn: TimeInterval = 600) -> String {
-        EnrollmentPayload(version: 1, serverName: "Home", enrollAddress: "home.example:8443", apiAddress: "home.example:8443",
-                          serverCASHA256: String(repeating: "0f", count: 32), code: code, expiresAt: Date() + expiresIn)
-            .encodedURL().absoluteString
+    func code(_ code: String = "abcdefgh234567abcdefgh234567abcdef", expiresIn: TimeInterval = 600) -> String {
+        EnrollmentPayload(version: 1, serverName: "home.example", enrollAddress: "home.example:8444", apiAddress: "home.example:8443",
+                          serverCASHA256: Base64URL.encode(Data(repeating: 0x0f, count: 32)), code: code,
+                          expiresAt: Date(timeIntervalSince1970: (Date() + expiresIn).timeIntervalSince1970.rounded(.down)))
+            .encodedString()
     }
 
     @Test func pasteConfirmAndSignIn() async {
@@ -129,7 +154,7 @@ struct SignInModelTests {
             Issue.record("expected confirmation, got \(model.step)")
             return
         }
-        #expect(payload.serverName == "Home")
+        #expect(payload.serverName == "home.example")
         await model.signIn()
         guard case .done(let server) = model.step else {
             Issue.record("expected done")
@@ -150,7 +175,7 @@ struct SignInModelTests {
 
     @Test func rejectedEnrollmentReturnsToConfirm() async {
         let model = makeModel()
-        model.read(code("bad-code"))
+        model.read(code("badcodeaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
         await model.signIn()
         guard case .confirm = model.step else {
             Issue.record("expected confirmation step")

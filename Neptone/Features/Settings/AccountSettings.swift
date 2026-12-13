@@ -30,6 +30,13 @@ final class SignInModel {
         self.account = account
         self.deviceName = deviceName
         self.now = now
+        #if DEBUG
+        // UI tests and manual simulator runs: `-enrollmentPayload 'neptone://enroll?…'`
+        // pre-fills the paste field (launch arguments land in UserDefaults' argument domain).
+        if let text = UserDefaults.standard.string(forKey: "enrollmentPayload") {
+            codeText = text
+        }
+        #endif
     }
 
     /// Reads a scanned or pasted code. Returns whether it was a valid sign-in code.
@@ -119,6 +126,8 @@ struct AccountSettingsScreen: View {
                 signedOutSection(theme, message: "Sign in to your NeptoneD server to listen to its music, podcasts and audiobooks.")
             case .revoked(let serverName):
                 signedOutSection(theme, message: "This iPhone was removed from \(serverName). Its downloads have been erased. Sign in again with a new code from the server.")
+            case .expired(let account):
+                signedOutSection(theme, message: "This iPhone’s sign-in to \(account.serverName) has expired. Your downloads stay on this iPhone; sign in again with a new code from the server to keep using them.")
             case .signedIn(let account):
                 Section("Server") {
                     LabeledContent("Name", value: account.serverName)
@@ -306,13 +315,11 @@ struct SignInSheet: View {
         .settingsRows(theme)
     }
 
-    /// The first 8 bytes of the fingerprint in pairs, for comparing by eye.
-    nonisolated static func shortFingerprint(_ hex: String) -> String {
-        let pairs = stride(from: 0, to: min(hex.count, 16), by: 2).map { offset -> String in
-            let start = hex.index(hex.startIndex, offsetBy: offset)
-            return String(hex[start..<hex.index(start, offsetBy: 2)]).uppercased()
-        }
-        return pairs.joined(separator: ":")
+    /// The first 16 characters of the base64url fingerprint in groups of four, for comparing
+    /// by eye with the `server_ca_sha256` the server shows.
+    nonisolated static func shortFingerprint(_ fingerprint: String) -> String {
+        let prefix = Array(fingerprint.prefix(16))
+        return stride(from: 0, to: prefix.count, by: 4).map { String(prefix[$0..<min($0 + 4, prefix.count)]) }.joined(separator: " ")
     }
 }
 
