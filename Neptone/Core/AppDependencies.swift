@@ -177,11 +177,30 @@ struct AppDependencies: Sendable {
         let transport = transport
         await withTaskGroup(of: Void.self) { group in
             if let downloads { group.addTask { await downloads.follow(account) } }
-            if let server { group.addTask { await server.run() } }
+            if let server {
+                group.addTask { await server.run() }
+                group.addTask { await Self.refreshOnSignIn(account: account, server: server) }
+            }
             if let transport {
                 group.addTask { await Self.followTransport(transport, account: account, server: server) }
                 group.addTask { await Self.renewPeriodically(transport) }
             }
+        }
+    }
+
+    /// A new sign-in (or a re-enabled account) syncs right away instead of at the session's
+    /// next periodic refresh.
+    private static func refreshOnSignIn(account: any AccountRepository, server: ServerSession) async {
+        func isSignedIn(_ state: AccountState) -> Bool {
+            if case .signedIn = state { return true }
+            return false
+        }
+        let updates = account.stateUpdates()
+        var wasSignedIn = isSignedIn(await account.state())
+        for await state in updates {
+            let signedIn = isSignedIn(state)
+            if signedIn, !wasSignedIn { server.requestRefresh() }
+            wasSignedIn = signedIn
         }
     }
 
