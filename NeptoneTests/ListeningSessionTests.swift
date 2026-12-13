@@ -184,6 +184,62 @@ struct ListeningSessionTests {
         #expect(!session.isPlaying, "don't resume what wasn't playing before the interruption")
     }
 
+    @Test func sleepTimerCountsListeningTimeAtTheCurrentSpeed() async {
+        let session = await makeSession()
+        let episode = item("ep_star-map", in: session)
+        session.play(episode)
+        await waitForEngine(episode)
+        session.setSleepTimer(.minutes(5))
+        #expect(session.sleepRemaining == 300)
+        engine.advance(by: 120)
+        #expect(session.sleepRemaining == 180)
+        session.pause()
+        engine.advance(by: 600)
+        #expect(session.sleepRemaining == 180, "paused time doesn't count")
+        session.resume()
+        session.setPlaybackRate(2)
+        engine.advance(by: 100) // 200 s of audio in 100 s
+        #expect(session.sleepRemaining == 80)
+        engine.advance(by: 90)
+        #expect(!session.isPlaying)
+        #expect(session.sleepTimer == nil)
+    }
+
+    @Test func sleepTimerEndOfChapterStopsAtTheBoundary() async {
+        let session = await makeSession()
+        let book = item(MockCatalog.nightOrchardID, in: session)
+        session.play(book)
+        await waitForEngine(book)
+        session.setSleepTimer(.endOfChapter)
+        engine.advance(by: 11_220 - 9_240 + 30)
+        #expect(!session.isPlaying)
+        #expect(session.position == 11_220, "parked at the start of the next chapter")
+        #expect(session.currentChapter?.title == "The First Frost")
+    }
+
+    @Test func sleepTimerEndOfItemDoesNotContinue() async {
+        let session = await makeSession()
+        let episodes = session.library.filter { $0.creator == "Room Tone" }
+        session.play(episodes[0], queue: Array(episodes.dropFirst()))
+        await waitForEngine(episodes[0])
+        session.setSleepTimer(.endOfItem)
+        engine.advance(by: episodes[0].duration + 1)
+        #expect(!session.isPlaying)
+        #expect(session.currentItem?.id == episodes[0].id)
+        #expect(session.sleepTimer == nil)
+    }
+
+    @Test func cancellingTheSleepTimer() async {
+        let session = await makeSession()
+        let episode = item("ep_star-map", in: session)
+        session.play(episode)
+        await waitForEngine(episode)
+        session.setSleepTimer(.minutes(5))
+        session.setSleepTimer(nil)
+        engine.advance(by: 400)
+        #expect(session.isPlaying)
+    }
+
     @Test func addingToPlaylistGoesThroughTheRepository() async {
         let session = await makeSession()
         let song = item("tr_album-19-track-7", in: session)
