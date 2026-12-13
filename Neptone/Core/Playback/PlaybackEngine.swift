@@ -9,6 +9,8 @@ enum PlayableSource: Hashable, Sendable {
     case remote(MediaRef, profile: AudioProfile)
     /// A download encrypted at rest; decrypted chunk by chunk through the resource loader.
     case encryptedFile(URL)
+    /// Nothing can play it right now (e.g. streaming on cellular is off); says why.
+    case unavailable(String)
 }
 
 /// A server stream for AVPlayer: a seekable URL (an authorized loopback URL of the

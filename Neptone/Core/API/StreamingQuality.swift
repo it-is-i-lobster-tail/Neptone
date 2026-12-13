@@ -27,11 +27,16 @@ actor StreamingProfileSelector {
         try? database.setCodable(quality, for: .playbackQuality)
     }
 
+    /// Streaming on cellular is turned off and this iPhone is on cellular.
+    func isStreamingBlocked() -> Bool {
+        !quality().streamOnCellular && network.current().isExpensive
+    }
+
     /// The playable ref (a book becomes its first track: the server streams book tracks) and
     /// the profile to ask for.
     func choose(for ref: MediaRef) async -> (ref: MediaRef, profile: AudioProfile) {
         let target = await streamRef(for: ref)
-        let quality = quality().quality(onCellular: network.current().isExpensive)
+        let quality = quality().quality(for: ref.kind, onCellular: network.current().isExpensive)
         guard quality != .original else { return (target, .original) }
         let bookID = ref.kind == .audiobooks ? await self.bookID(containing: target.id) ?? ref.id : nil
         let profiles = await offeredProfiles(for: target, bookID: bookID)
@@ -83,10 +88,40 @@ actor StreamingProfileSelector {
 }
 
 /// Streams at the selected profile.
+/// Where Settings › Streaming reads and writes the listener's choices.
+protocol StreamingQualityStore: Sendable {
+    func quality() -> PlaybackQuality
+    func setQuality(_ quality: PlaybackQuality)
+}
+
+struct StoreStreamingQuality: StreamingQualityStore {
+    let database: AppDatabase
+
+    func quality() -> PlaybackQuality {
+        (try? database.codable(PlaybackQuality.self, for: .playbackQuality)) ?? PlaybackQuality()
+    }
+
+    func setQuality(_ quality: PlaybackQuality) {
+        try? database.setCodable(quality, for: .playbackQuality)
+    }
+}
+
+/// The demo catalog's choices, kept for the session.
+final class InMemoryStreamingQuality: StreamingQualityStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = PlaybackQuality()
+
+    func quality() -> PlaybackQuality { lock.withLock { current } }
+    func setQuality(_ quality: PlaybackQuality) { lock.withLock { current = quality } }
+}
+
 struct QualitySourceResolver: PlayableSourceResolver {
     let selector: StreamingProfileSelector
 
     func source(for ref: MediaRef) async -> PlayableSource {
+        if await selector.isStreamingBlocked() {
+            return .unavailable("Streaming on cellular is off. Turn it on in Settings › Streaming, or download this to play it.")
+        }
         let choice = await selector.choose(for: ref)
         return .remote(choice.ref, profile: choice.profile)
     }

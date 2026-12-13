@@ -76,8 +76,24 @@ final class DownloadsModel {
     }
 
     var usedBytes: Int64 {
-        downloads.reduce(0) { $0 + ($1.state == .completed ? ($1.totalBytes ?? $1.receivedBytes) : $1.receivedBytes) }
+        downloads.reduce(0) { $0 + Self.bytes($1) }
     }
+
+    /// Space used per kind (Settings › Downloads › Storage).
+    func usedBytes(for kind: MediaKind) -> Int64 {
+        downloads.filter { $0.ref.kind == kind }.reduce(0) { $0 + Self.bytes($1) }
+    }
+
+    func count(for kind: MediaKind) -> Int {
+        downloads.count { $0.ref.kind == kind }
+    }
+
+    private static func bytes(_ record: DownloadRecord) -> Int64 {
+        record.state == .completed ? (record.totalBytes ?? record.receivedBytes) : record.receivedBytes
+    }
+
+    /// Erases every download on this iPhone (and releases them on the server).
+    func removeAll() { perform { await $0.removeAll() } }
 }
 
 extension DownloadState {
@@ -108,7 +124,9 @@ enum ByteCount {
 struct DownloadSettingsScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dependencies) private var dependencies
+    @Environment(ListeningSession.self) private var session
     @State private var model = DownloadsModel()
+    @State private var confirmsRemoveAll = false
 
     var body: some View {
         let theme = NeptoneTheme(colorScheme)
@@ -144,6 +162,56 @@ struct DownloadSettingsScreen: View {
             }
             .settingsRows(theme)
 
+            Section {
+                Toggle(isOn: Binding(get: { model.settings.autoDownloadNewEpisodes }, set: { value in model.update { $0.autoDownloadNewEpisodes = value } })) {
+                    SettingsLabel("Auto-Download New Episodes", symbol: "arrow.down.circle.dotted")
+                }
+                .accessibilityIdentifier("downloads.autoDownload")
+                if model.settings.autoDownloadNewEpisodes {
+                    ForEach(session.libraryModel.shows.filter(\.isFollowed)) { show in
+                        Toggle(isOn: Binding(
+                            get: { !model.settings.autoDownloadExcludedShows.contains(show.id) },
+                            set: { on in model.update { if on { $0.autoDownloadExcludedShows.remove(show.id) } else { $0.autoDownloadExcludedShows.insert(show.id) } } }
+                        )) {
+                            Text(show.title).foregroundStyle(theme.foreground)
+                        }
+                        .accessibilityIdentifier("downloads.autoDownload.show")
+                    }
+                }
+            } header: {
+                Text("Podcasts")
+            } footer: {
+                Text("New episodes of the shows you follow download when they appear\(model.settings.wifiOnly ? ", on Wi-Fi" : "").")
+                    .foregroundStyle(theme.secondary)
+            }
+            .settingsRows(theme)
+
+            Section {
+                ForEach(MediaKind.allCases) { kind in
+                    LabeledContent {
+                        Text(model.count(for: kind) == 0 ? "None" : ByteCount.format(model.usedBytes(for: kind)))
+                            .foregroundStyle(theme.secondary)
+                    } label: {
+                        SettingsLabel(kind.title, symbol: kind.icon, detail: model.count(for: kind) == 1 ? "1 item" : "\(model.count(for: kind)) items")
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("storage.\(kind.rawValue)")
+                }
+                Button(role: .destructive) {
+                    confirmsRemoveAll = true
+                } label: {
+                    SettingsLabel("Remove All Downloads", symbol: "trash")
+                }
+                .disabled(model.downloads.isEmpty)
+                .accessibilityIdentifier("storage.removeAll")
+            } header: {
+                Text("Storage")
+            } footer: {
+                Text("Using \(ByteCount.format(model.usedBytes)) in all.")
+                    .foregroundStyle(theme.secondary)
+            }
+            .settingsRows(theme)
+
             if case .lockedUntilReconnect = model.availability, !model.downloads.isEmpty {
                 Section {
                     Label("Connect to your server to keep listening to downloads.", systemImage: "lock")
@@ -167,6 +235,11 @@ struct DownloadSettingsScreen: View {
         .settingsForm(theme)
         .settingsPage("Downloads")
         .task { await model.bind(dependencies.downloads) }
+        .confirmationDialog("Remove all downloads?", isPresented: $confirmsRemoveAll, titleVisibility: .visible) {
+            Button("Remove All Downloads", role: .destructive) { model.removeAll() }
+        } message: {
+            Text("\(ByteCount.format(model.usedBytes)) of music, podcasts and audiobooks will be erased from this iPhone. You can download them again.")
+        }
     }
 
     private func profilePicker(_ title: String, symbol: String, keyPath: WritableKeyPath<DownloadSettings, AudioQuality>) -> some View {

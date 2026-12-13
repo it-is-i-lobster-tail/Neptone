@@ -94,7 +94,7 @@ struct PlaylistMoveTests {
         let playlist = try #require(try await dependencies.music.playlists().first { $0.id == id })
 
         // Move the last entry before the first.
-        try await database.writer.write { db in
+        _ = try await database.writer.write { db in
             try OutboxEntry.enqueue(.movePlaylistEntry(playlistID: id, entryID: playlist.entryIDs[2], before: playlist.entryIDs[0], after: nil), in: db)
         }
         await server.clearRequests()

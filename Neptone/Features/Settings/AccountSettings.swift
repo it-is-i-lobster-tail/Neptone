@@ -154,7 +154,24 @@ struct AccountSettingsScreen: View {
                 Section("Server") {
                     LabeledContent("Name", value: account.serverName)
                     LabeledContent("Address", value: account.apiAddress)
-                    LabeledContent("Device", value: account.deviceID)
+                }
+                .settingsRows(theme)
+
+                Section {
+                    LabeledContent("Name", value: account.deviceName ?? UIDevice.current.name)
+                        .accessibilityIdentifier("device.name")
+                    LabeledContent("Device ID") {
+                        Text(account.deviceID).font(.footnote.monospaced()).lineLimit(1).truncationMode(.middle)
+                    }
+                    LabeledContent("Certificate Expires", value: account.certificateNotAfter.map(Self.date) ?? "Unknown")
+                        .accessibilityIdentifier("device.expires")
+                    LabeledContent("Renews After", value: account.certificateRenewAfter.map(Self.date) ?? "Unknown")
+                        .accessibilityIdentifier("device.renewAfter")
+                } header: {
+                    Text("This iPhone")
+                } footer: {
+                    Text("Neptone renews this iPhone’s certificate automatically after the renewal date while it can reach the server.")
+                        .foregroundStyle(theme.secondary)
                 }
                 .settingsRows(theme)
 
@@ -200,8 +217,12 @@ struct AccountSettingsScreen: View {
                 Task { try? await account.signOut() }
             }
         } message: {
-            Text("The library and downloads on this iPhone will be removed.")
+            Text("This iPhone’s sign-in, and the library and downloads on it, will be erased. You’ll need a new code from the server to sign in again.")
         }
+    }
+
+    private static func date(_ date: Date) -> String {
+        date.formatted(date: .abbreviated, time: .omitted)
     }
 
     private func signedOutSection(_ theme: NeptoneTheme, message: String) -> some View {

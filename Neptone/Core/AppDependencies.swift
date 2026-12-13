@@ -33,6 +33,8 @@ struct AppDependencies: Sendable {
     var catalogService: CatalogService?
     /// Playlist conflicts and refused changes (nil for the demo catalog).
     var syncIssues: (any SyncIssuesRepository)?
+    /// Settings › Streaming.
+    var streamingQuality: any StreamingQualityStore = InMemoryStreamingQuality()
     var neptuneUnavailable = false
     /// The connection to the NeptoneD server; nil for the demo catalog.
     var transport: Transport?
@@ -124,6 +126,7 @@ struct AppDependencies: Sendable {
             dependencies.server = ServerSession(http: http, database: database, account: dependencies.account, downloads: downloads, engine: engine)
             dependencies.catalogService = CatalogService(http: http, database: database)
             dependencies.syncIssues = StoreSyncIssuesRepository(database: database)
+            dependencies.streamingQuality = StoreStreamingQuality(database: database)
         }
         return dependencies
     }
@@ -235,7 +238,13 @@ struct AppDependencies: Sendable {
         try? database.setCodable(ServerAccount(serverName: "Fake NeptoneD", apiAddress: "fake.invalid", deviceID: server.deviceID, grants: []), for: .account)
         var prepared = dependencies
         if let scenario {
-            prepared.prepare = { try? await scenario.prepare(server: server, database: database) }
+            let downloads = dependencies.downloads
+            let session = dependencies.server
+            prepared.prepare = {
+                // Downloads need the catalog first (the first sync drops downloads of unknown items).
+                if scenario == .downloaded { _ = await session?.refresh() }
+                try? await scenario.prepare(server: server, database: database, downloads: downloads)
+            }
         }
         return prepared
     }

@@ -8,10 +8,19 @@ enum FakeScenario: String, CaseIterable, Sendable {
     case revoked, disabled, reenroll, unreachable
     case offlineApproaching, offlineExpired
     case progressConflict, playlistConflict, failedChange
+    /// Two songs and a book downloaded (Settings › Downloads › Storage).
+    case downloaded
 
     /// Runs before the app's first refresh.
-    func prepare(server: FakeNeptoneServer, database: AppDatabase) async throws {
+    func prepare(server: FakeNeptoneServer, database: AppDatabase, downloads: (any DownloadsRepository)? = nil) async throws {
         switch self {
+        case .downloaded:
+            let tracks = FakeNeptoneServer.trackIDs
+            await downloads?.enqueue([
+                DownloadRequest(ref: MediaRef(.music, tracks[0]), title: "Opening Tone", audioVersion: "", expectedDigest: nil),
+                DownloadRequest(ref: MediaRef(.music, tracks[1]), title: "Second Tone", audioVersion: "", expectedDigest: nil),
+                DownloadRequest(ref: MediaRef(.audiobooks, FakeNeptoneServer.bookID), title: "Fake Book", audioVersion: "", expectedDigest: nil),
+            ])
         case .revoked: await server.set(deviceDenied: true)
         case .disabled: await server.set(accountDisabled: true)
         case .reenroll: await server.set(certificateExpired: true)

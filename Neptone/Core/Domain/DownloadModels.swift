@@ -192,6 +192,12 @@ struct DownloadSettings: Hashable, Sendable, Codable {
     var cellularProfile: AudioQuality = .low
     /// Download new episodes of followed shows automatically (on Wi-Fi when `wifiOnly`).
     var autoDownloadNewEpisodes = false
+    /// Followed shows left out of auto-download.
+    var autoDownloadExcludedShows: Set<String> = []
+
+    func autoDownloads(show id: String) -> Bool {
+        autoDownloadNewEpisodes && !autoDownloadExcludedShows.contains(id)
+    }
 
     func quality(for kind: MediaKind, onCellular: Bool) -> AudioQuality {
         if onCellular { return cellularProfile }
@@ -218,6 +224,7 @@ struct DownloadSettings: Hashable, Sendable, Codable {
         audiobookProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .audiobookProfile) ?? defaults.audiobookProfile
         cellularProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .cellularProfile) ?? defaults.cellularProfile
         autoDownloadNewEpisodes = try container.decodeIfPresent(Bool.self, forKey: .autoDownloadNewEpisodes) ?? false
+        autoDownloadExcludedShows = try container.decodeIfPresent(Set<String>.self, forKey: .autoDownloadExcludedShows) ?? []
     }
 
     static let storageCapChoices: [Int64?] = [
@@ -236,10 +243,71 @@ enum OfflineAvailability: Hashable, Sendable {
     case lockedUntilReconnect
 }
 
-/// Streaming quality, separate from downloads: Wi-Fi and cellular choices.
+/// Streaming quality, separate from downloads: a Wi-Fi and a cellular choice per kind, and
+/// whether to stream on cellular at all.
 struct PlaybackQuality: Hashable, Sendable, Codable {
-    var wifi: AudioQuality = .original
-    var cellular: AudioQuality = .standard
+    struct Choice: Hashable, Sendable, Codable {
+        var wifi: AudioQuality = .original
+        var cellular: AudioQuality = .standard
+    }
 
-    func quality(onCellular: Bool) -> AudioQuality { onCellular ? cellular : wifi }
+    var music = Choice()
+    var podcasts = Choice()
+    var audiobooks = Choice()
+    /// Off: nothing streams on cellular (downloads still play).
+    var streamOnCellular = true
+
+    init() {}
+
+    /// The same choice for every kind.
+    init(wifi: AudioQuality, cellular: AudioQuality) {
+        music = Choice(wifi: wifi, cellular: cellular)
+        podcasts = music
+        audiobooks = music
+    }
+
+    subscript(kind: MediaKind) -> Choice {
+        get {
+            switch kind {
+            case .music: music
+            case .podcasts: podcasts
+            case .audiobooks: audiobooks
+            }
+        }
+        set {
+            switch kind {
+            case .music: music = newValue
+            case .podcasts: podcasts = newValue
+            case .audiobooks: audiobooks = newValue
+            }
+        }
+    }
+
+    func quality(for kind: MediaKind, onCellular: Bool) -> AudioQuality {
+        onCellular ? self[kind].cellular : self[kind].wifi
+    }
+
+    private enum CodingKeys: String, CodingKey { case music, podcasts, audiobooks, streamOnCellular, wifi, cellular }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        // Before per-kind choices: one Wi-Fi and one cellular quality for everything.
+        if let wifi = try container.decodeIfPresent(AudioQuality.self, forKey: .wifi) {
+            self.init(wifi: wifi, cellular: try container.decodeIfPresent(AudioQuality.self, forKey: .cellular) ?? .standard)
+        } else {
+            self.init()
+        }
+        music = try container.decodeIfPresent(Choice.self, forKey: .music) ?? music
+        podcasts = try container.decodeIfPresent(Choice.self, forKey: .podcasts) ?? podcasts
+        audiobooks = try container.decodeIfPresent(Choice.self, forKey: .audiobooks) ?? audiobooks
+        streamOnCellular = try container.decodeIfPresent(Bool.self, forKey: .streamOnCellular) ?? true
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(music, forKey: .music)
+        try container.encode(podcasts, forKey: .podcasts)
+        try container.encode(audiobooks, forKey: .audiobooks)
+        try container.encode(streamOnCellular, forKey: .streamOnCellular)
+    }
 }

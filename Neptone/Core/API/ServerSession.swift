@@ -118,11 +118,13 @@ actor ServerSession {
 
     /// New, unplayed episodes of followed shows, when the listener turned auto-download on.
     private func queueNewEpisodes() async {
-        guard let downloads, await downloads.settings().autoDownloadNewEpisodes else { return }
+        guard let downloads else { return }
+        let settings = await downloads.settings()
+        guard settings.autoDownloadNewEpisodes else { return }
         let since = (try? database.codable(Date.self, for: .autoDownloadCheckpoint)) ?? Date().addingTimeInterval(-7 * 86_400)
         let episodes: [Episode] = (try? await database.writer.read { db in
             let followed = Set(try Show.fetchAll(db).filter(\.isFollowed).map(\.id))
-            return try Episode.fetchAll(db).filter { followed.contains($0.showID) && $0.isNew && $0.isAvailable && TimeInterval($0.publishedOrder) > since.timeIntervalSince1970 }
+            return try Episode.fetchAll(db).filter { followed.contains($0.showID) && settings.autoDownloads(show: $0.showID) && $0.isNew && $0.isAvailable && TimeInterval($0.publishedOrder) > since.timeIntervalSince1970 }
         }) ?? []
         let existing = Set(await downloads.downloads().map(\.ref))
         let requests = episodes

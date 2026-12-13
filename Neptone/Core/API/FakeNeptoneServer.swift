@@ -394,6 +394,13 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         if let state = bookProgressState(bookID) { spokenChange(kind: "book_progress", id: bookID, item: state) }
     }
 
+    /// Follows a show as another device would.
+    func follow(_ showID: String) {
+        ensureSeeded()
+        follows.insert(showID)
+        if let show = shows[showID] { spokenChange(kind: "show", id: showID, item: showJSON(show.json)) }
+    }
+
     /// Creates a playlist as another device would.
     @discardableResult
     func createPlaylist(name: String, trackIDs: [String]) -> String {

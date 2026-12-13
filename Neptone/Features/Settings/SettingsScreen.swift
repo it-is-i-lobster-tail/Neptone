@@ -4,6 +4,7 @@ enum SettingsPage: Hashable {
     case appearance
     case tabs
     case downloads
+    case streaming
     case sync
     case account(opensSignIn: Bool)
     case faq(FAQEntry?)
@@ -55,6 +56,8 @@ struct SettingsScreen: View {
                 DownloadSettingsScreen()
             case .sync:
                 SyncSettingsScreen()
+            case .streaming:
+                StreamingSettingsScreen()
             case .account(let opensSignIn):
                 AccountSettingsScreen(opensSignIn: opensSignIn)
             case .faq(let entry):
@@ -77,9 +80,14 @@ struct SettingsScreen: View {
             NavigationLink(value: SettingsPage.tabs) {
                 SettingsLabel("Tabs", symbol: "rectangle.bottomthird.inset.filled")
             }
+            NavigationLink(value: SettingsPage.streaming) {
+                SettingsLabel("Streaming", symbol: "dot.radiowaves.left.and.right")
+            }
+            .accessibilityIdentifier("settings.streaming")
             NavigationLink(value: SettingsPage.downloads) {
                 SettingsLabel("Downloads", symbol: "arrow.down.circle")
             }
+            .accessibilityIdentifier("settings.downloads")
             NavigationLink(value: SettingsPage.sync) {
                 LabeledContent {
                     if sync.attentionCount > 0 {
@@ -167,6 +175,11 @@ private struct SettingMatch: Identifiable {
         SettingMatch("Download on Wi-Fi Only", symbol: "wifi", path: "Settings › Downloads", keywords: "cellular mobile data wifi network", page: .downloads),
         SettingMatch("Storage Limit", symbol: "internaldrive", path: "Settings › Downloads", keywords: "space cap gigabytes disk", page: .downloads),
         SettingMatch("Download Quality", symbol: "dial.medium", path: "Settings › Downloads", keywords: "bitrate profile original high standard data saver cellular", page: .downloads),
+        SettingMatch("Streaming", symbol: "dot.radiowaves.left.and.right", path: "Settings", keywords: "quality bitrate cellular mobile data wifi stream original", page: .streaming),
+        SettingMatch("Stream on Cellular", symbol: "antenna.radiowaves.left.and.right", path: "Settings › Streaming", keywords: "mobile data network", page: .streaming),
+        SettingMatch("Remove All Downloads", symbol: "trash", path: "Settings › Downloads", keywords: "storage space delete erase clear", page: .downloads),
+        SettingMatch("Auto-Download New Episodes", symbol: "arrow.down.circle.dotted", path: "Settings › Downloads", keywords: "podcast show automatic follow", page: .downloads),
+        SettingMatch("Device and Certificate", symbol: "iphone", path: "Settings › NeptoneD", keywords: "device name certificate expiry renew", page: .account(opensSignIn: false)),
         SettingMatch("Sync", symbol: "arrow.triangle.2.circlepath", path: "Settings", keywords: "conflict outbox retry discard offline server unreachable status", page: .sync),
         SettingMatch("NeptoneD", symbol: "server.rack", path: "Settings", keywords: "server account library libraries sign out device", page: .account(opensSignIn: false)),
         SettingMatch("Sign in to NeptoneD", symbol: "qrcode.viewfinder", path: "Settings › NeptoneD", keywords: "connect server login enroll qr code scan paste add source", page: .account(opensSignIn: true)),
