@@ -12,8 +12,8 @@ enum PlaybackConfiguration: Sendable {
 
 /// Every service the UI depends on, injected through the environment.
 ///
-/// Build one with `.mock()` for previews, tests and `-useMockData`, or `.live()` for the real
-/// on-device store. Nothing below the UI reaches for a singleton.
+/// Build one with `.live()` for the real on-device store, or (debug builds only) `.mock()` for
+/// previews, tests and `-useMockData`. Nothing below the UI reaches for a singleton.
 struct AppDependencies: Sendable {
     var music: any MusicRepository
     var podcasts: any PodcastRepository
@@ -26,7 +26,11 @@ struct AppDependencies: Sendable {
     var sources: any PlayableSourceResolver
     var playback: PlaybackConfiguration
     var neptuneUnavailable = false
+    /// Set when the app had to start without its saved library (e.g. a database written by a
+    /// newer version). The UI explains it; the files on disk are left untouched.
+    var startupIssue: String?
 
+    #if DEBUG
     static func mock(emptyLibrary: Bool = false, neptuneUnavailable: Bool = false) -> AppDependencies {
         AppDependencies(
             music: MockMusicRepository(empty: emptyLibrary),
@@ -42,21 +46,38 @@ struct AppDependencies: Sendable {
             neptuneUnavailable: neptuneUnavailable
         )
     }
+    #endif
+
+    /// The enrollment service used when none is injected. Debug builds can exercise the
+    /// sign-in UI against the fake; release builds never sign in to anything that isn't real.
+    static var defaultEnrollment: any EnrollmentService {
+        #if DEBUG
+        FakeEnrollmentService()
+        #else
+        UnavailableEnrollmentService()
+        #endif
+    }
 
     /// The real app: everything reads from the on-device store, which `SyncEngine` fills.
     static func live(
         database: AppDatabase? = nil,
         secrets: any SecretStore = KeychainSecretStore(),
-        mediaData: any MediaDataProvider = UnavailableMediaDataProvider()
+        mediaData: any MediaDataProvider = UnavailableMediaDataProvider(),
+        enrollment: (any EnrollmentService)? = nil,
+        downloadsDirectory: URL? = nil
     ) throws -> AppDependencies {
         let database = try database ?? AppDatabase.openShared()
         let fileManager = FileManager.default
         let caches = try fileManager.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let downloadsDirectory = downloadsDirectory ?? support.appending(path: "Neptone/Downloads", directoryHint: .isDirectory)
+        if database.isNewlyCreated {
+            forgetPreviousInstall(secrets: secrets, downloadsDirectory: downloadsDirectory)
+        }
         let keyring = DownloadKeyring(secrets: secrets)
         let downloads = DownloadManager(
             database: database,
-            directory: support.appending(path: "Neptone/Downloads", directoryHint: .isDirectory),
+            directory: downloadsDirectory,
             fetcher: ProviderDownloadFetcher(provider: mediaData),
             keyring: keyring,
             network: SystemNetworkMonitor()
@@ -71,7 +92,7 @@ struct AppDependencies: Sendable {
                 await downloads.eraseAll()
             }),
             downloads: downloads,
-            enrollment: FakeEnrollmentService(),
+            enrollment: enrollment ?? defaultEnrollment,
             artwork: ArtworkCache(directory: caches.appending(path: "Artwork", directoryHint: .isDirectory)),
             sources: DownloadAwareSourceResolver(downloads: downloads, fallback: RemoteSourceResolver()),
             playback: .audio(provider: mediaData, encryptedFileSource: { url in
@@ -80,9 +101,29 @@ struct AppDependencies: Sendable {
         )
     }
 
+    /// The Keychain survives deleting the app; the database doesn't. When the database is new,
+    /// secrets left by an earlier install (device credential, download master key) belong to
+    /// nothing and are removed, along with any stray download files.
+    static func forgetPreviousInstall(secrets: any SecretStore, downloadsDirectory: URL) {
+        try? secrets.set(nil, for: StoreAccountRepository.credentialAccount)
+        try? DownloadKeyring(secrets: secrets).destroyMasterKey()
+        if let files = try? FileManager.default.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: nil) {
+            files.forEach { try? FileManager.default.removeItem(at: $0) }
+        }
+    }
+
+    /// An empty live store that touches nothing on disk or in the Keychain: used when the real
+    /// store can't be opened, so the saved library stays exactly as it was.
+    static func isolated() -> AppDependencies? {
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "neptone-isolated-\(UUID().uuidString)", directoryHint: .isDirectory)
+        guard let database = try? AppDatabase.inMemory() else { return nil }
+        return try? live(database: database, secrets: InMemorySecretStore(), downloadsDirectory: scratch)
+    }
+
     /// The sync engine for a connected transport, wired to downloads and the account: deleted
-    /// items lose their downloads, each server contact renews the offline window, and a
-    /// revoked device signs out (erasing content and downloads).
+    /// items lose their downloads, each authenticated server exchange renews the offline window
+    /// (stamped with the server's time), and a revoked device signs out (erasing content and
+    /// downloads).
     func makeSyncEngine(database: AppDatabase, remote: any RemoteAPI) -> SyncEngine {
         let downloads = downloads as? DownloadManager
         let account = account
@@ -90,13 +131,10 @@ struct AppDependencies: Sendable {
             database: database,
             remote: remote,
             onItemsDeleted: { refs in await downloads?.purge(Set(refs)) },
-            onServerContact: { await downloads?.noteServerContact() },
+            onServerContact: { serverTime in await downloads?.noteServerContact(serverTime: serverTime) },
             onRevoked: { await account.markRevoked() }
         )
     }
-
-    /// Shared instance for SwiftUI previews.
-    static let preview = AppDependencies.mock()
 
     /// Long-running background work for the live store (downloads and their account rules).
     func runBackgroundServices() async {
@@ -104,6 +142,20 @@ struct AppDependencies: Sendable {
             await downloads.follow(account)
         }
     }
+
+    #if DEBUG
+    /// Shared instance for SwiftUI previews.
+    static let preview = AppDependencies.mock()
+    #endif
+
+    /// The environment default before the app injects its own.
+    static let environmentDefault: AppDependencies = {
+        #if DEBUG
+        preview
+        #else
+        isolated()!
+        #endif
+    }()
 
     @MainActor
     func makePlaybackEngine() -> any PlaybackEngine {
@@ -116,6 +168,13 @@ struct AppDependencies: Sendable {
     }
 }
 
+/// Release builds until the real enrollment client is injected: every attempt fails plainly.
+struct UnavailableEnrollmentService: EnrollmentService {
+    func enroll(_ payload: EnrollmentPayload, deviceName: String) async throws -> EnrollmentResult {
+        throw EnrollmentError.unreachable
+    }
+}
+
 extension EnvironmentValues {
-    @Entry var dependencies: AppDependencies = .preview
+    @Entry var dependencies: AppDependencies = .environmentDefault
 }

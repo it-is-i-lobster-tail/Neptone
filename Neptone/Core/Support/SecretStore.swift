@@ -28,16 +28,24 @@ struct KeychainSecretStore: SecretStore {
         return result as? Data
     }
 
+    /// Replaces the item in place with `SecItemUpdate` when it exists, so a crash mid-write
+    /// never leaves the account without its secret (delete-then-add could).
     func set(_ data: Data?, for account: String) throws {
         let query = baseQuery(account)
-        let deleteStatus = SecItemDelete(query as CFDictionary)
-        guard deleteStatus == errSecSuccess || deleteStatus == errSecItemNotFound else {
-            throw SecretStoreError.keychain(deleteStatus)
+        guard let data else {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else { throw SecretStoreError.keychain(status) }
+            return
         }
-        guard let data else { return }
+        let changes: [String: Any] = [
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        ]
+        let updateStatus = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+        if updateStatus == errSecSuccess { return }
+        guard updateStatus == errSecItemNotFound else { throw SecretStoreError.keychain(updateStatus) }
         var attributes = query
-        attributes[kSecValueData as String] = data
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        attributes.merge(changes) { _, new in new }
         let status = SecItemAdd(attributes as CFDictionary, nil)
         guard status == errSecSuccess else { throw SecretStoreError.keychain(status) }
     }
