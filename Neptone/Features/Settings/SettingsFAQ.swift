@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum FAQTopic: String, CaseIterable, Identifiable {
-    case sources = "Sources"
+    case server = "Your Server"
     case listening = "Listening"
     case customization = "Customization"
 
@@ -10,28 +10,34 @@ enum FAQTopic: String, CaseIterable, Identifiable {
 
     static let entries: [FAQEntry] = [
         FAQEntry(
-            topic: .sources,
-            question: "How do I add a source?",
-            answer: "Open Settings › Sources › Add Source. Choose a provider, then edit the example information or keep the suggested details. Tap Add Demo Source to see it in your list.",
-            keywords: "connect server setup import local demo"
+            topic: .server,
+            question: "How do I sign in?",
+            answer: "On your NeptoneD server, create a sign-in code for this iPhone. Then open Settings › NeptoneD › Sign in to NeptoneD and scan the QR code, or paste the code. Check that the fingerprint matches the one your server shows, then tap Sign In.",
+            keywords: "connect server setup login enroll qr code scan paste add source"
         ),
         FAQEntry(
-            topic: .sources,
-            question: "Which sources can I try?",
-            answer: "Try a Navidrome or OpenSubsonic music server, a Jellyfin library, Audiobookshelf, a Direct RSS podcast feed, or a Local Files folder. Each option has sample details ready to edit.",
-            keywords: "self hosted providers open subsonic audio book shelf mp3 folder"
+            topic: .server,
+            question: "Which servers does Neptone work with?",
+            answer: "Neptone plays from NeptoneD, a server you run yourself. NeptoneD serves your music, podcasts and audiobooks, so Neptone connects only to NeptoneD, not to other media servers directly.",
+            keywords: "self hosted providers navidrome subsonic jellyfin audiobookshelf plex third party sources"
         ),
         FAQEntry(
-            topic: .sources,
-            question: "What is Podcast Index?",
-            answer: "Podcast Index is a directory for discovering public podcasts. To try adding a specific podcast feed, use Direct RSS under Settings › Sources.",
-            keywords: "discovery discover catalogue search podcast directory find shows"
+            topic: .server,
+            question: "How do I add podcasts?",
+            answer: "Podcast subscriptions are managed on your NeptoneD server. NeptoneD fetches new episodes, and they appear in Podcasts on every device signed in to it.",
+            keywords: "podcast index discovery discover rss feed subscribe search directory find shows"
         ),
         FAQEntry(
-            topic: .sources,
-            question: "Where are my demo sources saved?",
-            answer: "Demo sources are kept for your current app session and reset when you close the app. To remove one sooner, open it in Settings › Sources and tap Remove Demo Source.",
-            keywords: "delete remove storage reset preview sample persist"
+            topic: .server,
+            question: "Can I listen offline?",
+            answer: "Yes. Touch and hold a song, or the Play button on an episode or audiobook, and choose Download. Manage downloads in Settings › Downloads. Downloads are encrypted on this iPhone. They stay playable for 30 days after Neptone last reaches your server; connect again to keep listening.",
+            keywords: "download offline airplane storage wifi cellular encrypted 30 days"
+        ),
+        FAQEntry(
+            topic: .server,
+            question: "What happens when I sign out?",
+            answer: "Signing out removes the server’s library, your downloads and this iPhone’s sign-in. Your listening history stays on the server, so it comes back when you sign in again.",
+            keywords: "delete remove reset sign out revoke device erase"
         ),
         FAQEntry(
             topic: .listening,

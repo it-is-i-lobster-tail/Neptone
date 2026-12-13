@@ -282,6 +282,9 @@ struct MediaDetailScreen: View {
                 session.play(item, queue: upcomingItems, queueKind: queueKind)
             }
         }
+        .contextMenu {
+            DownloadMenuButton(item: item)
+        }
     }
 
     private var queueButton: some View {

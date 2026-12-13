@@ -4,8 +4,7 @@ enum SettingsPage: Hashable {
     case appearance
     case tabs
     case downloads
-    case sources(SettingsSourceFlow?)
-    case source(PreviewSource)
+    case account(opensSignIn: Bool)
     case faq(FAQEntry?)
 }
 
@@ -13,7 +12,6 @@ struct SettingsScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("appearance") private var appearance: AppAppearance = .system
     @State private var query = ""
-    @State private var sources: [PreviewSource] = []
 
     private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
 
@@ -51,10 +49,8 @@ struct SettingsScreen: View {
                 TabSettingsScreen()
             case .downloads:
                 DownloadSettingsScreen()
-            case .sources(let opening):
-                SourcesSettingsScreen(sources: $sources, opening: opening)
-            case .source(let source):
-                SourceDetailsScreen(source: source, sources: $sources)
+            case .account(let opensSignIn):
+                AccountSettingsScreen(opensSignIn: opensSignIn)
             case .faq(let entry):
                 SettingsFAQScreen(opening: entry)
             }
@@ -78,8 +74,8 @@ struct SettingsScreen: View {
             NavigationLink(value: SettingsPage.downloads) {
                 SettingsLabel("Downloads", symbol: "arrow.down.circle")
             }
-            NavigationLink(value: SettingsPage.sources(nil)) {
-                SettingsLabel("Sources", symbol: "externaldrive")
+            NavigationLink(value: SettingsPage.account(opensSignIn: false)) {
+                SettingsLabel("NeptoneD", symbol: "server.rack")
             }
         }
         .settingsRows(theme)
@@ -118,16 +114,7 @@ struct SettingsScreen: View {
     }
 
     private func settingMatches(for search: SettingsSearch) -> [SettingMatch] {
-        let addedSources = sources.map { source in
-            SettingMatch(
-                source.name,
-                symbol: source.provider.symbol,
-                path: "Settings › Sources › \(source.provider.title)",
-                keywords: source.details,
-                page: .source(source)
-            )
-        }
-        let matching = (SettingMatch.catalog + addedSources).filter {
+        let matching = SettingMatch.catalog.filter {
             search.matches($0.title, $0.path, $0.keywords)
         }
         let titleMatches = matching.filter { search.matches($0.title) }
@@ -163,15 +150,13 @@ private struct SettingMatch: Identifiable {
         SettingMatch("Download on Wi-Fi Only", symbol: "wifi", path: "Settings › Downloads", keywords: "cellular mobile data wifi network", page: .downloads),
         SettingMatch("Storage Limit", symbol: "internaldrive", path: "Settings › Downloads", keywords: "space cap gigabytes disk", page: .downloads),
         SettingMatch("Download Quality", symbol: "dial.medium", path: "Settings › Downloads", keywords: "bitrate profile original high standard data saver cellular", page: .downloads),
-        SettingMatch("Sources", symbol: "externaldrive", path: "Settings", keywords: "library libraries servers manage remove delete", page: .sources(nil)),
-        SettingMatch("Add Source", symbol: "plus.circle", path: "Settings › Sources", keywords: "connect server import library demo example add source provider", page: .sources(.choose)),
+        SettingMatch("NeptoneD", symbol: "server.rack", path: "Settings", keywords: "server account library libraries sign out device", page: .account(opensSignIn: false)),
+        SettingMatch("Sign in to NeptoneD", symbol: "qrcode.viewfinder", path: "Settings › NeptoneD", keywords: "connect server login enroll qr code scan paste add source", page: .account(opensSignIn: true)),
         SettingMatch("FAQ", symbol: "questionmark.circle", path: "Settings", keywords: "frequently asked questions help support", page: .faq(nil))
     ] + AppAppearance.allCases.map { appearance in
         SettingMatch(appearance.title, symbol: appearance.symbol, path: "Settings › Appearance", keywords: appearance.keywords, page: .appearance)
     } + MediaKind.allCases.map { tab in
         SettingMatch(tab.title, symbol: tab.icon, path: "Settings › Tabs", keywords: tab.tabSearchKeywords, page: .tabs)
-    } + PreviewSourceProvider.allCases.map { provider in
-        SettingMatch(provider.title, symbol: provider.symbol, path: "Settings › Sources › Add Source", keywords: provider.keywords, page: .sources(.configure(provider)))
     }
 }
 
