@@ -16,6 +16,9 @@ final class LibraryModel {
     private(set) var progress: [MediaRef: PlaybackProgress] = [:]
     /// Favourite albums and artists.
     private(set) var collectionFavorites: Set<CollectionFavorite> = []
+    /// `GET /v1/me/home` (cached); nil without a server.
+    private(set) var home: HomeSnapshot?
+    @ObservationIgnored private var homeFetchedAt: Date?
     private(set) var hasLoaded = false
     private(set) var loadError: String?
 
@@ -43,7 +46,22 @@ final class LibraryModel {
         observe(dependencies.podcasts.changes()) { await $0.reloadPodcasts() }
         observe(dependencies.audiobooks.changes()) { await $0.reloadAudiobooks() }
         observe(dependencies.listening.changes()) { await $0.reloadProgress() }
+        if let catalog = dependencies.catalogService { home = catalog.cachedHome() }
         await reloadAll()
+        Task { await refreshHome() }
+    }
+
+    /// Refetches home, at most once every `interval` unless forced (offline: keeps the cache).
+    func refreshHome(force: Bool = false, interval: TimeInterval = 30) async {
+        guard let catalog = dependencies.catalogService else { return }
+        if !force, let homeFetchedAt, Date().timeIntervalSince(homeFetchedAt) < interval { return }
+        homeFetchedAt = Date()
+        if let snapshot = await catalog.home() { home = snapshot }
+    }
+
+    /// Home's items of one kind that are in the library, in the server's order.
+    func homeItems(_ refs: [MediaRef], kind: MediaKind) -> [MediaItem] {
+        refs.filter { $0.kind == kind }.compactMap(item(for:))
     }
 
     func reloadAll() async {
@@ -116,6 +134,7 @@ final class LibraryModel {
             tracks = try await music.tracks()
             rawPlaylists = try await music.playlists()
             rebuildItems()
+            if hasLoaded { Task { await refreshHome() } }
         } catch {
             loadError = error.localizedDescription
         }

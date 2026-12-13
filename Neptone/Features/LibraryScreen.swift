@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LibraryScreen: View {
     @Environment(ListeningSession.self) private var session
+    @Environment(\.dependencies) private var dependencies
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var query = ""
@@ -25,6 +26,8 @@ struct LibraryScreen: View {
                     }
                 } else if term.isEmpty {
                     libraryContent(catalog)
+                } else if let service = dependencies.catalogService {
+                    ServerSearchResults(term: term, kind: kind, service: service)
                 } else {
                     LibrarySearchResults(
                         items: catalog.items,
@@ -43,11 +46,25 @@ struct LibraryScreen: View {
         } action: { isNarrow = $0 }
     }
 
+    /// The server's home, per kind: what's in progress and what's new.
+    @ViewBuilder
+    private func homeSections(_ catalog: LibraryCatalog) -> some View {
+        let continuing = catalog.continueListening.filter { $0.id != session.audiobookToResume?.id }
+        if !continuing.isEmpty {
+            LibraryPreviewSection(title: "Continue Listening", items: continuing, source: .continueListening(kind), compact: compactMusicLayout)
+        }
+        if !catalog.recentlyAdded.isEmpty {
+            LibraryPreviewSection(title: "Recently Added", items: catalog.recentlyAdded, source: .recentlyAdded(kind), compact: compactMusicLayout)
+        }
+    }
+
     @ViewBuilder
     private func libraryContent(_ catalog: LibraryCatalog) -> some View {
         switch kind {
         case .music:
             LibraryLinkRows(links: catalog.musicLinks, compact: compactMusicLayout)
+
+            homeSections(catalog)
 
             if let featured = catalog.playlists.first {
                 LibraryPreviewSection(
@@ -58,6 +75,8 @@ struct LibraryScreen: View {
                 )
             }
         case .podcasts:
+            homeSections(catalog)
+
             LibraryPreviewSection(
                 title: "Up Next",
                 items: catalog.items(in: .upNext),
@@ -78,6 +97,8 @@ struct LibraryScreen: View {
                     upcomingBooks: source.upcomingItems(after: book, in: catalog.items(in: source))
                 )
             }
+
+            homeSections(catalog)
 
             VStack(alignment: .leading, spacing: 12) {
                 SectionTitle("Authors")
@@ -210,6 +231,7 @@ struct MediaDetailScreen: View {
         case .series: "Search books and chapters"
         case .songs: "Search songs"
         case .single: "Search chapters"
+        case .recentlyAdded(let kind), .continueListening(let kind): "Search \(kind.itemNoun)s"
         }
     }
 

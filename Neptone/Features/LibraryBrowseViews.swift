@@ -217,7 +217,7 @@ struct LibraryCollectionScreen: View {
 
     private var canPlayCollection: Bool {
         switch collection {
-        case .album, .playlist, .channel, .upNext: true
+        case .album, .playlist, .channel, .upNext, .recentlyAdded, .continueListening: true
         default: false
         }
     }
@@ -237,6 +237,8 @@ struct LibraryCollectionScreen: View {
             countLabel(count, singular: "episode")
         case .series:
             countLabel(count, singular: "book")
+        case .recentlyAdded(let kind), .continueListening(let kind):
+            countLabel(count, singular: kind.itemNoun)
         case .songs, .single:
             nil
         }

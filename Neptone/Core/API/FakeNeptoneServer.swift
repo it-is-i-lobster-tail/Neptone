@@ -752,12 +752,12 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         var bookItems: [JSON] = []
         for (id, progress) in bookProgress.sorted(by: { $0.key < $1.key }) {
             guard let book = books[id], visible(book) else { continue }
-            bookItems.append(["book_id": id, "available": true, "chapter": "", "position": progress.filter { $0.key != "updated_at" }])
+            bookItems.append(["book_id": id, "title": book.json["title"] ?? "", "available": true, "chapter": "", "position": progress.filter { $0.key != "updated_at" }])
         }
         var episodeItems: [JSON] = []
         for (id, progress) in episodeProgress.sorted(by: { $0.key < $1.key }) {
             guard let episode = episodes[id], visible(episode) else { continue }
-            episodeItems.append(["episode_id": id, "show_id": Self.showID, "available": true, "position": progress.filter { $0.key != "updated_at" }])
+            episodeItems.append(["episode_id": id, "show_id": Self.showID, "title": episode.json["title"] ?? "", "available": true, "position": progress.filter { $0.key != "updated_at" }])
         }
         return json(["books": bookItems, "episodes": episodeItems])
     }
@@ -777,6 +777,12 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
     private func search(_ q: String) -> Reply {
         let needle = q.lowercased()
         var results: [JSON] = []
+        for item in artists.values.filter(visible) where (item.json["name"] as? String ?? "").lowercased().contains(needle) {
+            results.append(["kind": "artist", "artist": item.json])
+        }
+        for item in albums.values.filter(visible) where (item.json["title"] as? String ?? "").lowercased().contains(needle) {
+            results.append(["kind": "album", "album": item.json])
+        }
         for item in tracks.values.filter(visible) where (item.json["title"] as? String ?? "").lowercased().contains(needle) {
             results.append(["kind": "music_track", "track": item.json])
         }

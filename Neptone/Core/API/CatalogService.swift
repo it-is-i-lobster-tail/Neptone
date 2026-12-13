@@ -66,6 +66,11 @@ struct CatalogService: Sendable {
         }
     }
 
+    /// The last home snapshot, for an instant first paint and offline launches.
+    func cachedHome() -> HomeSnapshot? {
+        try? database.codable(HomeSnapshot.self, for: .home)
+    }
+
     /// Refreshes the home snapshot; returns the cached one when offline.
     func home() async -> HomeSnapshot? {
         do {

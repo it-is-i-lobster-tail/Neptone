@@ -23,6 +23,15 @@ enum MediaKind: String, CaseIterable, Identifiable {
         }
     }
 
+    /// "song", "episode", "book".
+    var itemNoun: String {
+        switch self {
+        case .music: "song"
+        case .podcasts: "episode"
+        case .audiobooks: "book"
+        }
+    }
+
     /// Spoken audio gets pitch-corrected speed control, skip intervals and chapter navigation.
     var isSpokenAudio: Bool { self != .music }
 }
