@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import SwiftUI
 
 /// How the app produces sound.
@@ -235,6 +236,8 @@ struct AppDependencies: Sendable {
 
     /// Renews the device certificate once it is past half its life. Checks at launch and every
     /// six hours while the app runs; `Transport` makes repeated calls cheap.
+    static let transportLog = Logger(subsystem: "com.brendonstanley.Neptone", category: "transport")
+
     private static func renewPeriodically(_ transport: Transport) async {
         #if DEBUG
         // End-to-end tests: `-e2eForceRenewal YES` renews once at launch (a server's shortest
@@ -245,7 +248,12 @@ struct AppDependencies: Sendable {
         #endif
         while !Task.isCancelled {
             if await transport.isEnrolled {
-                _ = try? await transport.renewIfDue(force: force)
+                do {
+                    let outcome = try await transport.renewIfDue(force: force)
+                    Self.transportLog.info("renewal: \(String(describing: outcome), privacy: .public)")
+                } catch {
+                    Self.transportLog.error("renewal failed: \(String(describing: error), privacy: .public)")
+                }
                 force = false
             }
             try? await Task.sleep(for: .seconds(6 * 3_600))

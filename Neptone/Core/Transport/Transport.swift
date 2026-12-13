@@ -81,6 +81,11 @@ actor Transport {
     /// True while `active` is the not-yet-confirmed pending credential.
     private var activeIsPending = false
     private var renewing = false
+    /// True while `activatePending` confirms a renewed key. NeptoneD activates a pending key
+    /// on its first use, and of two concurrent first uses the loser is refused with
+    /// `device_denied`, so other requests wait for the confirmation instead of racing it.
+    private var activating = false
+    private var activationWaiters: [CheckedContinuation<Void, Never>] = []
 
     init(
         secrets: any SecretStore,
@@ -121,6 +126,7 @@ actor Transport {
     /// Starts the engine with the stored credential (pending first, see `CredentialStore`).
     @discardableResult
     func start() async throws -> EngineEndpoint {
+        await awaitActivation()
         if let endpoint { return endpoint }
         let current = try store.current()
         var pending = try store.pending()
@@ -202,9 +208,16 @@ actor Transport {
     /// Switches to the pending credential and confirms it with one request. On success it
     /// becomes current; if the server refuses it, the old credential is used again.
     private func activatePending(_ pending: DeviceCredential, fallback: DeviceCredential?) async throws -> EngineEndpoint {
+        activating = true
+        defer {
+            activating = false
+            let waiters = activationWaiters
+            activationWaiters = []
+            waiters.forEach { $0.resume() }
+        }
         let started = try launch(pending, pending: true)
         do {
-            _ = try await sendOnce(Request("GET", "/v1/me"), endpoint: started)
+            _ = try await sendOnce(Request("GET", "/v1/me"), endpoint: started, mayReplay: false)
             try store.promotePending()
             activeIsPending = false
             broadcaster.send(.renewed(notAfter: pending.notAfter))
@@ -229,6 +242,7 @@ actor Transport {
             return try await sendOnce(request, endpoint: endpoint)
         } catch let error as TransportError {
             if case .loopback = error {
+                await awaitActivation()
                 restartEngine()
                 return try await sendOnce(request, endpoint: try requireEndpoint())
             }
@@ -305,7 +319,33 @@ actor Transport {
     /// `not_after` first instead of discovering it as a connection failure.
     var currentEndpoint: EngineEndpoint? { endpoint }
 
-    func restartAfterLoopbackFailure() { restartEngine() }
+    func restartAfterLoopbackFailure() async {
+        await awaitActivation()
+        restartEngine()
+    }
+
+    /// Returns once no renewed key is being confirmed.
+    func awaitActivation() async {
+        while activating { await withCheckedContinuation { activationWaiters.append($0) } }
+    }
+
+    /// Whether a response to a request sent on `endpoint` may be about a key that is no longer
+    /// this device's: the engine was relaunched since (a renewal), or the key was pending.
+    func isStale(_ endpoint: EngineEndpoint, sentPending: Bool) -> Bool {
+        sentPending || endpoint != self.endpoint
+    }
+
+    /// Confirms a pending key left unconfirmed by a transient failure, so a replay uses the
+    /// key the server now holds. Returns the endpoint to replay on.
+    func endpointForReplay() async -> EngineEndpoint? {
+        await awaitActivation()
+        if activeIsPending, let pending = active {
+            _ = try? await activatePending(pending, fallback: try? store.current())
+        }
+        return endpoint
+    }
+
+    var isActivePending: Bool { activeIsPending }
 
     func checkCredentialValid() throws { try checkNotExpired() }
 
@@ -315,10 +355,21 @@ actor Transport {
         }
     }
 
-    private func sendOnce(_ request: Request, endpoint: EngineEndpoint) async throws -> Response {
+    private func sendOnce(_ request: Request, endpoint: EngineEndpoint, mayReplay: Bool = true) async throws -> Response {
+        let sentPending = activeIsPending
         let urlRequest = try makeURLRequest(request, endpoint: endpoint)
         let (data, http) = try await perform { try await self.http.data(for: urlRequest) }
         if let error = TransportError.from(status: http.statusCode, headers: http.allHeaderFields, body: data) {
+            // A request that raced a renewal's activation is refused for the key it carried
+            // (the old key once the new one is used; the new one when a concurrent first use
+            // activated it), not because the device was revoked. Replay it once on the
+            // current credential instead of reporting a revocation.
+            if case .deviceDenied = error, mayReplay, isStale(endpoint, sentPending: sentPending) {
+                if let current = await endpointForReplay(), !activeIsPending {
+                    return try await sendOnce(request, endpoint: current, mayReplay: false)
+                }
+                throw error
+            }
             throw note(error)
         }
         return Response(status: http.statusCode, headers: Self.headers(http), body: data)

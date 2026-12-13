@@ -30,7 +30,16 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
         var requests: [String] = []
         var loopbackFailures = 0
         var upstreamFailure: (kind: String, message: String)?
+        /// Holds the next first use of a pending key until `releaseStall()`, as a slow
+        /// connection would. A pending-key request that arrives meanwhile activates the key,
+        /// and the held one is then refused, as NeptoneD refuses the loser of two concurrent
+        /// first uses.
+        var stallFirstPendingUse = false
+        var stalled = false
     }
+
+    private let stall = AsyncStream<Void>.makeStream()
+    func releaseStall() { stall.continuation.yield() }
 
     private let lock = NSLock()
     private var current = State()
@@ -87,6 +96,25 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
     // MARK: LoopbackHTTP
 
     func data(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let hold = with { s in
+            guard s.stallFirstPendingUse, let active = s.active, active.key == s.pendingKey else { return false }
+            s.stallFirstPendingUse = false
+            s.stalled = true
+            return true
+        }
+        if hold {
+            var released = stall.stream.makeAsyncIterator()
+            _ = await released.next()
+            let lost = with { s in
+                s.stalled = false
+                return s.pendingKey == nil
+            }
+            if lost {
+                let response = HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: "HTTP/1.1",
+                                               headerFields: ["Content-Type": "application/json"])!
+                return (Data("{\"code\":\"device_denied\",\"request_id\":\"r1\"}".utf8), response)
+            }
+        }
         let (status, headers, body) = respond(request)
         let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
         return (body, response)

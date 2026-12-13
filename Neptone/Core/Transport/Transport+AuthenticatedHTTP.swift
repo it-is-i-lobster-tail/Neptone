@@ -16,8 +16,10 @@ extension Transport: AuthenticatedHTTP {
 
     func send(_ request: HTTPRequest, body: HTTPBody?) async throws -> AuthenticatedHTTPResponse {
         let endpoint: EngineEndpoint
+        let sentPending: Bool
         do {
             endpoint = try await start()
+            sentPending = isActivePending
             try checkCredentialValid()
         } catch let error as TransportError {
             throw Self.authenticatedError(error)
@@ -46,11 +48,25 @@ extension Transport: AuthenticatedHTTP {
         }
 
         do {
-            return try await exchange(urlRequest)
+            let response = try await exchange(urlRequest)
+            // A 403 for a key this device just replaced (or was confirming) is not a
+            // revocation: NeptoneD refuses the old key once the renewed one is used, and the
+            // loser of two concurrent first uses of a renewed key. Replay once on the
+            // current key; a real refusal answers 403 again.
+            guard response.response.status.code == 403, replayable, isStale(endpoint, sentPending: sentPending),
+                  let current = await endpointForReplay(), !isActivePending else { return response }
+            var retry = urlRequest
+            retry.url = URL(string: "http://127.0.0.1:\(current.port)" + path)
+            retry.setValue("Bearer \(current.token)", forHTTPHeaderField: "Authorization")
+            do {
+                return try await exchange(retry)
+            } catch let error as TransportError {
+                throw Self.authenticatedError(error)
+            }
         } catch let error as TransportError {
             // The proxy was gone (iOS tore down its socket): restart it and try once more.
             guard case .loopback = error, replayable else { throw Self.authenticatedError(error) }
-            restartAfterLoopbackFailure()
+            await restartAfterLoopbackFailure()
             guard let restarted = currentEndpoint else { throw Self.authenticatedError(error) }
             var retry = urlRequest
             retry.url = URL(string: "http://127.0.0.1:\(restarted.port)" + path)
