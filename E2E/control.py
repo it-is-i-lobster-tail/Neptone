@@ -17,6 +17,7 @@ Only the neptone-iose2e compose project is ever touched. Standard library only.
 import argparse
 import asyncio
 import json
+import re
 import os
 import pathlib
 import shutil
@@ -318,9 +319,9 @@ def make_handler(control):
                     return self.reply(200, {"qr": qr})
                 if method == "POST" and url.path == "/weak-enroll":
                     qr = c.enroll(body["account"], "weak-%d" % int(time.time()))
-                    parts = urllib.parse.urlsplit(qr)
-                    params = [(k, ("localhost:%d" % c.weak.port) if k == "e" else v) for k, v in urllib.parse.parse_qsl(parts.query)]
-                    weak = "neptone://enroll?" + "&".join("%s=%s" % (k, urllib.parse.quote(v, safe="")) for k, v in params)
+                    # Swap only the enrollment address; the rest stays byte-exact (the app
+                    # parses the canonical form strictly).
+                    weak = re.sub(r"([?&]e=)[^&]*", lambda m: m.group(1) + "localhost:%d" % c.weak.port, qr, count=1)
                     return self.reply(200, {"qr": weak, "port": c.weak.port})
                 if method == "GET" and url.path == "/weak-hits":
                     return self.reply(200, {"attempts": c.weak.attempts, "handshakes": c.weak.handshakes, "app_bytes": c.weak.app_bytes})

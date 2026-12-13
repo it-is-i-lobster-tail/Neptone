@@ -18,7 +18,9 @@ class LiveE2ETestCase: XCTestCase {
 
     override func setUp() async throws {
         guard Self.control != nil else { throw XCTSkip("no E2E control endpoint (run E2E/run.sh)") }
-        continueAfterFailure = false
+        // Failures in async UI tests must not stop the test by exception (that crashes the
+        // runner); helpers throw instead.
+        continueAfterFailure = true
         app = XCUIApplication()
     }
 
@@ -103,14 +105,15 @@ class LiveE2ETestCase: XCTestCase {
     }
 
     /// Signs out if a previous run left the app signed in.
-    func signOutIfNeeded() {
-        tab("Settings")
-        waitFor(app.buttons["NeptoneD"].firstMatch).tap()
+    func signOutIfNeeded() throws {
+        try tab("Settings")
+        popToRoot()
+        try scrollTo(app.buttons["NeptoneD"].firstMatch).tap()
         if app.buttons["Sign Out"].waitForExistence(timeout: 3) {
             app.buttons["Sign Out"].tap()
-            waitFor(app.sheets.buttons["Sign Out"].firstMatch).tap()
+            try waitFor(app.sheets.buttons["Sign Out"].firstMatch).tap()
         }
-        waitFor(app.buttons["signInToNeptoneD"], timeout: 15)
+        try waitFor(app.buttons["signInToNeptoneD"], timeout: 15)
         app.navigationBars.buttons.firstMatch.tap()
     }
 
@@ -119,20 +122,20 @@ class LiveE2ETestCase: XCTestCase {
     func signIn(account: String, label: String, grants: [String]? = nil) async throws {
         let text = try await enrollmentText(account: account, label: label, grants: grants)
         launch(enrollment: text)
-        signOutIfNeeded()
-        waitFor(app.buttons["NeptoneD"].firstMatch).tap()
-        waitFor(app.buttons["signInToNeptoneD"]).tap()
-        waitFor(app.buttons["signInContinue"]).tap()
-        let confirm = waitFor(app.buttons["signInConfirm"], timeout: 15)
+        try signOutIfNeeded()
+        try scrollTo(app.buttons["NeptoneD"].firstMatch).tap()
+        try waitFor(app.buttons["signInToNeptoneD"]).tap()
+        try waitFor(app.buttons["signInContinue"]).tap()
+        let confirm = try waitFor(app.buttons["signInConfirm"], timeout: 15)
         attachScreenshot("confirm server")
         confirm.tap()
-        waitFor(app.buttons["Sign Out"], timeout: 30)
+        try waitFor(app.buttons["Sign Out"], timeout: 30)
         app.navigationBars.buttons.firstMatch.tap()
     }
 
-    func tab(_ name: String) {
+    func tab(_ name: String) throws {
         let button = app.tabBars.buttons[name].firstMatch
-        waitFor(button).tap()
+        try waitFor(button).tap()
     }
 
     func element(containing text: String) -> XCUIElement {
@@ -145,22 +148,26 @@ class LiveE2ETestCase: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
     }
 
+    struct UIError: Error, CustomStringConvertible { var description: String }
+
     @discardableResult
-    func waitFor(_ element: XCUIElement, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+    func waitFor(_ element: XCUIElement, timeout: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) throws -> XCUIElement {
         if !element.waitForExistence(timeout: timeout) {
             attachScreenshot("missing element")
-            XCTFail("Missing \(element)\n\(app.debugDescription.prefix(6000))", file: file, line: line)
+            let tree = String(app.debugDescription.prefix(6000))
+            print("MISSING \(element)\n\(tree)")
+            throw UIError(description: "missing \(element) (\(file):\(line))")
         }
         return element
     }
 
     /// Scrolls the frontmost scroll view until `element` is hittable.
     @discardableResult
-    func scrollTo(_ element: XCUIElement, maxSwipes: Int = 12, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+    func scrollTo(_ element: XCUIElement, maxSwipes: Int = 12, file: StaticString = #filePath, line: UInt = #line) throws -> XCUIElement {
         for _ in 0..<maxSwipes where !(element.exists && element.isHittable) {
             app.swipeUp(velocity: .slow)
         }
-        return waitFor(element, timeout: 2, file: file, line: line)
+        return try waitFor(element, timeout: 2, file: file, line: line)
     }
 
     func attachScreenshot(_ name: String) {
@@ -182,35 +189,43 @@ class LiveE2ETestCase: XCTestCase {
 
     // MARK: Navigation
 
-    func openAlbum(_ title: String) {
-        tab("Music")
+    func openAlbum(_ title: String) throws {
+        try tab("Music")
         popToRoot()
-        waitFor(button(containing: "Albums,"), timeout: 60).tap()
-        scrollTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ",")).firstMatch).tap()
+        try waitFor(button(containing: "Albums,"), timeout: 60).tap()
+        try scrollTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ",")).firstMatch).tap()
     }
 
-    func openBook(_ title: String, author: String = "Oscar Wilde") {
-        tab("Audiobooks")
+    func openBook(_ title: String, author: String = "Oscar Wilde") throws {
+        try tab("Audiobooks")
         popToRoot()
-        waitFor(button(containing: author + ","), timeout: 60).tap()
-        scrollTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ",")).firstMatch).tap()
-        waitFor(app.buttons["Play"].firstMatch.exists ? app.buttons["Play"].firstMatch : button(containing: "Resume"))
+        try waitFor(button(containing: author + ","), timeout: 60).tap()
+        try scrollTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ",")).firstMatch).tap()
+        try waitFor(app.buttons["Play"].firstMatch.exists ? app.buttons["Play"].firstMatch : button(containing: "Resume"))
     }
 
-    func openEpisode(_ prefix: String, show: String = "LibriVox Community Podcast") {
-        tab("Podcasts")
+    func openEpisode(_ prefix: String, show: String = "LibriVox Community Podcast") throws {
+        try tab("Podcasts")
         popToRoot()
-        waitFor(button(containing: show + ","), timeout: 60).tap()
-        scrollTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch).tap()
-        waitFor(app.buttons["Play"].firstMatch)
+        try waitFor(button(containing: show + ","), timeout: 60).tap()
+        try scrollTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch).tap()
+        try waitFor(app.buttons["Play"].firstMatch)
     }
 
     /// Back to the tab's root (the tab's own navigation stack).
+    /// Pops the current tab's stack. The app restores navigation across launches and the
+    /// back button appears only once the push animation ends, so this waits until no back
+    /// button has shown for a moment.
     func popToRoot() {
-        for _ in 0..<6 {
-            let back = app.navigationBars.buttons["BackButton"].firstMatch
-            guard back.exists, back.isHittable else { return }
-            back.tap()
+        var quiet = 0
+        for _ in 0..<16 where quiet < 3 {
+            let back = app.buttons["BackButton"].firstMatch
+            if back.waitForExistence(timeout: 0.5), back.isHittable {
+                back.tap()
+                quiet = 0
+            } else {
+                quiet += 1
+            }
         }
     }
 
@@ -221,9 +236,9 @@ class LiveE2ETestCase: XCTestCase {
     }
 
     /// Long-press Play on a book or episode page and pick Download.
-    func downloadFromDetail() {
+    func downloadFromDetail() throws {
         playButton.press(forDuration: 1.2)
-        waitFor(app.buttons["Download"].firstMatch).tap()
+        try waitFor(app.buttons["Download"].firstMatch).tap()
     }
 
     /// Home, then back: the app syncs when it becomes active.
@@ -235,21 +250,21 @@ class LiveE2ETestCase: XCTestCase {
     }
 
     /// Polls `condition` (with UI idling in between) until it holds.
-    func eventually(_ what: String, timeout: TimeInterval = 30, interval: TimeInterval = 1, file: StaticString = #filePath, line: UInt = #line, _ condition: () async throws -> Bool) async rethrows {
+    func eventually(_ what: String, timeout: TimeInterval = 30, interval: TimeInterval = 1, file: StaticString = #filePath, line: UInt = #line, _ condition: () async throws -> Bool) async throws {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
             if try await condition() { return }
             try? await Task.sleep(for: .seconds(interval))
         }
         attachScreenshot("timed out: \(what)")
-        XCTFail("timed out after \(Int(timeout)) s: \(what)", file: file, line: line)
+        throw UIError(description: "timed out after \(Int(timeout)) s: \(what) (\(file):\(line))")
     }
 
     // MARK: Player
 
-    func openPlayer() {
-        if !app.buttons["player.playPause"].exists { waitFor(app.buttons["mini-player"], timeout: 20).tap() }
-        waitFor(app.buttons["player.playPause"])
+    func openPlayer() throws {
+        if !app.buttons["player.playPause"].exists { try waitFor(app.buttons["mini-player"], timeout: 20).tap() }
+        try waitFor(app.buttons["player.playPause"])
     }
 
     func closePlayer() {
@@ -265,8 +280,8 @@ class LiveE2ETestCase: XCTestCase {
     }
 
     /// Drags the position slider to `fraction` of the item.
-    func seekPlayer(to fraction: CGFloat) {
-        let slider = waitFor(app.sliders["player.position"].firstMatch)
+    func seekPlayer(to fraction: CGFloat) throws {
+        let slider = try waitFor(app.sliders["player.position"].firstMatch)
         slider.adjust(toNormalizedSliderPosition: fraction)
     }
 
@@ -284,7 +299,7 @@ class LiveE2ETestCase: XCTestCase {
     }
 
     /// Waits until playback is running and the position passes `seconds`.
-    func waitForPlayback(past seconds: TimeInterval, timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
+    func waitForPlayback(past seconds: TimeInterval, timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) throws {
         let deadline = Date().addingTimeInterval(timeout)
         var last: TimeInterval?
         while Date() < deadline {
@@ -293,6 +308,6 @@ class LiveE2ETestCase: XCTestCase {
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
         }
         attachScreenshot("playback stuck")
-        XCTFail("playback did not pass \(seconds) s (at \(String(describing: last)), \(app.buttons["player.playPause"].label))", file: file, line: line)
+        throw UIError(description: "playback did not pass \(seconds) s (at \(String(describing: last)), \(app.buttons["player.playPause"].label)) (\(file):\(line))")
     }
 }

@@ -8,6 +8,11 @@
 #   ONLY=E03_Audiobook,E06_Downloads ...   run some scenario classes only
 #   SIMULATORS="Neptone • iPhone 13 mini" ...   one simulator (primary role), or two, ;-separated
 #
+# The default pair is dedicated to this suite ("Neptone E2E • iPhone 17 Pro Max" and
+# "Neptone E2E • iPhone 13 mini", created on first use with the same device types and the
+# newest iOS runtime): other UI test runs installing Neptone on a shared simulator terminate
+# this suite's runner mid-test.
+#
 # Results go to E2E/results/<run>/: one .xcresult per simulator, exported screenshots,
 # summary.txt, server logs (compose), control.log and tls-evidence.jsonl.
 #
@@ -18,7 +23,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/go/bin"
-IFS=';' read -r -a simulators <<<"${SIMULATORS:-Neptone • iPhone 17 Pro Max;Neptone • iPhone 13 mini}"
+IFS=';' read -r -a simulators <<<"${SIMULATORS:-Neptone E2E • iPhone 17 Pro Max;Neptone E2E • iPhone 13 mini}"
 roles=(primary secondary)
 run_id="${E2E_RUN:-$(date +%m%d%H%M)}"
 out="$here/results/$run_id"
@@ -31,8 +36,15 @@ classes=(E01_SignInAndLibrary E02_Music E03_Audiobook E04_Podcast E05_TwoDevices
 for tool in docker go python3 xcodebuild xcrun openssl rsync; do
   command -v "$tool" >/dev/null || { echo "e2e: $tool is required" >&2; exit 1; }
 done
+runtime=$(xcrun simctl list runtimes available | sed -n 's/^iOS .* - \(com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]*\)$/\1/p' | tail -1)
 for sim in "${simulators[@]}"; do
-  xcrun simctl list devices available | grep -qF "$sim (" || { echo "e2e: no simulator named '$sim'" >&2; exit 1; }
+  if ! xcrun simctl list devices available | grep -qF "$sim ("; then
+    case "$sim" in
+      "Neptone E2E • iPhone 17 Pro Max") xcrun simctl create "$sim" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max "$runtime" >/dev/null ;;
+      "Neptone E2E • iPhone 13 mini") xcrun simctl create "$sim" com.apple.CoreSimulator.SimDeviceType.iPhone-13-mini "$runtime" >/dev/null ;;
+      *) echo "e2e: no simulator named '$sim'" >&2; exit 1 ;;
+    esac
+  fi
 done
 for port in $control_port $relay_port; do
   if lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
@@ -83,7 +95,7 @@ cd "$root"
 "$root/Transport/go/build-xcframework.sh" >"$out/xcframework.log" 2>&1
 derived="$here/.build/DerivedData"
 xcodebuild build-for-testing -project Neptone.xcodeproj -scheme Neptone \
-  -destination "generic/platform=iOS Simulator" -derivedDataPath "$derived" >"$out/build.log" 2>&1 \
+  -destination "generic/platform=iOS Simulator" ARCHS=arm64 -derivedDataPath "$derived" >"$out/build.log" 2>&1 \
   || { grep -E "error:" "$out/build.log" | head -20; exit 1; }
 
 only=()
