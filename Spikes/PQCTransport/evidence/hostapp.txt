@@ -1,0 +1,40 @@
+# ./run-spike.sh hostapp (swiftc-built UIKit app in the simulator)
+[nolocal] 1797150302.430 HOST[ats] launched bundle=app.neptone.spike.host.nolocal
+[nolocal] 1797150302.467 HOST[ats] willEnterForeground
+[nolocal] 1797150302.472 HOST[ats] Info.plist NSAppTransportSecurity=none
+[nolocal] 1797150302.503 HOST[ats] ATS URLSession http://127.0.0.1:8440 -> HTTP 206
+[nolocal] 1797150302.508 HOST[ats] ATS URLSession http://localhost:8440 -> HTTP 206
+[nolocal] 1797150303.034 HOST[ats] ATS AVPlayer http://127.0.0.1:8440/media/aac_lc.m4a -> PLAYING
+[nolocal] 1797150303.050 HOST[ats] DONE
+[local] 1797150303.755 HOST[ats] launched bundle=app.neptone.spike.host.local
+[local] 1797150303.794 HOST[ats] willEnterForeground
+[local] 1797150303.800 HOST[ats] Info.plist NSAppTransportSecurity={
+[local]     NSAllowsLocalNetworking = 1;
+[local] }
+[local] 1797150303.823 HOST[ats] ATS URLSession http://127.0.0.1:8440 -> HTTP 206
+[local] 1797150303.828 HOST[ats] ATS URLSession http://localhost:8440 -> HTTP 206
+[local] 1797150304.355 HOST[ats] ATS AVPlayer http://127.0.0.1:8440/media/aac_lc.m4a -> PLAYING
+[local] 1797150304.357 HOST[ats] DONE
+[full-audio] foreground curl via app proxy: {"device":"urn:neptone:device:host-app","mode":"strict","ok":true,"time":"2026-12-13T08:25:08.209754Z","tls":{"alpn":"http/1.1","cipher":"TLS_CHACHA20_POLY1305_SHA256","group":"X25519MLKEM768","version":"TLS 1.3"}}
+[full-audio] curl via app proxy after 15 s in background: {"device":"urn:neptone:device:host-app","mode":"strict","ok":true,"time":"2026-12-13T08:25:26.478639Z","tls":{"alpn":"http/1.1","cipher":"TLS_CHACHA20_POLY1305_SHA256","group":"X25519MLKEM768","version":"TLS 1.3"}}
+[full-audio] 1797150305.089 HOST[full-audio] SecureEnclave.isAvailable=true
+[full-audio] 1797150305.093 HOST[full-audio] Keychain: reloaded existing SecureEnclave.MLDSA65 key blob (6036 B) from previous launch
+[full-audio] 1797150305.146 HOST[full-audio] transport up on 127.0.0.1:52995 (go neptonetls (go1.27.5 ios/arm64)); /api/hello -> {"device":"urn:neptone:device:host-app","mode":"strict","ok":true,"time":"2026-12-13T08:25:05.145615Z","tls":{"alpn":"http/1.1","cipher":"TLS_CHACHA20_POLY1305_SHA256","group":"X25519MLKEM768","version":"TLS 1.3"}}
+[full-audio] 1797150305.669 HOST[full-audio] AVPlayer via transport playing=true
+[full-audio] 1797150314.057 HOST[full-audio] didEnterBackground
+[full-audio] 1797150306.671 HOST[full-audio] tick state=active player.t=1.4 tcs=2
+[full-audio] 1797150311.671 HOST[full-audio] tick state=inactive player.t=6.4 tcs=2
+[full-audio] 1797150316.679 HOST[full-audio] tick state=background player.t=11.4 tcs=2
+[full-audio] 1797150321.679 HOST[full-audio] tick state=background player.t=16.4 tcs=2
+[full-audio] 1797150326.679 HOST[full-audio] tick state=background player.t=21.4 tcs=2
+[full-silent] foreground curl via app proxy: {"device":"urn:neptone:device:host-app","mode":"strict","ok":true,"time":"2026-12-13T08:25:31.536421Z","tls":{"alpn":"http/1.1","cipher":"TLS_CHACHA20_POLY1305_SHA256","group":"X25519MLKEM768","version":"TLS 1.3"}}
+[full-silent] curl via app proxy after 15 s in background: {"device":"urn:neptone:device:host-app","mode":"strict","ok":true,"time":"2026-12-13T08:25:49.807839Z","tls":{"alpn":"http/1.1","cipher":"TLS_CHACHA20_POLY1305_SHA256","group":"X25519MLKEM768","version":"TLS 1.3"}}
+[full-silent] 1797150328.430 HOST[full-silent] SecureEnclave.isAvailable=true
+[full-silent] 1797150328.433 HOST[full-silent] Keychain: reloaded existing SecureEnclave.MLDSA65 key blob (6036 B) from previous launch
+[full-silent] 1797150328.485 HOST[full-silent] transport up on 127.0.0.1:53009 (go neptonetls (go1.27.5 ios/arm64)); /api/hello -> {"device":"urn:neptone:device:host-app","mode":"strict","ok":true,"time":"2026-12-13T08:25:28.484949Z","tls":{"alpn":"http/1.1","cipher":"TLS_CHACHA20_POLY1305_SHA256","group":"X25519MLKEM768","version":"TLS 1.3"}}
+[full-silent] 1797150337.159 HOST[full-silent] didEnterBackground
+[full-silent] 1797150329.489 HOST[full-silent] tick state=active player.t=nan tcs=-1
+[full-silent] 1797150334.487 HOST[full-silent] tick state=active player.t=nan tcs=-1
+[full-silent] 1797150339.684 HOST[full-silent] tick state=background player.t=nan tcs=-1
+[full-silent] 1797150344.684 HOST[full-silent] tick state=background player.t=nan tcs=-1
+[full-silent] 1797150349.684 HOST[full-silent] tick state=background player.t=nan tcs=-1
