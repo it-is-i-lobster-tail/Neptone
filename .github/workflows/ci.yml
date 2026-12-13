@@ -83,8 +83,16 @@ jobs:
         id: simulator
         run: |
           set -euo pipefail
-          runtime="$(xcrun simctl list runtimes --json | jq -r '[.runtimes[] | select(.platform == "iOS" and .isAvailable)] | sort_by(.version | split(".") | map(tonumber)) | last | .identifier')"
-          device_type="$(xcrun simctl list devicetypes --json | jq -r '[.devicetypes[] | select(.name | test("^iPhone [0-9]+ Pro$"))] | last | .identifier')"
+          # The newest available iOS runtime that supports an "iPhone N Pro", and the
+          # newest such device it supports. A runtime built for one device only is skipped.
+          pick="$(xcrun simctl list runtimes --json | jq -r '
+            def pros: [.supportedDeviceTypes[]? | select(.name | test("^iPhone [0-9]+ Pro$"))]
+                      | sort_by(.name | capture("(?<n>[0-9]+)").n | tonumber);
+            [.runtimes[] | select(.platform == "iOS" and .isAvailable and (pros | length > 0))]
+            | sort_by(.version | split(".") | map(tonumber)) | last
+            | "\(.identifier) \(pros | last | .identifier)"')"
+          runtime="${pick%% *}"
+          device_type="${pick##* }"
           udid="$(xcrun simctl create "Neptone CI" "${device_type}" "${runtime}")"
           echo "Created ${udid} (${device_type}, ${runtime})"
           echo "udid=${udid}" >> "${GITHUB_OUTPUT}"
@@ -95,6 +103,8 @@ jobs:
             -project Neptone.xcodeproj -scheme Neptone \
             -derivedDataPath "${DERIVED_DATA}"
 
+      # Signed ad hoc, not unsigned: an unsigned simulator build has no keychain
+      # entitlement, and the keychain tests fail with errSecMissingEntitlement.
       - name: Build for testing
         env:
           UDID: ${{ steps.simulator.outputs.udid }}
@@ -104,7 +114,7 @@ jobs:
             -project Neptone.xcodeproj -scheme Neptone \
             -destination "platform=iOS Simulator,id=${UDID}" \
             -derivedDataPath "${DERIVED_DATA}" \
-            CODE_SIGNING_ALLOWED=NO | tee build.log
+            CODE_SIGN_IDENTITY=- | tee build.log
 
       - name: Test
         env:
