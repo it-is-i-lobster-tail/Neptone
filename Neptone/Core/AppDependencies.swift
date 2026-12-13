@@ -223,9 +223,17 @@ struct AppDependencies: Sendable {
     /// Renews the device certificate once it is past half its life. Checks at launch and every
     /// six hours while the app runs; `Transport` makes repeated calls cheap.
     private static func renewPeriodically(_ transport: Transport) async {
+        #if DEBUG
+        // End-to-end tests: `-e2eForceRenewal YES` renews once at launch (a server's shortest
+        // leaf lasts a day, so a test can't wait for the half-life).
+        var force = UserDefaults.standard.bool(forKey: "e2eForceRenewal")
+        #else
+        var force = false
+        #endif
         while !Task.isCancelled {
             if await transport.isEnrolled {
-                _ = try? await transport.renewIfDue()
+                _ = try? await transport.renewIfDue(force: force)
+                force = false
             }
             try? await Task.sleep(for: .seconds(6 * 3_600))
         }
