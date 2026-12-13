@@ -236,7 +236,12 @@ actor SyncEngine {
             switch entity {
             case .artist(let value): try value.save(db)
             case .album(let value): try value.save(db)
-            case .track(let value): try value.save(db)
+            case .track(var value):
+                if try hasPending(in: db, where: { if case .setRating(.track, let id, _) = $0 { id == value.id } else { false } }),
+                   let local = try Track.fetchOne(db, key: value.id) {
+                    value.rating = local.rating
+                }
+                try value.save(db)
             case .playlist(let value):
                 guard !editedPlaylists.contains(value.id) else { continue }
                 try value.save(db)

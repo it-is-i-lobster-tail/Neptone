@@ -79,6 +79,8 @@ struct Track: Identifiable, Hashable, Sendable, Codable {
     var audioVersion: AudioVersion
     var artwork: ArtworkRef?
     var releaseOrder: Int
+    /// The listener's 1–5 star rating (`PUT /me/ratings/music_track/{id}`); nil when unrated.
+    var rating: Int? = nil
 
     var ref: MediaRef { MediaRef(.music, id) }
 }

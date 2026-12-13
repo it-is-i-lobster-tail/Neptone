@@ -49,6 +49,13 @@ private struct SongActions: View {
 
         AddToPlaylistMenu(items: [item])
 
+        let isFavorite = session.libraryModel.isFavorite(item)
+        Button {
+            session.libraryModel.toggleFavorite(item)
+        } label: {
+            Label(isFavorite ? "Remove from Favourites" : "Favourite", systemImage: isFavorite ? "heart.slash" : "heart")
+        }
+
         DownloadMenuButton(item: item)
 
         Button {

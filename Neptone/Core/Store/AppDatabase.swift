@@ -106,7 +106,7 @@ final class AppDatabase: Sendable {
 
     // MARK: Migrations
 
-    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites"]
+    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites", "v6-track-ratings"]
 
     /// Migrations are append-only. Never edit a shipped migration; add a new one.
     static var migrator: DatabaseMigrator {
@@ -303,6 +303,12 @@ final class AppDatabase: Sendable {
                 t.column("itemID", .text).notNull()
                 t.column("createdAt", .datetime).notNull()
                 t.primaryKey(["collection", "itemID"])
+            }
+        }
+
+        migrator.registerMigration("v6-track-ratings") { db in
+            try db.alter(table: "track") { t in
+                t.add(column: "rating", .integer)
             }
         }
 

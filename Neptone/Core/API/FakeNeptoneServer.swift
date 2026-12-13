@@ -412,6 +412,10 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         }
     }
 
+    func rating(kind: String, id: String) -> Int? { ratings["\(kind):\(id)"] }
+
+    func favouriteKeys() -> Set<String> { Set(favourites.map { "\($0.kind):\($0.id)" }) }
+
     /// Unfinished books, as `GET /me/continue` lists them.
     func continueBookIDs() -> [String] {
         ensureSeeded()

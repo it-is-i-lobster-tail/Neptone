@@ -16,6 +16,8 @@ final class LibraryModel {
     private(set) var progress: [MediaRef: PlaybackProgress] = [:]
     /// Favourite albums and artists.
     private(set) var collectionFavorites: Set<CollectionFavorite> = []
+    /// Favourite songs, books and episodes.
+    private(set) var itemFavorites: Set<MediaRef> = []
     /// Audiobook and episode bookmarks.
     private(set) var bookmarks: [BookmarkRecord] = []
     /// `GET /me/inbox` (new episodes of followed shows); nil when the server can't say.
@@ -30,7 +32,10 @@ final class LibraryModel {
     private(set) var hasLoaded = false
     private(set) var loadError: String?
 
-    private(set) var tracks: [Track] = []
+    private(set) var tracks: [Track] = [] {
+        didSet { ratings = Dictionary(tracks.compactMap { track in track.rating.map { (track.id, $0) } }, uniquingKeysWith: { a, _ in a }) }
+    }
+    private var ratings: [Track.ID: Int] = [:]
     private(set) var episodes: [Episode] = []
     private(set) var books: [Book] = []
     private(set) var shows: [Show] = []
@@ -206,6 +211,34 @@ final class LibraryModel {
         Task { try? await listening.setFavorite(favorite, isFavorite) }
     }
 
+    func isFavorite(_ item: MediaItem) -> Bool {
+        itemFavorites.contains(item.ref)
+    }
+
+    /// Favourites or unfavourites a song, book or episode, optimistically.
+    func toggleFavorite(_ item: MediaItem) {
+        let isFavorite = !itemFavorites.contains(item.ref)
+        if isFavorite { itemFavorites.insert(item.ref) } else { itemFavorites.remove(item.ref) }
+        let listening = dependencies.listening
+        let ref = item.ref
+        Task { try? await listening.setFavorite(ref, isFavorite) }
+    }
+
+    /// A song's star rating (1–5), nil when unrated.
+    func rating(for item: MediaItem) -> Int? {
+        guard item.kind == .music else { return nil }
+        return ratings[item.id]
+    }
+
+    /// Rates a song (nil clears), optimistically.
+    func setRating(_ item: MediaItem, stars: Int?) {
+        guard item.kind == .music, ratings[item.id] != stars else { return }
+        ratings[item.id] = stars
+        let music = dependencies.music
+        let id = item.id
+        Task { try? await music.setRating(id, stars: stars) }
+    }
+
     /// Records listening for the recents lists, optimistically, then persists it.
     func noteListened(to item: MediaItem) {
         switch item.kind {
@@ -318,6 +351,7 @@ final class LibraryModel {
         do {
             progress = try await dependencies.listening.allProgress()
             collectionFavorites = try await dependencies.listening.collectionFavorites()
+            itemFavorites = try await dependencies.listening.favorites()
             bookmarks = try await dependencies.listening.bookmarks()
         } catch {
             loadError = error.localizedDescription

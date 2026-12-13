@@ -8,7 +8,7 @@ enum LibraryRoute: Hashable {
     var browseKind: MediaKind? {
         switch self {
         case .index(.artists), .index(.albums), .index(.playlists), .index(.artist), .index(.favorites),
-             .collection(.songs), .collection(.album), .collection(.playlist):
+             .collection(.songs), .collection(.favoriteSongs), .collection(.album), .collection(.playlist):
             .music
         case .collection(.channel), .collection(.upNext), .collection(.newEpisodes):
             .podcasts
@@ -26,7 +26,7 @@ enum LibraryIndex: Hashable {
     case artists
     case albums
     case playlists
-    /// Favourite artists and albums.
+    /// Favourite songs, artists and albums.
     case favorites
     case artist(String)
     case author(String)
@@ -44,6 +44,7 @@ enum LibraryIndex: Hashable {
 
 enum LibraryCollection: Hashable {
     case songs
+    case favoriteSongs
     /// The podcast queue (the server's episode queue).
     case upNext
     /// Unplayed episodes of every show (the episode inbox).
@@ -61,6 +62,8 @@ enum LibraryCollection: Hashable {
         switch self {
         case .upNext: "text.line.first.and.arrowtriangle.forward"
         case .newEpisodes: MediaKind.podcasts.icon
+        case .favoriteSongs: "heart"
+
         case .recentlyAdded: "sparkles"
         case .continueListening: "play.circle"
         default: "music.note.list"
@@ -91,6 +94,7 @@ struct LibraryCatalog {
     let playlists: [MusicPlaylist]
     let recentChannels: [String]
     var favorites: Set<CollectionFavorite> = []
+    var favoriteRefs: Set<MediaRef> = []
     var recentlyAdded: [MediaItem] = []
     var continueListening: [MediaItem] = []
     var upNext: [MediaItem] = []
@@ -121,7 +125,13 @@ struct LibraryCatalog {
             guard case .collection(.album(let artist, let title)) = link.route else { return false }
             return items.contains { $0.creator == artist && $0.collectionTitle == title && $0.albumID.map { favorites.contains(CollectionFavorite(collection: .album, id: $0)) } == true }
         }
-        return artistLinks + albumLinks
+        let songs = favoriteSongs
+        let songLink = songs.isEmpty ? [] : [LibraryLink(title: "Songs", subtitle: countLabel(songs.count, singular: "song"), icon: "music.note", route: .collection(.favoriteSongs))]
+        return songLink + artistLinks + albumLinks
+    }
+
+    var favoriteSongs: [MediaItem] {
+        items.filter { favoriteRefs.contains($0.ref) }.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
     }
 
     /// The server id of an album collection or an artist index, from its tracks.
@@ -218,6 +228,7 @@ struct LibraryCatalog {
     func title(of collection: LibraryCollection) -> String {
         switch collection {
         case .songs: "Songs"
+        case .favoriteSongs: "Favourite Songs"
         case .upNext: "Up Next"
         case .newEpisodes: "New Episodes"
         case .recentlyAdded: "Recently Added"
@@ -232,6 +243,8 @@ struct LibraryCatalog {
         switch collection {
         case .songs:
             items.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        case .favoriteSongs:
+            favoriteSongs
         case .upNext:
             upNext
         case .newEpisodes:
@@ -333,6 +346,7 @@ extension LibraryCatalog {
             playlists: kind == .music ? session.playlists : [],
             recentChannels: kind == .podcasts ? session.recentChannels : [],
             favorites: kind == .music ? session.libraryModel.collectionFavorites : [],
+            favoriteRefs: kind == .music ? session.libraryModel.itemFavorites : [],
             recentlyAdded: session.libraryModel.home.map { session.libraryModel.homeItems($0.recentlyAdded, kind: kind) } ?? [],
             continueListening: (session.libraryModel.home.map { session.libraryModel.homeItems($0.continueListening.map(\.ref), kind: kind) } ?? [])
                 .filter { session.libraryModel.progress[$0.ref]?.isFinished != true },

@@ -241,7 +241,7 @@ struct MediaDetailScreen: View {
         case .playlist: "Search playlist"
         case .channel, .upNext, .newEpisodes: "Search episodes"
         case .series: "Search books and chapters"
-        case .songs: "Search songs"
+        case .songs, .favoriteSongs: "Search songs"
         case .single: "Search chapters"
         case .recentlyAdded(let kind), .continueListening(let kind): "Search \(kind.itemNoun)s"
         }

@@ -23,6 +23,10 @@ struct NowPlayingScreen: View {
                     timeline(for: item)
                     transport
 
+                    if item.kind == .music {
+                        TrackRatingControl(item: item)
+                    }
+
                     if item.kind.isSpokenAudio {
                         spokenControls(for: item)
                     }
@@ -487,5 +491,65 @@ private struct PlayerPanelScreen: View {
         } else {
             ListeningEmptyState("No chapters available", systemImage: "bookmark")
         }
+    }
+}
+
+/// Favourite and 1–5 star rating for the playing song. Tapping the current rating clears it.
+private struct TrackRatingControl: View {
+    @Environment(ListeningSession.self) private var session
+    @Environment(\.colorScheme) private var colorScheme
+
+    let item: MediaItem
+
+    var body: some View {
+        let theme = NeptoneTheme(colorScheme)
+        let rating = session.libraryModel.rating(for: item) ?? 0
+        let isFavorite = session.libraryModel.isFavorite(item)
+
+        HStack(spacing: 4) {
+            Button {
+                session.libraryModel.toggleFavorite(item)
+            } label: {
+                Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(isFavorite ? theme.accent : theme.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isFavorite ? "Remove from Favourites" : "Favourite")
+            .accessibilityAddTraits(isFavorite ? .isSelected : [])
+            .accessibilityIdentifier("player.favorite")
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 0) {
+                ForEach(1...5, id: \.self) { star in
+                    Button {
+                        session.libraryModel.setRating(item, stars: star == rating ? nil : star)
+                    } label: {
+                        Image(systemName: star <= rating ? "star.fill" : "star")
+                            .font(.title3)
+                            .foregroundStyle(star <= rating ? theme.accent : theme.secondary)
+                            .frame(minWidth: 40, minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Rating")
+            .accessibilityValue(rating == 0 ? "Not rated" : "\(rating) of 5 stars")
+            .accessibilityHint("Swipe up or down to change")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: session.libraryModel.setRating(item, stars: min(5, rating + 1))
+                case .decrement: session.libraryModel.setRating(item, stars: rating <= 1 ? nil : rating - 1)
+                @unknown default: break
+                }
+            }
+            .accessibilityIdentifier("player.rating")
+        }
+        .padding(.horizontal, 8)
     }
 }

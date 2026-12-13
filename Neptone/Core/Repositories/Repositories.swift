@@ -23,6 +23,8 @@ protocol MusicRepository: Sendable {
     func addTracks(_ trackIDs: [Track.ID], toPlaylist id: Playlist.ID) async throws
     func removeEntries(at offsets: IndexSet, fromPlaylist id: Playlist.ID) async throws
     func moveEntry(at source: Int, to destination: Int, inPlaylist id: Playlist.ID) async throws
+    /// Rates a track 1–5 stars, or clears its rating (nil).
+    func setRating(_ trackID: Track.ID, stars: Int?) async throws
     func changes() -> AsyncStream<Void>
 }
 

@@ -267,7 +267,7 @@ struct LibraryCollectionScreen: View {
 
     private var canPlayCollection: Bool {
         switch collection {
-        case .album, .playlist, .channel, .upNext, .newEpisodes, .recentlyAdded, .continueListening: true
+        case .album, .playlist, .favoriteSongs, .channel, .upNext, .newEpisodes, .recentlyAdded, .continueListening: true
         default: false
         }
     }
@@ -281,7 +281,7 @@ struct LibraryCollectionScreen: View {
 
     private func collectionSummary(count: Int) -> String? {
         switch collection {
-        case .album, .playlist:
+        case .album, .playlist, .favoriteSongs:
             countLabel(count, singular: "song")
         case .channel, .upNext, .newEpisodes:
             countLabel(count, singular: "episode")

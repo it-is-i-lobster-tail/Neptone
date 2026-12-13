@@ -42,6 +42,15 @@ extension StoreMusicRepository {
         }
     }
 
+    func setRating(_ trackID: Track.ID, stars: Int?) async throws {
+        try await database.writer.write { db in
+            guard var track = try Track.fetchOne(db, key: trackID), track.rating != stars else { return }
+            track.rating = stars
+            try track.update(db)
+            try OutboxEntry.enqueue(.setRating(target: .track, id: trackID, stars: stars), in: db)
+        }
+    }
+
     func deletePlaylist(_ id: Playlist.ID) async throws {
         try await database.writer.write { db in
             guard let playlist = try Playlist.fetchOne(db, key: id) else { return }

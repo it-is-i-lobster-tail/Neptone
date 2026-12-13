@@ -40,6 +40,8 @@ actor MockMusicRepository: MusicRepository {
         edit(id) { $0.title = name }
     }
 
+    func setRating(_ trackID: Track.ID, stars: Int?) {}
+
     func deletePlaylist(_ id: Playlist.ID) {
         storedPlaylists.removeAll { $0.id == id }
         broadcaster.send()
