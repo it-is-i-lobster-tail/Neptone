@@ -5,6 +5,7 @@ struct NeptoneApp: App {
     @State private var router: AppRouter
     @State private var session: ListeningSession
     @AppStorage("appearance") private var appearance: AppAppearance = .system
+    @Environment(\.scenePhase) private var scenePhase
     private let dependencies: AppDependencies
 
     init() {
@@ -40,6 +41,14 @@ struct NeptoneApp: App {
                     await session.libraryModel.start()
                 }
                 .task { await dependencies.runBackgroundServices() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // iOS may have torn down the transport's loopback socket while suspended.
+            guard phase == .active, let transport = dependencies.transport else { return }
+            Task {
+                await transport.sceneWillEnterForeground()
+                _ = try? await transport.renewIfDue()
+            }
         }
     }
 

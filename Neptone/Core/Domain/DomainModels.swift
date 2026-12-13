@@ -183,6 +183,9 @@ enum AccountState: Hashable, Sendable {
     case signedIn(ServerAccount)
     /// The server revoked this device. Local credentials and downloads have been erased.
     case revoked(serverName: String)
+    /// The device certificate expired (it cannot renew). Downloads stay, subject to the
+    /// offline window; signing in again with a new code restores access.
+    case expired(ServerAccount)
 
     var account: ServerAccount? {
         if case .signedIn(let account) = self { return account }

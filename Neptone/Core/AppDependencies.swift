@@ -26,6 +26,8 @@ struct AppDependencies: Sendable {
     var sources: any PlayableSourceResolver
     var playback: PlaybackConfiguration
     var neptuneUnavailable = false
+    /// The connection to the NeptoneD server; nil for the demo catalog.
+    var transport: Transport?
 
     static func mock(emptyLibrary: Bool = false, neptuneUnavailable: Bool = false) -> AppDependencies {
         AppDependencies(
@@ -43,13 +45,16 @@ struct AppDependencies: Sendable {
         )
     }
 
-    /// The real app: everything reads from the on-device store, which `SyncEngine` fills.
+    /// The real app: everything reads from the on-device store, which `SyncEngine` fills, and
+    /// media comes from the NeptoneD server through `Transport`.
     static func live(
         database: AppDatabase? = nil,
         secrets: any SecretStore = KeychainSecretStore(),
-        mediaData: any MediaDataProvider = UnavailableMediaDataProvider()
+        transport: Transport? = nil
     ) throws -> AppDependencies {
         let database = try database ?? AppDatabase.openShared()
+        let transport = transport ?? Transport(secrets: secrets)
+        let mediaData = TransportMediaDataProvider(transport: transport)
         let fileManager = FileManager.default
         let caches = try fileManager.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -57,7 +62,7 @@ struct AppDependencies: Sendable {
         let downloads = DownloadManager(
             database: database,
             directory: support.appending(path: "Neptone/Downloads", directoryHint: .isDirectory),
-            fetcher: ProviderDownloadFetcher(provider: mediaData),
+            fetcher: TransportDownloadFetcher(transport: transport, media: mediaData),
             keyring: keyring,
             network: SystemNetworkMonitor()
         )
@@ -67,16 +72,18 @@ struct AppDependencies: Sendable {
             audiobooks: StoreAudiobookRepository(database: database),
             listening: StoreListeningStateRepository(database: database),
             account: StoreAccountRepository(database: database, secrets: secrets, onSignOut: {
+                await transport.eraseCredentials()
                 try? database.eraseAccountContent()
                 await downloads.eraseAll()
             }),
             downloads: downloads,
-            enrollment: FakeEnrollmentService(),
+            enrollment: TransportEnrollmentService(transport: transport),
             artwork: ArtworkCache(directory: caches.appending(path: "Artwork", directoryHint: .isDirectory)),
             sources: DownloadAwareSourceResolver(downloads: downloads, fallback: RemoteSourceResolver()),
             playback: .audio(provider: mediaData, encryptedFileSource: { url in
                 EncryptedFileByteSource(url: url, keyring: keyring)
-            })
+            }),
+            transport: transport
         )
     }
 
@@ -98,10 +105,41 @@ struct AppDependencies: Sendable {
     /// Shared instance for SwiftUI previews.
     static let preview = AppDependencies.mock()
 
-    /// Long-running background work for the live store (downloads and their account rules).
+    /// Long-running background work for the live store: downloads and their account rules, and
+    /// the transport (start, account-level server answers, automatic certificate renewal).
     func runBackgroundServices() async {
-        if let downloads = downloads as? DownloadManager {
-            await downloads.follow(account)
+        await withDiscardingTaskGroup { group in
+            if let downloads = downloads as? DownloadManager {
+                group.addTask { await downloads.follow(account) }
+            }
+            if let transport {
+                let account = account
+                group.addTask { await Self.followTransport(transport, account: account) }
+                group.addTask { await Self.renewPeriodically(transport) }
+            }
+        }
+    }
+
+    /// Server answers that change the account: revoked devices are erased, expired ones must
+    /// sign in again.
+    private static func followTransport(_ transport: Transport, account: any AccountRepository) async {
+        for await event in transport.events() {
+            switch event {
+            case .deviceDenied: await account.markRevoked()
+            case .credentialExpired: await account.markExpired()
+            case .accountDisabled, .renewed: break
+            }
+        }
+    }
+
+    /// Renews the device certificate once it is past half its life. Checks at launch and every
+    /// six hours while the app runs; `Transport` makes repeated calls cheap.
+    private static func renewPeriodically(_ transport: Transport) async {
+        while !Task.isCancelled {
+            if await transport.isEnrolled {
+                _ = try? await transport.renewIfDue()
+            }
+            try? await Task.sleep(for: .seconds(6 * 3_600))
         }
     }
 

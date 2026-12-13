@@ -72,6 +72,12 @@ protocol AccountRepository: Sendable {
     func signOut() async throws
     /// Called when the server reports this device revoked.
     func markRevoked() async
+    /// Called when the certificate expired (locally or `403 device_expired`).
+    func markExpired() async
+}
+
+extension AccountRepository {
+    func markExpired() async {}
 }
 
 protocol DownloadsRepository: Sendable {

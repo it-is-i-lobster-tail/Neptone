@@ -215,7 +215,7 @@ actor DownloadManager: DownloadsRepository {
 
     private func apply(_ state: AccountState) {
         switch state {
-        case .signedIn(let account): enforceGrants(Set(account.grants.map(\.kind)))
+        case .signedIn(let account), .expired(let account): enforceGrants(Set(account.grants.map(\.kind)))
         case .signedOut, .revoked: if !allRecords().isEmpty { eraseAll() }
         }
     }
