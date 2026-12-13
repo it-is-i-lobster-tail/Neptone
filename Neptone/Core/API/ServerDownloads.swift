@@ -14,7 +14,7 @@ enum ServerDownloadError: Error, Hashable, Sendable {
         switch self {
         case .failed: "NeptoneD couldn't prepare this download."
         case .stale: "This item changed on the server. Download it again."
-        case .multiFileBook: "Books with several files can't be downloaded yet."
+        case .multiFileBook: "This book has several files. Download it again from its page."
         case .notReady: "NeptoneD is still preparing this download."
         case .rejected: "NeptoneD refused this download."
         }
@@ -41,7 +41,7 @@ actor ServerDownloadFetcher: DownloadFetcher {
     private let pollSeconds: Int
     private let maxPolls: Int
     private var jobs: [MediaRef: Job] = [:]
-    private var downloadIDs: [MediaRef: String] = [:]
+    private var downloadIDs: [String: String] = [:]
 
     init(http: any AuthenticatedHTTP, rangeSize: Int64 = 1_024 * 1_024, pollSeconds: Int = 25, maxPolls: Int = 120) {
         api = NeptoneAPI(http: http)
@@ -64,13 +64,17 @@ actor ServerDownloadFetcher: DownloadFetcher {
     }
 
     func contentInfo(for ref: MediaRef, profile: AudioProfile) async throws -> MediaContentInfo {
+        try await contentInfo(for: ref, group: nil, profile: profile)
+    }
+
+    func contentInfo(for ref: MediaRef, group: DownloadGroup?, profile: AudioProfile) async throws -> MediaContentInfo {
         var job: Job
         do {
-            job = try await prepare(ref, profile: profile)
+            job = try await prepare(ref, group: group, profile: profile)
         } catch ServerDownloadError.stale {
             // The source changed or access came back: drop the old request and ask once more.
-            await release(ref)
-            job = try await prepare(ref, profile: profile)
+            if let group { await release(group: group) } else { await release(ref) }
+            job = try await prepare(ref, group: group, profile: profile)
         }
         jobs[ref] = job
         return MediaContentInfo(
@@ -104,8 +108,18 @@ actor ServerDownloadFetcher: DownloadFetcher {
     }
 
     func confirm(_ ref: MediaRef, profile: AudioProfile, digest: String) async {
+        await confirm(ref, group: nil, profile: profile, digest: digest)
+    }
+
+    /// Confirms one file. Files of a group are confirmed one by one as each verifies; a file
+    /// kept from an older playlist snapshot is confirmed into the new one without fetching.
+    func confirm(_ ref: MediaRef, group: DownloadGroup?, profile: AudioProfile, digest: String) async {
+        var job = jobs[ref]
+        if job == nil || (group != nil && job.map { downloadIDs[Self.key(ref, group: group)] != $0.downloadID } == true) {
+            job = try? await prepare(ref, group: group, profile: profile)
+        }
         // Domain digests are `sha256:<hex>`; the server wants the bare hex.
-        guard let job = jobs[ref], digest.lowercased() == "sha256:" + job.sha256 else { return }
+        guard let job, digest.lowercased() == "sha256:" + job.sha256 else { return }
         let body = Schemas.DownloadConfirmation(files: [.init(fileId: job.fileID, sha256: job.sha256)])
         _ = try? await api.call { client in
             try await client.confirmDownload(path: .init(id: job.downloadID), headers: .init(idempotencyKey: NeptoneAPI.newIdempotencyKey()), body: .json(body))
@@ -113,9 +127,34 @@ actor ServerDownloadFetcher: DownloadFetcher {
     }
 
     func release(_ ref: MediaRef) async {
-        let id = jobs.removeValue(forKey: ref)?.downloadID ?? downloadIDs.removeValue(forKey: ref)
-        guard let id else { return }
-        downloadIDs[ref] = nil
+        let key = Self.key(ref, group: nil)
+        let id = jobs.removeValue(forKey: ref)?.downloadID ?? downloadIDs[key]
+        downloadIDs[key] = nil
+        var found = id
+        if found == nil { found = await serverDownloadID(kind: Self.kind(ref), item: ref.id) }
+        guard let found else { return }
+        await delete(found)
+    }
+
+    /// Finds a download this device made in an earlier run.
+    private func serverDownloadID(kind: Schemas.DownloadKind, item: String) async -> String? {
+        guard let (output, _) = try? await api.call({ client in try await client.listDownloads(query: .init()) }),
+              case .ok(let ok) = output, let list = try? ok.body.json else { return nil }
+        return list.downloads.first { $0.kind == kind && $0.itemId == item }?.id
+    }
+
+    /// Deletes the group's server download (found by kind and item if this run never made it).
+    func release(group: DownloadGroup) async {
+        let key = Self.key(MediaRef(.music, ""), group: group)
+        let cached = downloadIDs.removeValue(forKey: key)
+        var found = cached
+        if found == nil { found = await serverDownloadID(kind: Self.kind(group), item: group.id) }
+        guard let id = found else { return }
+        jobs = jobs.filter { $0.value.downloadID != id }
+        await delete(id)
+    }
+
+    private func delete(_ id: String) async {
         _ = try? await api.call { client in
             try await client.deleteDownload(path: .init(id: id), headers: .init(idempotencyKey: NeptoneAPI.newIdempotencyKey()))
         }
@@ -123,8 +162,22 @@ actor ServerDownloadFetcher: DownloadFetcher {
 
     private func job(_ ref: MediaRef) -> Job? { jobs[ref] }
 
-    private func prepare(_ ref: MediaRef, profile: AudioProfile) async throws -> Job {
-        let request = Schemas.DownloadRequest(items: [.init(kind: Self.kind(ref), id: ref.id, profile: Self.profile(profile))])
+    static func kind(_ group: DownloadGroup) -> Schemas.DownloadKind {
+        switch group.kind {
+        case .book: .book
+        case .album: .album
+        case .playlist: .playlist
+        }
+    }
+
+    /// The server download an item's file comes from: its group's, or its own.
+    private static func key(_ ref: MediaRef, group: DownloadGroup?) -> String {
+        group.map { "\($0.kind.rawValue):\($0.id)" } ?? "\(ref.kind.rawValue):\(ref.id)"
+    }
+
+    private func prepare(_ ref: MediaRef, group: DownloadGroup?, profile: AudioProfile) async throws -> Job {
+        let item = Schemas.DownloadItemRequest(kind: group.map(Self.kind) ?? Self.kind(ref), id: group?.id ?? ref.id, profile: Self.profile(profile))
+        let request = Schemas.DownloadRequest(items: [item])
         let (output, capture) = try await api.call { client in
             try await client.createDownloads(headers: .init(idempotencyKey: NeptoneAPI.newIdempotencyKey()), body: .json(request))
         }
@@ -132,10 +185,11 @@ actor ServerDownloadFetcher: DownloadFetcher {
             if [400, 409, 422].contains(capture.status) { throw ServerDownloadError.rejected(capture.status) }
             throw NeptoneAPI.failure(capture)
         }
-        downloadIDs[ref] = download.id
+        downloadIDs[Self.key(ref, group: group)] = download.id
+        let fileItem = group == nil ? nil : ref.id
         var polls = 0
         while true {
-            if let job = try Self.job(from: download) { return job }
+            if let job = try Self.job(from: download, item: fileItem) { return job }
             polls += 1
             guard polls <= maxPolls else { throw ServerDownloadError.notReady }
             try Task.checkCancellation()
@@ -158,15 +212,28 @@ actor ServerDownloadFetcher: DownloadFetcher {
         }
     }
 
-    /// The ready file, nil while it's still being prepared.
-    static func job(from download: Schemas.Download) throws -> Job? {
+    /// The ready file, nil while it's still being prepared. `item` picks one file of a
+    /// group download (a book track, an album or playlist track); each file is fetched as
+    /// soon as it's ready, without waiting for the rest.
+    static func job(from download: Schemas.Download, item: String? = nil) throws -> Job? {
         switch download.state {
-        case .failed: throw ServerDownloadError.failed(download.failureCode)
         case .stale: throw ServerDownloadError.stale
-        case .queued, .transcoding, .ready, ._unknown: break
+        case .failed where item == nil: throw ServerDownloadError.failed(download.failureCode)
+        case .failed, .queued, .transcoding, .ready, ._unknown: break
         }
-        guard download.filesTotal <= 1 else { throw ServerDownloadError.multiFileBook }
-        guard let file = download.files.first else { return nil }
+        let file: Schemas.DownloadFile
+        if let item {
+            guard let match = download.files.first(where: { $0.itemId == item }) else {
+                // Not in this snapshot (the playlist changed): ask for a fresh one.
+                if download.files.count == download.filesTotal { throw ServerDownloadError.stale }
+                return nil
+            }
+            file = match
+        } else {
+            guard download.filesTotal <= 1 else { throw ServerDownloadError.multiFileBook }
+            guard let first = download.files.first else { return nil }
+            file = first
+        }
         switch file.state {
         case .failed: throw ServerDownloadError.failed(file.failureCode)
         case .stale: throw ServerDownloadError.stale

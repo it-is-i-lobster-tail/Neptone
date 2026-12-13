@@ -44,9 +44,26 @@ final class DownloadsModel {
     }
 
     func download(_ item: MediaItem) {
-        let request = DownloadRequest(ref: item.ref, title: item.title, audioVersion: item.audioVersion, expectedDigest: nil)
         let repository = repository
+        let request = Self.request(for: item)
         Task { try? await repository?.enqueue(request) }
+    }
+
+    /// A multi-file book is requested as the server's `book` download with one part per file.
+    static func request(for item: MediaItem, group: DownloadGroup? = nil) -> DownloadRequest {
+        var request = DownloadRequest(ref: item.ref, title: item.title, audioVersion: item.audioVersion, expectedDigest: nil, group: group)
+        if item.isMultiTrack {
+            request.parts = item.tracks.map { DownloadPart(id: $0.id, audioVersion: $0.audioVersion) }
+        }
+        return request
+    }
+
+    /// An album or playlist: the server expands it (`album` / `playlist` downloads) and each
+    /// track keeps its own record, progress and Remove.
+    func download(_ items: [MediaItem], as group: DownloadGroup) {
+        let repository = repository
+        let requests = items.filter { $0.kind == .music }.map { Self.request(for: $0, group: group) }
+        Task { await repository?.enqueue(requests) }
     }
 
     func pause(_ ref: MediaRef) { perform { await $0.pause(ref) } }

@@ -76,7 +76,7 @@ actor DownloadManager: DownloadsRepository {
         if !keyring.hasMasterKey() {
             // The Keychain lost the master key (reset, restore to another device…): whatever
             // is on disk can never be decrypted again.
-            for record in allRecords() where record.receivedBytes > 0 || record.state == .completed {
+            for record in allRecords() where record.partCount == 0 && (record.receivedBytes > 0 || record.state == .completed) {
                 markUnreadable(record)
             }
         }
@@ -96,13 +96,19 @@ actor DownloadManager: DownloadsRepository {
 
     // MARK: DownloadsRepository
 
-    func downloads() -> [DownloadRecord] { allRecords() }
+    /// Everything the listener asked for; a multi-file book is one record (its parts are not listed).
+    func downloads() -> [DownloadRecord] { allRecords().filter { !$0.isBookPart } }
     nonisolated func updates() -> AsyncStream<Void> { broadcaster.stream() }
 
     func enqueue(_ request: DownloadRequest) throws {
         start()
         if let existing = record(request.ref) {
-            guard existing.audioVersion != request.audioVersion else {
+            guard existing.audioVersion != request.audioVersion || existing.partCount != request.parts.count else {
+                if var updated = record(request.ref), request.group != nil, updated.group != request.group, !updated.isBookPart {
+                    // Same file, now (also) part of a newer album or playlist download.
+                    updated.group = request.group
+                    save(updated)
+                }
                 if existing.state == .failed || existing.state == .paused { resume(request.ref) }
                 return
             }
@@ -112,18 +118,35 @@ actor DownloadManager: DownloadsRepository {
         let settings = settings()
         let status = network.current()
         let now = clock.now()
-        let record = DownloadRecord(
-            ref: request.ref, title: request.title,
-            profile: settings.profile(for: request.ref.kind, onCellular: status.isExpensive && !settings.wifiOnly),
-            state: .queued, audioVersion: request.audioVersion, expectedDigest: request.expectedDigest,
-            totalBytes: nil, receivedBytes: 0, contentType: nil, fileName: UUID().uuidString.lowercased() + ".npte",
-            attempts: 0, failureReason: nil, createdAt: now, updatedAt: now
-        )
-        save(record)
+        let profile = settings.profile(for: request.ref.kind, onCellular: status.isExpensive && !settings.wifiOnly)
+        func newRecord(_ ref: MediaRef, audioVersion: AudioVersion, group: DownloadGroup?, partCount: Int = 0) -> DownloadRecord {
+            DownloadRecord(
+                ref: ref, title: request.title, profile: profile,
+                state: .queued, audioVersion: audioVersion, expectedDigest: partCount > 0 ? nil : request.expectedDigest,
+                totalBytes: nil, receivedBytes: 0, contentType: nil,
+                fileName: partCount > 0 ? "" : UUID().uuidString.lowercased() + ".npte",
+                attempts: 0, failureReason: nil, createdAt: now, updatedAt: now, group: group, partCount: partCount
+            )
+        }
+        if request.parts.isEmpty {
+            save(newRecord(request.ref, audioVersion: request.audioVersion, group: request.group))
+        } else {
+            let group = DownloadGroup(kind: .book, id: request.ref.id)
+            for part in request.parts {
+                let ref = MediaRef(request.ref.kind, part.id)
+                if let stale = record(ref) { remove(stale) }
+                save(newRecord(ref, audioVersion: part.audioVersion, group: group), mirror: false)
+            }
+            save(newRecord(request.ref, audioVersion: request.audioVersion, group: group, partCount: request.parts.count))
+        }
         schedule()
     }
 
     func pause(_ ref: MediaRef) {
+        if let book = record(ref), book.partCount > 0 {
+            parts(of: book).forEach { pause($0.ref) }
+            return
+        }
         guard var record = record(ref), record.state != .completed else { return }
         tasks.removeValue(forKey: ref)?.cancel()
         record.state = .paused
@@ -132,6 +155,10 @@ actor DownloadManager: DownloadsRepository {
     }
 
     func resume(_ ref: MediaRef) {
+        if let book = record(ref), book.partCount > 0 {
+            parts(of: book).forEach { resume($0.ref) }
+            return
+        }
         guard var record = record(ref), [.paused, .failed, .waitingForStorage, .waitingForWiFi].contains(record.state) else { return }
         record.state = .queued
         record.failureReason = nil
@@ -145,13 +172,68 @@ actor DownloadManager: DownloadsRepository {
         remove(record)
         schedule(retryStorage: true)
         let fetcher = fetcher
-        Task { await fetcher.release(ref) }
+        if record.partCount > 0, let group = record.group {
+            Task { await fetcher.release(group: group) }
+        } else {
+            Task { await fetcher.release(ref) }
+        }
+    }
+
+    /// A downloaded playlist changed on the server: its download is a snapshot, so ask for
+    /// the new one. Tracks that stayed keep their verified files (confirmed into the new
+    /// snapshot); new tracks are fetched; tracks that left the playlist are removed unless
+    /// something else still wants them.
+    func refreshPlaylist(_ playlist: Playlist, tracks: [DownloadRequest]) {
+        let records = allRecords().filter { $0.group?.kind == .playlist && $0.group?.id == playlist.id }
+        guard let old = records.first?.group, old.revision != playlist.revision else { return }
+        let group = DownloadGroup(kind: .playlist, id: playlist.id, revision: playlist.revision)
+        let wanted = Set(tracks.map(\.ref))
+        for record in records where !wanted.contains(record.ref) { remove(record) }
+        for var request in tracks {
+            request.group = group
+            try? enqueue(request)
+        }
+        let kept = allRecords().filter { $0.group == group && $0.state == .completed }
+        let fetcher = fetcher
+        Task {
+            await fetcher.release(group: old)
+            for record in kept {
+                guard let digest = record.expectedDigest else { continue }
+                await fetcher.confirm(record.ref, group: group, profile: record.profile, digest: digest)
+            }
+        }
     }
 
     /// Albums and playlists are downloaded as their tracks, each with its own record.
     func enqueue(_ requests: [DownloadRequest]) {
         for request in requests { try? enqueue(request) }
     }
+
+    /// Removes every download and tells the server, keeping the master key (unlike `eraseAll`).
+    func removeAll() {
+        let records = allRecords()
+        let groups = Set(records.compactMap { record -> DownloadGroup? in
+            guard var group = record.group else { return nil }
+            group.revision = nil
+            return group
+        })
+        let singles = records.filter { $0.group == nil }.map(\.ref)
+        tasks.values.forEach { $0.cancel() }
+        tasks.removeAll()
+        for record in records where record.partCount == 0 {
+            try? FileManager.default.removeItem(at: fileURL(record.fileName))
+        }
+        _ = try? database.writer.write { db in try DownloadRow.deleteAll(db) }
+        broadcaster.send()
+        let fetcher = fetcher
+        Task {
+            for group in groups { await fetcher.release(group: group) }
+            for ref in singles { await fetcher.release(ref) }
+        }
+    }
+
+    /// Any record, including the parts of a multi-file book.
+    func downloadRecord(_ ref: MediaRef) -> DownloadRecord? { record(ref) }
 
     func settings() -> DownloadSettings {
         (try? database.codable(DownloadSettings.self, for: .downloadSettings)) ?? DownloadSettings()
@@ -184,7 +266,7 @@ actor DownloadManager: DownloadsRepository {
     /// The encrypted file for a finished download, if the offline rule allows playing it and
     /// the file can actually be decrypted on this device.
     func playableFile(for ref: MediaRef) -> URL? {
-        guard let record = record(ref), record.state == .completed,
+        guard let record = record(ref), record.state == .completed, record.partCount == 0,
               case .available = offlineAvailability() else { return nil }
         let url = fileURL(record.fileName)
         guard FileManager.default.fileExists(atPath: url.path) else {
@@ -208,6 +290,10 @@ actor DownloadManager: DownloadsRepository {
     func purge(_ refs: Set<MediaRef>) {
         for ref in refs {
             if let record = record(ref) { remove(record) }
+            // Parts of a book the server withdrew go with it.
+            for part in allRecords() where part.isBookPart && part.group?.id == ref.id && ref.kind == part.ref.kind {
+                remove(part)
+            }
         }
         schedule(retryStorage: true)
     }
@@ -264,7 +350,7 @@ actor DownloadManager: DownloadsRepository {
                 save(records[index])
             }
         }
-        for var record in records where record.state == .queued || record.state == .waitingForWiFi {
+        for var record in records where record.partCount == 0 && (record.state == .queued || record.state == .waitingForWiFi) {
             guard tasks[record.ref] == nil else { continue }
             guard status.isReachable else { continue }
             if settings.wifiOnly && status.isExpensive {
@@ -316,7 +402,7 @@ actor DownloadManager: DownloadsRepository {
             record.state = .downloading
             save(record)
 
-            let info = try await fetcher.contentInfo(for: ref, profile: record.profile)
+            let info = try await fetcher.contentInfo(for: ref, group: record.group, profile: record.profile)
             try Task.checkCancellation()
             guard let current = self.record(ref) else { return }
             record = current
@@ -363,7 +449,7 @@ actor DownloadManager: DownloadsRepository {
             // after the last byte) goes straight to verification: appending to it would break it.
             if !writer.isFinalized {
                 var unsynced: Int64 = 0
-                for try await data in fetcher.bytes(for: ref, profile: record.profile, from: writer.durableLength, length: info.length) {
+                for try await data in fetcher.bytes(for: ref, group: record.group, profile: record.profile, from: writer.durableLength, length: info.length) {
                     try Task.checkCancellation()
                     try writer.append(data)
                     unsynced += Int64(data.count)
@@ -398,7 +484,7 @@ actor DownloadManager: DownloadsRepository {
             }
             save(record)
             if record.state == .completed {
-                await fetcher.confirm(ref, profile: record.profile, digest: digest)
+                await fetcher.confirm(ref, group: record.group, profile: record.profile, digest: digest)
             }
         } catch is CancellationError {
             // pause / cancel / Wi-Fi hold already recorded the new state.
@@ -415,7 +501,7 @@ actor DownloadManager: DownloadsRepository {
     }
 
     private func storageBlock(for record: DownloadRecord, total: Int64) -> String? {
-        let others = allRecords().filter { $0.ref != record.ref }
+        let others = allRecords().filter { $0.ref != record.ref && $0.partCount == 0 }
             .reduce(Int64(0)) { $0 + ($1.totalBytes ?? $1.receivedBytes) }
         if let cap = settings().storageCapBytes, others + total > cap {
             return "Downloads have reached the storage limit."
@@ -451,17 +537,59 @@ actor DownloadManager: DownloadsRepository {
         }
     }
 
-    private func save(_ record: DownloadRecord) {
+    private func save(_ record: DownloadRecord, mirror: Bool = true) {
         var record = record
         record.updatedAt = clock.now()
         let row = DownloadRow(record)
         _ = try? database.writer.write { db in try row.save(db) }
+        if mirror, record.isBookPart, let id = record.group?.id { mirrorBook(MediaRef(record.ref.kind, id)) }
         broadcaster.send()
+    }
+
+    private func parts(of book: DownloadRecord) -> [DownloadRecord] {
+        allRecords().filter { $0.isBookPart && $0.group?.id == book.ref.id && $0.ref.kind == book.ref.kind }
+    }
+
+    /// A multi-file book is complete only when every part verified; otherwise it shows the
+    /// state that needs attention first.
+    private func mirrorBook(_ ref: MediaRef) {
+        guard var book = record(ref), book.partCount > 0 else { return }
+        let parts = parts(of: book)
+        let states = parts.map(\.state)
+        let state: DownloadState
+        if parts.count == book.partCount, states.allSatisfy({ $0 == .completed }) {
+            state = .completed
+        } else if states.contains(.failed) {
+            state = .failed
+        } else if states.contains(.waitingForStorage) {
+            state = .waitingForStorage
+        } else if states.contains(.waitingForWiFi) {
+            state = .waitingForWiFi
+        } else if states.contains(.downloading) || states.contains(.verifying) {
+            state = .downloading
+        } else if !states.isEmpty, states.allSatisfy({ $0 == .paused || $0 == .completed }), states.contains(.paused) {
+            state = .paused
+        } else {
+            state = .queued
+        }
+        book.state = state
+        book.failureReason = parts.first { $0.state == .failed || $0.state == .waitingForStorage }?.failureReason
+        book.receivedBytes = parts.reduce(0) { $0 + $1.receivedBytes }
+        let totals = parts.compactMap(\.totalBytes)
+        book.totalBytes = totals.count == parts.count ? totals.reduce(0, +) : nil
+        book.contentType = parts.first?.contentType
+        book.updatedAt = clock.now()
+        let row = DownloadRow(book)
+        _ = try? database.writer.write { db in try row.save(db) }
     }
 
     private func remove(_ record: DownloadRecord) {
         tasks.removeValue(forKey: record.ref)?.cancel()
-        try? FileManager.default.removeItem(at: fileURL(record.fileName))
+        if record.partCount > 0 {
+            for part in parts(of: record) { remove(part) }
+        } else {
+            try? FileManager.default.removeItem(at: fileURL(record.fileName))
+        }
         _ = try? database.writer.write { db in
             try DownloadRow.deleteOne(db, key: ["kind": record.ref.kind.rawValue, "itemID": record.ref.id])
         }
@@ -486,7 +614,7 @@ actor DownloadManager: DownloadsRepository {
     }
 
     private func removeOrphanedFiles() {
-        let known = Set(allRecords().map(\.fileName))
+        let known = Set(allRecords().map(\.fileName).filter { !$0.isEmpty })
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
         for file in files where !known.contains(file.lastPathComponent) {
             try? FileManager.default.removeItem(at: file)

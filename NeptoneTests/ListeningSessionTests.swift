@@ -19,8 +19,9 @@ struct ListeningSessionTests {
         session.library.first { $0.id == id }!
     }
 
+    /// Waits until the engine plays `item` (for a multi-track book, any of its files).
     func waitForEngine(_ item: MediaItem) async {
-        _ = await waitUntil { engine.currentItem?.ref == item.ref }
+        _ = await waitUntil { engine.currentItem?.ref == item.ref || item.tracks.contains { MediaRef(item.kind, $0.id) == engine.currentItem?.ref } }
     }
 
     @Test func libraryComesFromRepositories() async {
@@ -33,7 +34,7 @@ struct ListeningSessionTests {
         #expect(session.audiobookToResume?.id == MockCatalog.nightOrchardID)
     }
 
-    @Test func playResumesSavedPositionAndOpensPlayer() async {
+    @Test func playResumesSavedPositionAndOpensPlayer() async throws {
         var opened = 0
         let session = await makeSession { opened += 1 }
         let book = item(MockCatalog.nightOrchardID, in: session)
@@ -43,7 +44,9 @@ struct ListeningSessionTests {
         #expect(opened == 1)
         #expect(session.isPlaying)
         #expect(session.position == 9_240)
-        #expect(engine.currentTime == 9_240)
+        let (index, offset) = try #require(book.trackPosition(at: 9_240))
+        #expect(engine.currentItem?.ref == MediaRef(.audiobooks, book.tracks[index].id), "a multi-file book plays the file holding the position")
+        #expect(engine.currentTime == offset)
         #expect(session.currentChapter?.title == "Light in the Orchard")
     }
 

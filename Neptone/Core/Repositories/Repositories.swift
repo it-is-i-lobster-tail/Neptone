@@ -91,4 +91,14 @@ protocol DownloadsRepository: Sendable {
     func settings() async -> DownloadSettings
     func updateSettings(_ settings: DownloadSettings) async
     func offlineAvailability() async -> OfflineAvailability
+    /// Several items at once (an album or playlist).
+    func enqueue(_ requests: [DownloadRequest]) async
+    /// Erases every download (Settings → Storage → Remove All Downloads).
+    func removeAll() async
+}
+
+extension DownloadsRepository {
+    func enqueue(_ requests: [DownloadRequest]) async {
+        for request in requests { try? await enqueue(request) }
+    }
 }

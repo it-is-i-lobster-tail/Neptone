@@ -33,7 +33,8 @@ actor StreamingProfileSelector {
         let target = await streamRef(for: ref)
         let quality = quality().quality(onCellular: network.current().isExpensive)
         guard quality != .original else { return (target, .original) }
-        let profiles = await offeredProfiles(for: target, bookID: ref.kind == .audiobooks ? ref.id : nil)
+        let bookID = ref.kind == .audiobooks ? await self.bookID(containing: target.id) ?? ref.id : nil
+        let profiles = await offeredProfiles(for: target, bookID: bookID)
         guard !profiles.isEmpty else { return (target, .original) }
         return (target, quality.resolve(for: ref.kind, offered: profiles))
     }
@@ -43,6 +44,14 @@ actor StreamingProfileSelector {
         let book = try? await database.writer.read { db in try Book.fetchOne(db, key: ref.id) }
         guard let track = book?.tracks.first else { return ref }
         return MediaRef(.audiobooks, track.id)
+    }
+
+    /// A multi-track book plays its files by track id; representations are listed per book.
+    private func bookID(containing trackID: String) async -> String? {
+        try? await database.writer.read { db in
+            try Book.filter(sql: "tracks LIKE ?", arguments: ["%\"" + trackID + "\"%"]).fetchAll(db)
+                .first { $0.tracks.contains { $0.id == trackID } }?.id
+        }
     }
 
     private func offeredProfiles(for ref: MediaRef, bookID: String?) async -> [AudioProfile] {

@@ -29,6 +29,9 @@ final class ListeningSession {
     @ObservationIgnored private let listening: any ListeningStateRepository
     @ObservationIgnored private let showPlayer: () -> Void
     @ObservationIgnored private var loadGeneration = 0
+    /// For a multi-track book: the file the engine is playing. Positions stay on the book's
+    /// timeline; engine times are offsets into this track.
+    @ObservationIgnored private var trackIndex: Int?
     /// Lock screen, remote commands and interruptions. Attached by the app; nil in tests.
     @ObservationIgnored var systemIntegration: SystemPlaybackIntegration? {
         didSet { publishNowPlaying() }
@@ -132,7 +135,7 @@ final class ListeningSession {
         }
         if isPlaying {
             pause()
-        } else if currentPosition >= currentItem.duration || engine.currentItem?.ref != currentItem.ref {
+        } else if currentPosition >= currentItem.duration || engine.currentItem?.ref != engineRef {
             start(currentItem, at: resumePosition(for: currentItem))
         } else {
             isPlaying = true
@@ -158,7 +161,15 @@ final class ListeningSession {
         guard let currentItem, time.isFinite else { return }
         currentPosition = min(max(0, time), currentItem.duration)
         libraryModel.applyLocalProgress(currentItem.ref, position: currentPosition, isFinished: false)
-        engine.seek(to: currentPosition)
+        if let (index, offset) = currentItem.trackPosition(at: currentPosition) {
+            if index == trackIndex, engine.currentItem?.ref == engineRef {
+                engine.seek(to: offset)
+            } else {
+                loadTrack(index, of: currentItem, at: offset)
+            }
+        } else {
+            engine.seek(to: currentPosition)
+        }
         reporter.record(currentItem.ref, position: currentPosition, duration: currentItem.duration, force: true)
         publishNowPlaying()
     }
@@ -314,11 +325,11 @@ final class ListeningSession {
         }
         switch event {
         case .time(let ref, let time):
-            guard let currentItem, ref == currentItem.ref else { return }
+            guard let currentItem, ref == engineRef else { return }
             let previous = currentPosition
-            currentPosition = min(time, currentItem.duration)
+            currentPosition = min(bookTime(time), currentItem.duration)
             advanceSleepTimer(from: previous, to: currentPosition)
-            reporter.record(ref, position: currentPosition, duration: currentItem.duration, force: false)
+            reporter.record(currentItem.ref, position: currentPosition, duration: currentItem.duration, force: false)
         case .status(let status):
             switch status {
             case .playing: isPlaying = true
@@ -326,7 +337,12 @@ final class ListeningSession {
             case .loading: break
             }
         case .finished(let ref):
-            guard let currentItem, ref == currentItem.ref else { return }
+            guard let currentItem, ref == engineRef else { return }
+            if let index = trackIndex, index + 1 < currentItem.tracks.count {
+                // The next file wasn't prepared in time: continue there (not gapless).
+                loadTrack(index + 1, of: currentItem, at: 0)
+                return
+            }
             finish(currentItem)
             if sleepTimer == .endOfItem {
                 setSleepTimer(nil)
@@ -337,6 +353,14 @@ final class ListeningSession {
                 playNext()
             }
         case .advanced(let from, let to):
+            if let currentItem, let index = trackIndex, from == engineRef {
+                // Gapless hand-off to the book's next file: same book, same position.
+                guard index + 1 < currentItem.tracks.count, to.id == currentItem.tracks[index + 1].id else { return }
+                trackIndex = index + 1
+                currentPosition = currentItem.tracks[index + 1].start
+                prepareGaplessNext()
+                return
+            }
             guard let currentItem, from == currentItem.ref, let next = queue.first, next.ref == to else { return }
             finish(currentItem)
             queue.removeFirst()
@@ -349,7 +373,7 @@ final class ListeningSession {
             if sleepTimer == .endOfItem { sleepTimerFired() }
             if sleepTimer == .endOfChapter { setSleepTimer(nil) }
         case .failed(let ref, _):
-            guard ref == currentItem?.ref else { return }
+            guard ref == engineRef else { return }
             isPlaying = false
         }
     }
@@ -378,6 +402,7 @@ final class ListeningSession {
         }
         currentItem = item
         currentPosition = time
+        trackIndex = nil
         isPlaying = true
         libraryModel.applyLocalProgress(item.ref, position: time, isFinished: false)
         libraryModel.noteListened(to: item)
@@ -385,6 +410,10 @@ final class ListeningSession {
         queueDidChange()
         publishNowPlaying()
 
+        if let (index, offset) = item.trackPosition(at: time) {
+            loadTrack(index, of: item, at: offset)
+            return
+        }
         loadGeneration += 1
         let generation = loadGeneration
         let sources = sources
@@ -398,9 +427,70 @@ final class ListeningSession {
         }
     }
 
+    // MARK: Multi-track books
+
+    /// What the engine should be playing for `currentItem`: a book's current file, or the item.
+    private var engineRef: MediaRef? {
+        guard let currentItem else { return nil }
+        if let trackIndex, currentItem.isMultiTrack, currentItem.tracks.indices.contains(trackIndex) {
+            return MediaRef(currentItem.kind, currentItem.tracks[trackIndex].id)
+        }
+        return currentItem.ref
+    }
+
+    /// An engine time (an offset into the current file) on the book's timeline.
+    private func bookTime(_ time: TimeInterval) -> TimeInterval {
+        guard let currentItem, let trackIndex, currentItem.isMultiTrack else { return time }
+        return currentItem.tracks[trackIndex].start + time
+    }
+
+    private func loadTrack(_ index: Int, of item: MediaItem, at offset: TimeInterval) {
+        trackIndex = index
+        loadGeneration += 1
+        let generation = loadGeneration
+        let sources = sources
+        let ref = MediaRef(item.kind, item.tracks[index].id)
+        Task {
+            let source = await sources.source(for: ref)
+            guard generation == self.loadGeneration, self.currentItem?.id == item.id, self.trackIndex == index else { return }
+            self.engine.setRate(self.playbackRate)
+            self.engine.load(self.trackItem(index, of: item, source: source), at: offset, autoplay: self.isPlaying)
+            self.prepareGaplessNext()
+        }
+    }
+
+    private func trackItem(_ index: Int, of item: MediaItem, source: PlayableSource) -> PlaybackItem {
+        let track = item.tracks[index]
+        return PlaybackItem(
+            ref: MediaRef(item.kind, track.id),
+            source: source,
+            duration: track.duration,
+            title: item.title,
+            artist: item.creator,
+            album: item.collectionTitle,
+            artwork: item.artwork
+        )
+    }
+
     /// Only consecutive songs are handed to the engine for gapless transitions; spoken audio
     /// always restarts through `start` so it can resume from its saved position.
     private func prepareGaplessNext() {
+        if let currentItem, let index = trackIndex, currentItem.isMultiTrack {
+            // A book's files follow each other without a gap; nothing follows the last one.
+            guard index + 1 < currentItem.tracks.count else {
+                engine.prepareNext(nil)
+                return
+            }
+            let generation = loadGeneration
+            let sources = sources
+            let ref = MediaRef(currentItem.kind, currentItem.tracks[index + 1].id)
+            Task {
+                let source = await sources.source(for: ref)
+                guard generation == self.loadGeneration, self.currentItem?.id == currentItem.id, self.trackIndex == index else { return }
+                self.engine.prepareNext(self.trackItem(index + 1, of: currentItem, source: source))
+            }
+            return
+        }
         guard let currentItem, currentItem.kind == .music, let next = queue.first, next.kind == .music else {
             engine.prepareNext(nil)
             return
@@ -415,7 +505,7 @@ final class ListeningSession {
     }
 
     private func queueDidChange() {
-        if engine.currentItem?.ref == currentItem?.ref {
+        if engine.currentItem?.ref == engineRef, trackIndex == nil {
             prepareGaplessNext()
         }
         let refs = queue.map(\.ref)
@@ -424,12 +514,14 @@ final class ListeningSession {
     }
 
     private func publishNowPlaying() {
-        guard let systemIntegration else { return }
-        guard let item = currentItem else {
-            systemIntegration.update(nil)
-            return
-        }
-        systemIntegration.update(NowPlayingSnapshot(
+        systemIntegration?.update(nowPlaying)
+    }
+
+    /// What the lock screen shows: always the item (a book, never one of its files), with
+    /// the position and duration on the item's timeline.
+    var nowPlaying: NowPlayingSnapshot? {
+        guard let item = currentItem else { return nil }
+        return NowPlayingSnapshot(
             title: item.title,
             artist: item.creator.isEmpty ? item.subtitle : item.creator,
             album: item.collectionTitle,
@@ -441,7 +533,7 @@ final class ListeningSession {
             isPlaying: isPlaying,
             isSpokenAudio: item.kind.isSpokenAudio,
             canGoNext: !queue.isEmpty || (item.kind == .audiobooks && !item.chapters.isEmpty)
-        ))
+        )
     }
 
     private func playbackItem(for item: MediaItem, source: PlayableSource) -> PlaybackItem {

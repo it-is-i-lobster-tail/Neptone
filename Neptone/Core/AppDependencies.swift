@@ -167,11 +167,11 @@ struct AppDependencies: Sendable {
 
     #if DEBUG
     /// A throwaway signed-in store connected to an in-memory NeptoneD (UI tests).
-    static func fakeServer(_ server: FakeNeptoneServer = FakeNeptoneServer()) -> AppDependencies? {
+    static func fakeServer(_ server: FakeNeptoneServer = FakeNeptoneServer(), network: any NetworkMonitoring = SystemNetworkMonitor()) -> AppDependencies? {
         let scratch = FileManager.default.temporaryDirectory.appending(path: "neptone-fake-\(UUID().uuidString)", directoryHint: .isDirectory)
         let secrets = InMemorySecretStore()
         guard let database = try? AppDatabase.inMemory(),
-              let dependencies = try? live(database: database, secrets: secrets, downloadsDirectory: scratch, http: server)
+              let dependencies = try? live(database: database, secrets: secrets, downloadsDirectory: scratch, http: server, network: network)
         else { return nil }
         // After `live`, which clears credentials left by an earlier install of a new store.
         try? secrets.set(Data("fake-credential".utf8), for: StoreAccountRepository.credentialAccount)

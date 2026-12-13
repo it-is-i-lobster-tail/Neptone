@@ -38,6 +38,9 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
 
     func advance(_ seconds: TimeInterval) { now += seconds }
     func setTranscodePolls(_ polls: Int) { transcodePolls = polls }
+    /// The server can't produce this file (its other files are fine).
+    func failDownloadFile(itemID: String) { failedFiles.insert(itemID) }
+    private var failedFiles: Set<String> = []
     func clearRequests() { requests.removeAll() }
 
     // MARK: State
@@ -55,6 +58,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         var polls = 0
         var stale = false
         var confirmed: Date?
+        var confirmedFiles: Set<String> = []
         var files: [(fileID: String, itemID: String, kind: String, mediaVersion: String)]
         var created: Date
     }
@@ -106,6 +110,10 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
     static let bookID = id(0xD1)
     static let bookTrackID = id(0xD2)
     static let longBookID = id(0xD3)
+    /// Three files of 10 s; "Crossing" runs from 6 s in the first file to 4 s into the second,
+    /// "Middle" from there through the whole third file.
+    static let threeFileBookID = id(0xD6)
+    static let threeFileTrackIDs = [id(0xD7), id(0xD8), id(0xD9)]
     static let showID = id(0xE1)
     static let episodeIDs = [id(0xE2), id(0xE3)]
     static let artworkHash = String(repeating: "ab", count: 32)
@@ -123,6 +131,11 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         }
         putBook(Self.bookID, title: "Fake Book", library: "books-main", tracks: [(Self.bookTrackID, 120_000, [("Chapter One", 0, 60_000), ("Chapter Two", 60_000, 120_000)])])
         putBook(Self.longBookID, title: "Two File Book", library: "books-main", tracks: [(Self.id(0xD4), 60_000, []), (Self.id(0xD5), 60_000, [])])
+        putBook(Self.threeFileBookID, title: "Three File Book", library: "books-main", tracks: [
+            (Self.threeFileTrackIDs[0], 10_000, [("Opening", 0, 6_000), ("Crossing", 6_000, 10_000)]),
+            (Self.threeFileTrackIDs[1], 10_000, [("Middle", 4_000, 10_000)]),
+            (Self.threeFileTrackIDs[2], 10_000, []),
+        ])
         putShow(Self.showID, title: "Fake Show", library: "podcasts")
         putEpisode(Self.episodeIDs[0], title: "Episode One", published: "2026-12-01T12:00:00Z")
         putEpisode(Self.episodeIDs[1], title: "Episode Two", published: "2026-12-08T12:00:00Z")
@@ -317,6 +330,13 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
     func favouriteRefs() -> [String] { ensureSeeded(); return favourites.map { "\($0.kind):\($0.id)" } }
     func isFollowing(_ showID: String) -> Bool { ensureSeeded(); return follows.contains(showID) }
     func confirmedDownloads() -> [String] { ensureSeeded(); return downloads.values.filter { $0.confirmed != nil }.map(\.itemID) }
+    /// Item ids (book tracks, album or playlist tracks) of every confirmed file.
+    func confirmedFiles() -> Set<String> {
+        ensureSeeded()
+        return Set(downloads.values.flatMap { job in job.files.filter { job.confirmedFiles.contains($0.fileID) }.map(\.itemID) })
+    }
+    /// `kind:item` of each download request still on the server.
+    func downloadRequests() -> [String] { ensureSeeded(); return downloads.values.map { "\($0.kind):\($0.itemID)" }.sorted() }
     func downloadCount() -> Int { ensureSeeded(); return downloads.count }
     func audioBytes(_ id: String) -> Data? { ensureSeeded(); return audio[id] }
 
@@ -940,6 +960,16 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             case "book":
                 guard let book = books[id], visible(book) else { return problemReply(404, "not_found") }
                 files = bookTracks(id).map { (nextID(), $0["id"] as? String ?? "", "book_track", $0["media_revision"] as? String ?? "") }
+            case "album":
+                let members = tracks.filter { visible($0.value) && (($0.value.json["album"] as? JSON)?["id"] as? String) == id }
+                    .sorted { ($0.value.json["track_number"] as? Int ?? 0) < ($1.value.json["track_number"] as? Int ?? 0) }
+                guard !members.isEmpty else { return problemReply(404, "not_found") }
+                files = members.map { (nextID(), $0.key, "music_track", $0.value.json["audio_version"] as? String ?? "") }
+            case "playlist":
+                // A snapshot of the playlist as it is now.
+                guard let playlist = playlists[id] else { return problemReply(404, "not_found") }
+                let trackIDs = (playlist["entries"] as? [JSON] ?? []).compactMap { $0["track_id"] as? String }
+                files = trackIDs.compactMap { trackID in tracks[trackID].map { (nextID(), trackID, "music_track", $0.json["audio_version"] as? String ?? "") } }
             default:
                 return problemReply(422, "unsupported_kind")
             }
@@ -966,17 +996,19 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         let state = fileState(job)
         let files = job.files.enumerated().map { index, file -> Schemas.DownloadFile in
             let bytes = audio[file.itemID] ?? Data()
-            let ready = state == .ready
+            let failed = failedFiles.contains(file.itemID)
+            let ready = state == .ready && !failed
             return Schemas.DownloadFile(
                 fileId: file.fileID,
                 kind: Schemas.DownloadFile.KindPayload(rawValue: file.kind) ?? .musicTrack,
                 itemId: file.itemID, mediaVersion: file.mediaVersion, ordinal: index,
                 profile: Schemas.Profile(rawValue: job.profile) ?? .original,
-                codec: "mp3", container: "mp3", mimeType: "audio/mpeg", bitrateKbps: 128, state: state,
+                codec: "mp3", container: "mp3", mimeType: "audio/mpeg", bitrateKbps: 128, state: failed ? .failed : state,
                 estimatedBytes: Int64(bytes.count), bytes: ready ? Int64(bytes.count) : nil,
                 sha256: ready ? Self.sha256(bytes) : nil,
                 url: "/v1/me/downloads/\(job.id)/files/\(file.fileID)",
-                confirmedAt: job.confirmed
+                confirmedAt: job.confirmedFiles.contains(file.fileID) ? job.confirmed : nil,
+                failureCode: failed ? "transcode_failed" : nil
             )
         }
         return Schemas.Download(
@@ -1015,6 +1047,9 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             else { return problemReply(409, "sha256_mismatch") }
         }
         job.confirmed = now
+        for confirmation in confirmations {
+            if let fileID = confirmation["file_id"] as? String { job.confirmedFiles.insert(fileID) }
+        }
         job.revision = nextRevision()
         downloads[id] = job
         return encoded(download(job), etag: job.revision)

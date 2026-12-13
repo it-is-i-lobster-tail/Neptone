@@ -118,6 +118,36 @@ struct DownloadRequest: Hashable, Sendable {
     var audioVersion: AudioVersion
     /// SHA-256 of the plaintext as published by the server, if known up front.
     var expectedDigest: String?
+    /// The server download this item is part of: an album or playlist the server expands, or
+    /// the book a part belongs to. nil asks for the item on its own.
+    var group: DownloadGroup? = nil
+    /// The files of a book with several tracks. Each becomes its own (hidden) record; the
+    /// book's record shows their combined state and is only complete when every part is.
+    var parts: [DownloadPart] = []
+}
+
+/// One file of a multi-file book download.
+struct DownloadPart: Hashable, Sendable {
+    /// The book track's id (its playable ref is `MediaRef(.audiobooks, id)`).
+    var id: String
+    var audioVersion: AudioVersion
+}
+
+/// A server download that expands to several files (`POST /me/downloads` kinds `book`,
+/// `album`, `playlist`). A playlist download is a snapshot of the playlist at `revision`.
+struct DownloadGroup: Hashable, Sendable, Codable {
+    enum Kind: String, Hashable, Sendable, Codable {
+        case book
+        case album
+        case playlist
+    }
+
+    var kind: Kind
+    var id: String
+    var revision: Revision?
+
+    /// Same server item, whatever the revision.
+    func isSameItem(as other: DownloadGroup?) -> Bool { other?.kind == kind && other?.id == id }
 }
 
 struct DownloadRecord: Identifiable, Hashable, Sendable, Codable {
@@ -136,8 +166,14 @@ struct DownloadRecord: Identifiable, Hashable, Sendable, Codable {
     var failureReason: String?
     var createdAt: Date
     var updatedAt: Date
+    var group: DownloadGroup? = nil
+    /// > 0 for a multi-file book: the record has no file of its own and mirrors its parts.
+    var partCount = 0
 
     var id: MediaRef { ref }
+
+    /// A file of a multi-file book: kept out of the downloads list, which shows the book.
+    var isBookPart: Bool { group?.kind == .book && group?.id != ref.id }
 
     var fractionCompleted: Double {
         guard let totalBytes, totalBytes > 0 else { return 0 }

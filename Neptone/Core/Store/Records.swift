@@ -13,6 +13,7 @@ extension AudioProfile: DatabaseValueConvertible {
     }
 }
 extension DownloadState: DatabaseValueConvertible {}
+extension DownloadGroup.Kind: DatabaseValueConvertible {}
 
 extension Artist: FetchableRecord, PersistableRecord { static let databaseTableName = "artist" }
 extension Album: FetchableRecord, PersistableRecord { static let databaseTableName = "album" }
@@ -77,6 +78,10 @@ struct DownloadRow: Codable, FetchableRecord, PersistableRecord {
     var failureReason: String?
     var createdAt: Date
     var updatedAt: Date
+    var groupKind: DownloadGroup.Kind?
+    var groupID: String?
+    var groupRevision: String?
+    var partCount: Int
 
     init(_ record: DownloadRecord) {
         kind = record.ref.kind
@@ -94,13 +99,19 @@ struct DownloadRow: Codable, FetchableRecord, PersistableRecord {
         failureReason = record.failureReason
         createdAt = record.createdAt
         updatedAt = record.updatedAt
+        groupKind = record.group?.kind
+        groupID = record.group?.id
+        groupRevision = record.group?.revision
+        partCount = record.partCount
     }
 
     var record: DownloadRecord {
         DownloadRecord(ref: MediaRef(kind, itemID), title: title, profile: profile, state: state,
                        audioVersion: audioVersion, expectedDigest: expectedDigest, totalBytes: totalBytes,
                        receivedBytes: receivedBytes, contentType: contentType, fileName: fileName,
-                       attempts: attempts, failureReason: failureReason, createdAt: createdAt, updatedAt: updatedAt)
+                       attempts: attempts, failureReason: failureReason, createdAt: createdAt, updatedAt: updatedAt,
+                       group: groupKind.flatMap { kind in groupID.map { DownloadGroup(kind: kind, id: $0, revision: groupRevision) } },
+                       partCount: partCount)
     }
 }
 

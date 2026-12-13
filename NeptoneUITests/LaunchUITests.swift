@@ -279,7 +279,7 @@ final class FakeServerUITests: XCTestCase {
         XCTAssertTrue(episode.waitForExistence(timeout: 10), "episodes come from the list routes")
 
         app.tabBars.buttons["Audiobooks"].tap()
-        let author = app.buttons["Fake Author, 2 books"].firstMatch
+        let author = app.buttons["Fake Author, 3 books"].firstMatch
         XCTAssertTrue(author.waitForExistence(timeout: 10), "books come from their list route")
         author.tap()
         let book = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "Fake Book")).firstMatch

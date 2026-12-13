@@ -106,7 +106,7 @@ final class AppDatabase: Sendable {
 
     // MARK: Migrations
 
-    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract"]
+    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups"]
 
     /// Migrations are append-only. Never edit a shipped migration; add a new one.
     static var migrator: DatabaseMigrator {
@@ -286,6 +286,15 @@ final class AppDatabase: Sendable {
                 t.column("createdAt", .datetime).notNull()
             }
             try db.execute(sql: "DELETE FROM keyValue WHERE key = 'syncCursor'")
+        }
+
+        migrator.registerMigration("v4-download-groups") { db in
+            try db.alter(table: "download") { t in
+                t.add(column: "groupKind", .text)
+                t.add(column: "groupID", .text)
+                t.add(column: "groupRevision", .text)
+                t.add(column: "partCount", .integer).notNull().defaults(to: 0)
+            }
         }
 
         return migrator

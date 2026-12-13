@@ -47,8 +47,22 @@ struct MediaItem: Identifiable, Hashable {
     var releaseOrder: Int = 0
     var isNew: Bool = false
     var audioVersion: AudioVersion = ""
+    /// A book's files, in order, on the book's timeline. A book with more than one plays as
+    /// a sequence of tracks with one continuous position.
+    var tracks: [BookTrack] = []
 
     var ref: MediaRef { MediaRef(kind, id) }
+
+    /// Plays (and downloads) as several files.
+    var isMultiTrack: Bool { kind == .audiobooks && tracks.count > 1 }
+
+    /// The track holding a book position, and the offset into it.
+    func trackPosition(at position: TimeInterval) -> (index: Int, offset: TimeInterval)? {
+        guard isMultiTrack else { return nil }
+        let index = tracks.lastIndex { $0.start <= position + 0.000_5 } ?? 0
+        let track = tracks[index]
+        return (index, min(max(0, position - track.start), track.duration))
+    }
 }
 
 extension MediaItem {
@@ -103,7 +117,8 @@ extension MediaItem {
             number: book.series?.position ?? 0,
             releaseOrder: book.releaseOrder,
             isNew: book.isNew,
-            audioVersion: book.audioVersion
+            audioVersion: book.audioVersion,
+            tracks: book.tracks
         )
     }
 }
