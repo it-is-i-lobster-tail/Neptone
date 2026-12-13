@@ -20,6 +20,9 @@ actor Transport {
         case accountDisabled
         /// A renewed certificate is in use.
         case renewed(notAfter: Date)
+        /// The server holds a pending renewal for a key this device never had: the device key
+        /// was probably copied. The operator should revoke the device; it must re-enroll.
+        case renewalConflict
     }
 
     struct Request: Sendable {
@@ -57,6 +60,8 @@ actor Transport {
     /// Test hook: dial this address instead of `api_address` / `enroll_address` (TLS names and
     /// pins are unchanged). Always nil in release builds.
     let connectOverride: String?
+    /// Pause before retrying a redeem whose connection failed.
+    let retryDelay: Duration
     private let broadcaster = Broadcaster<Event>()
 
     /// Per-launch secret for the loopback proxy (never persisted).
@@ -74,8 +79,10 @@ actor Transport {
         keys: any DeviceKeyFactory = SystemDeviceKeyFactory(),
         http: any LoopbackHTTP = URLSessionLoopback(),
         connectOverride: String? = nil,
+        retryDelay: Duration = .milliseconds(1_500),
         now: @escaping @Sendable () -> Date = Date.init
     ) {
+        self.retryDelay = retryDelay
         self.engine = engine
         self.store = CredentialStore(secrets: secrets)
         self.keys = keys
@@ -88,6 +95,10 @@ actor Transport {
     }
 
     nonisolated func events() -> AsyncStream<Event> { broadcaster.stream() }
+
+    /// When the server reported a renewal by another holder of this device's key (see
+    /// `Event.renewalConflict`); nil normally. Cleared by signing out or enrolling again.
+    func renewalConflict() -> Date? { store.renewalConflict() }
 
     var isEnrolled: Bool { ((try? store.current()) ?? nil) != nil || ((try? store.pending()) ?? nil) != nil }
 
@@ -363,6 +374,8 @@ actor Transport {
         do {
             result = try await Self.detached { try engine.enroll(request) }
         } catch let failure as EngineFailure where failure.kind == .network && payload.expiresAt > now() {
+            // Wait out NeptoneD's per-source connection budget (4 new per second) first.
+            try await Task.sleep(for: retryDelay)
             result = try await Self.detached { try engine.enroll(request) }
         }
         // Step 6: persist key, chain and the pinned root; use them for api_address only.
@@ -376,6 +389,8 @@ actor Transport {
         )
         stop()
         try store.setPending(nil)
+        try store.setRenewalKey(nil)
+        try store.setRenewalConflict(nil)
         try store.setCurrent(credential)
         try? store.secrets.set(nil, for: Self.enrollmentKeyAccount)
         let me = try? await self.me()
@@ -406,9 +421,9 @@ actor Transport {
         case renewed(notAfter: Date)
         /// The server does not offer renewal now (`renewal_available` false).
         case unavailable
-        /// The server holds a pending renewal for a key this device no longer has
-        /// (`409 renewal_pending`); it lapses after the grace period.
-        case pendingElsewhere
+        /// `409 renewal_pending` for a key this device does not hold: the device key was
+        /// probably copied and the copy renewed. See `renewalConflict()`.
+        case keyConflict
     }
 
     /// How long NeptoneD keeps a pending renewal (`renewal_grace_hours`, default 24).
@@ -424,6 +439,7 @@ actor Transport {
             _ = try await activatePending(current, fallback: try store.current())
             return .renewed(notAfter: current.notAfter)
         }
+        if !force, store.renewalConflict() != nil { return .keyConflict }
         // A renewal interrupted after its key was saved is resumed whatever the schedule says.
         let interrupted = try store.renewalKey().map { $0.publicKey != current.publicKey } ?? false
         // Ask the server only near the locally computed half-life (it is authoritative then).
@@ -475,7 +491,12 @@ actor Transport {
                 case _ where error.isTransient:
                     throw error // keep the key; the next attempt replays it
                 case .server(409, let problem) where problem?.code == "renewal_pending":
-                    return .pendingElsewhere
+                    // This device saves its renewal key before sending it and replays only
+                    // that key, so a pending renewal it does not hold came from elsewhere.
+                    try? store.setRenewalKey(nil)
+                    try? store.setRenewalConflict(now())
+                    broadcaster.send(.renewalConflict)
+                    return .keyConflict
                 default:
                     // key_not_fresh, invalid_csr, refusals: this key is done with.
                     try? store.setRenewalKey(nil)

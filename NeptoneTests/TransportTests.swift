@@ -133,7 +133,7 @@ struct TransportRenewalTests {
 
     func makeTransport() -> Transport {
         let clock = clock
-        return Transport(secrets: secrets, engine: server, keys: keys, http: server, now: { clock.now })
+        return Transport(secrets: secrets, engine: server, keys: keys, http: server, retryDelay: .zero, now: { clock.now })
     }
 
     /// Enrolls through the fake server and returns the transport.
@@ -248,12 +248,28 @@ struct TransportRenewalTests {
         #expect(try CredentialStore(secrets: secrets).current()?.publicKey == saved.publicKey)
     }
 
-    @Test func renewalPendingForAnotherKeyIsReported() async throws {
+    /// A copy of the device key renewed first: the server refuses ours with
+    /// `409 renewal_pending`. The app keeps working on its current key, records the conflict
+    /// for the account screen and stops retrying on its own.
+    @Test func renewalPendingForAnotherKeyIsAConflict() async throws {
         let transport = try await enrolled()
+        let events = transport.events()
         server.with { $0.pendingKey = Data(repeating: 7, count: 1_952) }
-        #expect(try await transport.renewIfDue(force: true) == .pendingElsewhere)
+        #expect(try await transport.renewIfDue(force: true) == .keyConflict)
         #expect(try CredentialStore(secrets: secrets).pending() == nil)
-        _ = try await transport.me() // the old key still works
+        #expect(try CredentialStore(secrets: secrets).renewalKey() == nil)
+        #expect(await transport.renewalConflict() != nil)
+        var iterator = events.makeAsyncIterator()
+        #expect(await iterator.next() == .renewalConflict)
+        _ = try await transport.me() // the current key still works
+        let posts = server.with { $0.renewalPosts.count }
+        let old = try #require(await transport.credential())
+        clock.now = old.renewAfter + 60
+        #expect(try await transport.renewIfDue() == .keyConflict)
+        #expect(server.with { $0.renewalPosts.count } == posts)
+        // Re-enrolling clears it.
+        await transport.eraseCredentials()
+        #expect(await transport.renewalConflict() == nil)
     }
 
     @Test func expiredHandshakeAlertMeansReEnroll() async throws {

@@ -35,6 +35,7 @@ actor StoreAccountRepository: AccountRepository {
     nonisolated func stateUpdates() -> AsyncStream<AccountState> { broadcaster.stream() }
 
     func signIn(_ result: EnrollmentResult) throws {
+        try secrets.set(nil, for: CredentialStore.renewalConflictAccount)
         try secrets.set(nil, for: CredentialStore.renewalKeyAccount)
         try secrets.set(nil, for: CredentialStore.pendingAccount)
         try secrets.set(result.credential, for: Self.credentialAccount)
@@ -44,6 +45,7 @@ actor StoreAccountRepository: AccountRepository {
 
     /// Removes credentials and, through `onSignOut`, cached content and downloads.
     func signOut() async throws {
+        try secrets.set(nil, for: CredentialStore.renewalConflictAccount)
         try secrets.set(nil, for: CredentialStore.renewalKeyAccount)
         try secrets.set(nil, for: CredentialStore.pendingAccount)
         try secrets.set(nil, for: Self.credentialAccount)
@@ -54,6 +56,7 @@ actor StoreAccountRepository: AccountRepository {
 
     func markRevoked() async {
         let name = state().account?.serverName ?? "NeptoneD"
+        try? secrets.set(nil, for: CredentialStore.renewalConflictAccount)
         try? secrets.set(nil, for: CredentialStore.renewalKeyAccount)
         try? secrets.set(nil, for: CredentialStore.pendingAccount)
         try? secrets.set(nil, for: Self.credentialAccount)

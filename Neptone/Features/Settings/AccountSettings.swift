@@ -112,6 +112,7 @@ struct AccountSettingsScreen: View {
     @State private var model = AccountModel()
     @State private var showsSignIn: Bool
     @State private var confirmsSignOut = false
+    @State private var keyConflict: Date?
 
     init(opensSignIn: Bool = false) {
         _showsSignIn = State(initialValue: opensSignIn)
@@ -129,6 +130,17 @@ struct AccountSettingsScreen: View {
             case .expired(let account):
                 signedOutSection(theme, message: "This iPhone’s sign-in to \(account.serverName) has expired. Your downloads stay on this iPhone; sign in again with a new code from the server to keep using them.")
             case .signedIn(let account):
+                if keyConflict != nil {
+                    Section {
+                        Label("Another device may be using this iPhone’s sign-in", systemImage: "exclamationmark.shield")
+                            .foregroundStyle(theme.foreground)
+                            .accessibilityIdentifier("renewalConflict")
+                    } footer: {
+                        Text("\(account.serverName) renewed this iPhone’s certificate for a key this iPhone doesn’t have, so its key was probably copied. Ask your administrator to revoke this device, then sign in again with a new code.")
+                            .foregroundStyle(theme.secondary)
+                    }
+                    .settingsRows(theme)
+                }
                 Section("Server") {
                     LabeledContent("Name", value: account.serverName)
                     LabeledContent("Address", value: account.apiAddress)
@@ -162,6 +174,13 @@ struct AccountSettingsScreen: View {
         .settingsForm(theme)
         .settingsPage("NeptoneD")
         .task { await model.bind(dependencies.account) }
+        .task {
+            guard let transport = dependencies.transport else { return }
+            keyConflict = await transport.renewalConflict()
+            for await event in transport.events() where event == .renewalConflict {
+                keyConflict = await transport.renewalConflict()
+            }
+        }
         .sheet(isPresented: $showsSignIn) {
             SignInSheet(model: SignInModel(enrollment: dependencies.enrollment, account: dependencies.account))
         }

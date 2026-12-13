@@ -127,7 +127,7 @@ struct AppDependencies: Sendable {
             switch event {
             case .deviceDenied: await account.markRevoked()
             case .credentialExpired: await account.markExpired()
-            case .accountDisabled, .renewed: break
+            case .accountDisabled, .renewed, .renewalConflict: break // shown by the account screen
             }
         }
     }

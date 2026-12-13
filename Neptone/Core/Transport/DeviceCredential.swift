@@ -57,6 +57,20 @@ struct CredentialStore: Sendable {
         var createdAt: Date
     }
 
+    /// Set when the server answered `409 renewal_pending` for a key this device did not
+    /// create: another copy of the device key renewed. Cleared by re-enrollment.
+    static let renewalConflictAccount = StoreAccountRepository.credentialAccount + ".renewal-conflict"
+
+    func renewalConflict() -> Date? {
+        guard let data = try? secrets.data(for: Self.renewalConflictAccount),
+              let seconds = Double(String(decoding: data, as: UTF8.self)) else { return nil }
+        return Date(timeIntervalSince1970: seconds)
+    }
+
+    func setRenewalConflict(_ date: Date?) throws {
+        try secrets.set(date.map { Data(String($0.timeIntervalSince1970).utf8) }, for: Self.renewalConflictAccount)
+    }
+
     func renewalKey() throws -> RenewalKey? {
         guard let data = try secrets.data(for: Self.renewalKeyAccount) else { return nil }
         let decoder = JSONDecoder()
@@ -81,6 +95,7 @@ struct CredentialStore: Sendable {
     }
 
     func eraseAll() throws {
+        try setRenewalConflict(nil)
         try setRenewalKey(nil)
         try setPending(nil)
         try setCurrent(nil)
