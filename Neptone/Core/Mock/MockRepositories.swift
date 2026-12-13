@@ -161,6 +161,17 @@ actor MockListeningStateRepository: ListeningStateRepository {
         broadcaster.send()
     }
 
+    private var storedBookmarks: [BookmarkRecord] = []
+    func bookmarks() -> [BookmarkRecord] { storedBookmarks.sorted { $0.createdAt > $1.createdAt } }
+    func addBookmark(_ ref: MediaRef, at position: TimeInterval, note: String) {
+        storedBookmarks.append(BookmarkRecord(id: "local-\(UUID().uuidString)", kind: ref.kind, itemID: ref.id, position: position, note: note, createdAt: Date()))
+        broadcaster.send()
+    }
+    func deleteBookmark(_ id: BookmarkRecord.ID) {
+        storedBookmarks.removeAll { $0.id == id }
+        broadcaster.send()
+    }
+
     func progressConflicts() -> [ProgressConflict] { conflicts }
 
     func resolveConflict(_ conflict: ProgressConflict, keeping choice: ProgressConflict.Choice) {

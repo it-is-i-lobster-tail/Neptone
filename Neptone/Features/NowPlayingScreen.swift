@@ -30,6 +30,10 @@ struct NowPlayingScreen: View {
                     if let chapter = session.currentChapter {
                         chaptersButton(chapter)
                     }
+
+                    if item.kind.isSpokenAudio {
+                        bookmarksButton(for: item)
+                    }
                 } else {
                     ListeningEmptyState(
                         "Nothing is playing",
@@ -216,6 +220,44 @@ struct NowPlayingScreen: View {
         }
     }
 
+    private func bookmarksButton(for item: MediaItem) -> some View {
+        let count = session.libraryModel.bookmarks(for: item.ref).count
+        return Button {
+            panel = .bookmarks
+        } label: {
+            HStack(spacing: 11) {
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Image(systemName: count > 0 ? "bookmark.fill" : "bookmark")
+                        .font(.title3)
+                        .foregroundStyle(theme.icon)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Bookmarks")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(theme.foreground)
+                    Text(count == 0 ? "Add one here" : countLabel(count, singular: "bookmark"))
+                        .font(.subheadline)
+                        .foregroundStyle(theme.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(theme.icon)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .frame(minHeight: 52)
+            .contentShape(.rect)
+            .listeningSurface(radius: 15, theme: theme)
+            .accessibilityElement(children: .combine)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("player.bookmarks")
+    }
+
     private func chaptersButton(_ chapter: Chapter) -> some View {
         Button {
             panel = .chapters
@@ -315,9 +357,16 @@ private struct PlayerTransportButton: View {
 private enum PlayerPanel: String, Identifiable {
     case queue
     case chapters
+    case bookmarks
 
     var id: Self { self }
-    var title: String { self == .queue ? "Playback queue" : "Chapters" }
+    var title: String {
+        switch self {
+        case .queue: "Playback queue"
+        case .chapters: "Chapters"
+        case .bookmarks: "Bookmarks"
+        }
+    }
 }
 
 private struct PlayerPanelScreen: View {
@@ -338,6 +387,10 @@ private struct PlayerPanelScreen: View {
                         queueContent
                     case .chapters:
                         chapterContent
+                    case .bookmarks:
+                        if let item = session.currentItem {
+                            BookmarksPanelContent(item: item)
+                        }
                     }
                 }
                 .padding(.horizontal, 18)

@@ -292,6 +292,15 @@ struct MediaDetailScreen: View {
                 }
             }
         }
+
+        if item.kind.isSpokenAudio {
+            BookmarksSection(item: item) { position in
+                if !isCurrent {
+                    if usesCurrentQueue { session.play(item) } else { session.play(item, queue: upcomingItems, queueKind: queueKind) }
+                }
+                session.seek(to: position)
+            }
+        }
     }
 
     private var playButton: some View {

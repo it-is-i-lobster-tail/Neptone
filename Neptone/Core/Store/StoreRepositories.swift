@@ -170,6 +170,42 @@ struct StoreListeningStateRepository: ListeningStateRepository {
         }
     }
 
+    func bookmarks() async throws -> [BookmarkRecord] {
+        try await database.writer.read { db in try BookmarkRecord.order(Column("createdAt").desc).fetchAll(db) }
+    }
+
+    func addBookmark(_ ref: MediaRef, at position: TimeInterval, note: String) async throws {
+        guard ref.kind.isSpokenAudio else { return }
+        let now = clock.now()
+        let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        try await database.writer.write { db in
+            let id = "local-\(UUID().uuidString)"
+            try BookmarkRecord(id: id, kind: ref.kind, itemID: ref.id, position: max(0, position), note: note, createdAt: now).insert(db)
+            try OutboxEntry.enqueue(.createBookmark(ref: ref, position: max(0, position), note: note, localID: id), in: db, now: now)
+        }
+    }
+
+    /// A bookmark whose create was never sent is forgotten; otherwise the delete follows the
+    /// create (and is moved to the server's id when the create's receipt arrives).
+    func deleteBookmark(_ id: BookmarkRecord.ID) async throws {
+        let now = clock.now()
+        try await database.writer.write { db in
+            _ = try BookmarkRecord.deleteOne(db, key: id)
+            if !id.hasPrefix("local-") {
+                try OutboxEntry.enqueue(.deleteBookmark(id: id), in: db, now: now)
+                return
+            }
+            let create = try OutboxEntry.fetchAll(db).first { entry in
+                if case .createBookmark(_, _, _, let localID) = entry.mutation { localID == id } else { false }
+            }
+            if let create, create.attempts == 0 || create.state == .failed {
+                try create.delete(db)
+            } else if create != nil {
+                try OutboxEntry.enqueue(.deleteBookmark(id: id), in: db, now: now)
+            }
+        }
+    }
+
     func progressConflicts() async throws -> [ProgressConflict] {
         try await database.writer.read { db in
             try OutboxEntry.filter(Column("state") == OutboxState.conflicted.rawValue)
@@ -215,7 +251,7 @@ struct StoreListeningStateRepository: ListeningStateRepository {
     }
 
     func changes() -> AsyncStream<Void> {
-        database.changes(tracking: ["progress", "favorite", "collectionFavorite", "outbox"])
+        database.changes(tracking: ["progress", "favorite", "collectionFavorite", "bookmark", "outbox"])
     }
 }
 

@@ -252,7 +252,11 @@ actor SyncEngine {
                 let key = OutboxMutation.setCollectionFavorite(collection: favorite.collection, id: favorite.id, isFavorite: true).coalesceKey
                 guard try OutboxEntry.filter(Column("coalesceKey") == key).fetchCount(db) == 0 else { continue }
                 try CollectionFavoriteRecord(collection: favorite.collection, itemID: favorite.id, createdAt: Date()).insert(db, onConflict: .ignore)
-            case .bookmark(let bookmark): try bookmark.save(db)
+            case .bookmark(let bookmark):
+                let deleting = try OutboxEntry.fetchAll(db).contains { entry in
+                    if case .deleteBookmark(let id) = entry.mutation { id == bookmark.id } else { false }
+                }
+                if !deleting { try bookmark.save(db) }
             case .episodeQueue(let revision):
                 // An unsent local reorder keeps its own base revision (it conflicts at push time).
                 let pending = try OutboxEntry.fetchAll(db).contains { if case .replaceEpisodeQueue = $0.mutation { true } else { false } }
@@ -473,6 +477,19 @@ actor SyncEngine {
                 try playlist.save(db)
             } else if let revision = receipt.newRevision, let id = mutation.playlistID {
                 try db.execute(sql: "UPDATE playlist SET revision = ? WHERE id = ?", arguments: [revision, id])
+            }
+        case .createBookmark(_, _, _, let localID?):
+            guard let serverID = receipt.createdID else { return }
+            if try BookmarkRecord.exists(db, key: serverID) {
+                _ = try BookmarkRecord.deleteOne(db, key: localID)
+            } else {
+                try db.execute(sql: "UPDATE bookmark SET id = ? WHERE id = ?", arguments: [serverID, localID])
+            }
+            // A delete queued while the create was in flight now names the server's bookmark.
+            for var follower in try OutboxEntry.fetchAll(db) {
+                guard case .deleteBookmark(let id) = follower.mutation, id == localID else { continue }
+                follower.mutation = .deleteBookmark(id: serverID)
+                try follower.update(db)
             }
         case .replaceEpisodeQueue:
             try AppDatabase.setValue(receipt.newRevision, for: .episodeQueueRevision, in: db)

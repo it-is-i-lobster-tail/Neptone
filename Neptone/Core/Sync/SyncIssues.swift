@@ -182,7 +182,7 @@ struct StoreSyncIssuesRepository: SyncIssuesRepository {
         case .setFollowing(_, let on): on ? "Follow a show" : "Unfollow a show"
         case .replaceEpisodeQueue: "Up Next order"
         case .replaceMusicQueue: "Music queue"
-        case .createBookmark(let ref, _, _): "Bookmark in \(try title(ref))"
+        case .createBookmark(let ref, _, _, _): "Bookmark in \(try title(ref))"
         case .deleteBookmark: "Delete a bookmark"
         case .reportPlay(_, let ref, _, _, _, _, _): "Play of \(try title(ref))"
         }

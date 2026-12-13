@@ -626,7 +626,7 @@ struct LiveRemoteAPI: RemoteAPI {
             guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
             return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag), serverTime: capture.serverDate)
 
-        case .createBookmark(let ref, let position, let note):
+        case .createBookmark(let ref, let position, let note, _):
             let body: Schemas.BookmarkCreate
             switch ref.kind {
             case .audiobooks:
@@ -639,8 +639,13 @@ struct LiveRemoteAPI: RemoteAPI {
                 throw RemoteAPIError.rejected(status: 400, code: "bookmarks_not_supported_for_music")
             }
             let (output, capture) = try await api.call { client in try await client.createBookmark(headers: .init(idempotencyKey: key), body: .json(body)) }
-            guard case .created = output else { throw NeptoneAPI.failure(capture) }
-            return MutationReceipt(serverTime: capture.serverDate)
+            guard case .created(let created) = output else { throw NeptoneAPI.failure(capture) }
+            let id: String? = switch try? created.body.json {
+            case .BookBookmark(let mark): mark.id
+            case .EpisodeBookmark(let mark): mark.id
+            case nil: nil
+            }
+            return MutationReceipt(createdID: id, serverTime: capture.serverDate)
 
         case .deleteBookmark(let id):
             let (output, capture) = try await api.call { client in try await client.deleteBookmark(path: .init(id: id), headers: .init(idempotencyKey: key)) }

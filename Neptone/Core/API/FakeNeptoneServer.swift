@@ -85,6 +85,8 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         didSet { logFavouriteChanges(from: oldValue) }
     }
     private var bookProgress: [String: JSON] = [:]
+    private var bookmarks: [String: (kind: String, json: JSON)] = [:]
+    private var bookmarkOrder: [String] = []
     private var episodeProgress: [String: JSON] = [:]
     private var episodeState: [String: (read: Bool, completed: Bool)] = [:]
     private var follows: Set<String> = []
@@ -399,6 +401,25 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         let entries = playlist["entries"] as? [JSON] ?? []
         return PlaylistState(name: playlist["name"] as? String ?? "", revision: playlist["revision"] as? String ?? "", trackIDs: entries.compactMap { $0["track_id"] as? String })
     }
+    /// Bookmark ids with their labels, in creation order.
+    func bookmarkLabels() -> [String: String] {
+        ensureSeeded()
+        return bookmarks.mapValues { $0.json["label"] as? String ?? "" }
+    }
+
+    /// A bookmark made on another device.
+    @discardableResult
+    func addBookmark(bookID: String, trackID: String, positionMs: Int, label: String) -> String {
+        ensureSeeded()
+        let id = nextID()
+        let revision = bookTracks(bookID).first { $0["id"] as? String == trackID }?["media_revision"] as? String ?? ""
+        let mark: JSON = ["id": id, "book_id": bookID, "track_id": trackID, "position_ms": positionMs, "media_revision": revision, "label": label, "completed": false]
+        bookmarks[id] = ("book_bookmark", mark)
+        bookmarkOrder.append(id)
+        if spokenInFeed { log(["op": "upsert", "kind": "book_bookmark", "id": id, "reason": "changed", "item": ["kind": "book_bookmark", "book_bookmark": mark]]) }
+        return id
+    }
+
     func favouriteRefs() -> [String] { ensureSeeded(); return favourites.map { "\($0.kind):\($0.id)" } }
     /// Favourites an item from another device.
     func addFavourite(kind: String, id: String) {
@@ -691,10 +712,29 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             queue["updated_at"] = timestamp()
             return json(queue)
         }
-        if method == .post, Self.match(route, ["me", "bookmarks"]) != nil {
-            return json(["id": nextID()], status: 201)
+        if method == .get, Self.match(route, ["me", "bookmarks"]) != nil {
+            let marks = bookmarkOrder.compactMap { bookmarks[$0] }
+            return json([
+                "book_bookmarks": marks.filter { $0.kind == "book_bookmark" }.map(\.json),
+                "episode_bookmarks": marks.filter { $0.kind == "episode_bookmark" }.map(\.json),
+            ])
         }
-        if method == .delete, Self.match(route, ["me", "bookmarks", "*"]) != nil {
+        if method == .post, Self.match(route, ["me", "bookmarks"]) != nil {
+            let id = nextID()
+            var mark = object
+            mark["id"] = id
+            mark["label"] = object["label"] as? String ?? ""
+            let kind = object["book_id"] != nil ? "book_bookmark" : "episode_bookmark"
+            if kind == "book_bookmark" { mark["completed"] = false }
+            bookmarks[id] = (kind, mark)
+            bookmarkOrder.append(id)
+            if spokenInFeed { log(["op": "upsert", "kind": kind, "id": id, "reason": "changed", "item": ["kind": kind, kind: mark]]) }
+            return json(mark, status: 201)
+        }
+        if method == .delete, let captures = Self.match(route, ["me", "bookmarks", "*"]) {
+            guard let mark = bookmarks.removeValue(forKey: captures[0]) else { return problemReply(404, "not_found") }
+            bookmarkOrder.removeAll { $0 == captures[0] }
+            if spokenInFeed { log(["op": "delete", "kind": mark.kind, "id": captures[0], "reason": "deleted"]) }
             return Reply(status: 204)
         }
         if method == .get, Self.match(route, ["me", "playlists"]) != nil {
@@ -835,6 +875,10 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             for id in episodeProgress.keys.sorted() {
                 guard let episode = episodes[id], visible(episode), let state = episodeProgressState(id) else { continue }
                 result.append(["op": "upsert", "kind": "episode_progress", "id": id, "reason": "changed", "item": ["kind": "episode_progress", "episode_progress": state]])
+            }
+            for id in bookmarkOrder {
+                guard let mark = bookmarks[id] else { continue }
+                result.append(["op": "upsert", "kind": mark.kind, "id": id, "reason": "changed", "item": ["kind": mark.kind, mark.kind: mark.json]])
             }
             for id in playlistOrder {
                 guard let playlist = playlists[id] else { continue }

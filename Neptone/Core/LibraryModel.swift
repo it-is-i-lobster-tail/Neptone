@@ -16,6 +16,8 @@ final class LibraryModel {
     private(set) var progress: [MediaRef: PlaybackProgress] = [:]
     /// Favourite albums and artists.
     private(set) var collectionFavorites: Set<CollectionFavorite> = []
+    /// Audiobook and episode bookmarks.
+    private(set) var bookmarks: [BookmarkRecord] = []
     /// `GET /v1/me/home` (cached); nil without a server.
     private(set) var home: HomeSnapshot?
     @ObservationIgnored private var homeFetchedAt: Date?
@@ -161,6 +163,25 @@ final class LibraryModel {
         }
     }
 
+    /// One item's bookmarks in timeline order.
+    func bookmarks(for ref: MediaRef) -> [BookmarkRecord] {
+        bookmarks.filter { $0.ref == ref }.sorted { $0.position < $1.position }
+    }
+
+    func addBookmark(_ ref: MediaRef, at position: TimeInterval, note: String) {
+        let listening = dependencies.listening
+        Task {
+            try? await listening.addBookmark(ref, at: position, note: note)
+            await reloadProgress()
+        }
+    }
+
+    func deleteBookmark(_ id: BookmarkRecord.ID) {
+        bookmarks.removeAll { $0.id == id }
+        let listening = dependencies.listening
+        Task { try? await listening.deleteBookmark(id) }
+    }
+
     func isFavorite(_ favorite: CollectionFavorite) -> Bool {
         collectionFavorites.contains(favorite)
     }
@@ -246,6 +267,7 @@ final class LibraryModel {
         do {
             progress = try await dependencies.listening.allProgress()
             collectionFavorites = try await dependencies.listening.collectionFavorites()
+            bookmarks = try await dependencies.listening.bookmarks()
         } catch {
             loadError = error.localizedDescription
         }

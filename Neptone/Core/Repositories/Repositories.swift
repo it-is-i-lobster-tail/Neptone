@@ -56,6 +56,11 @@ protocol ListeningStateRepository: Sendable {
     /// Favourite albums and artists (kept locally and synced like item favourites).
     func collectionFavorites() async throws -> Set<CollectionFavorite>
     func setFavorite(_ favorite: CollectionFavorite, _ isFavorite: Bool) async throws
+    /// Audiobook and episode bookmarks (from the feed, plus ones made here), newest first.
+    func bookmarks() async throws -> [BookmarkRecord]
+    /// A bookmark at a position on the item's timeline; `note` may be empty.
+    func addBookmark(_ ref: MediaRef, at position: TimeInterval, note: String) async throws
+    func deleteBookmark(_ id: BookmarkRecord.ID) async throws
     /// Server conflicts awaiting the listener's choice.
     func progressConflicts() async throws -> [ProgressConflict]
     func resolveConflict(_ conflict: ProgressConflict, keeping choice: ProgressConflict.Choice) async throws

@@ -151,8 +151,8 @@ enum OutboxMutation: Hashable, Sendable, Codable {
     case replaceEpisodeQueue(episodeIDs: [Episode.ID], baseRevision: Revision?)
     /// `PUT /me/music-queue`.
     case replaceMusicQueue(trackIDs: [Track.ID], currentIndex: Int, positionMs: Int64, baseRevision: Revision?)
-    /// `POST /me/bookmarks`.
-    case createBookmark(ref: MediaRef, position: TimeInterval, note: String)
+    /// `POST /me/bookmarks`. `localID` names the bookmark until the server assigns its id.
+    case createBookmark(ref: MediaRef, position: TimeInterval, note: String, localID: String? = nil)
     /// `DELETE /me/bookmarks/{id}`.
     case deleteBookmark(id: String)
     /// `POST /me/plays`; `playID` de-duplicates on the server. `profile` is the server profile
@@ -229,14 +229,19 @@ struct CollectionFavoriteRecord: Codable, FetchableRecord, PersistableRecord {
 }
 
 /// A saved place in a book or episode (book positions are book-wide).
-struct BookmarkRecord: Codable, FetchableRecord, PersistableRecord, Hashable, Sendable {
+struct BookmarkRecord: Codable, FetchableRecord, PersistableRecord, Hashable, Sendable, Identifiable {
     static let databaseTableName = "bookmark"
+    /// The server's id, or `local-…` until the create's receipt arrives.
     var id: String
     var kind: MediaKind
     var itemID: String
+    /// On the item's timeline (book-wide for audiobooks).
     var position: TimeInterval
     var note: String
     var createdAt: Date
+
+    var ref: MediaRef { MediaRef(kind, itemID) }
+    var isSynced: Bool { !id.hasPrefix("local-") }
 }
 
 enum RatingTarget: String, Hashable, Sendable, Codable {
