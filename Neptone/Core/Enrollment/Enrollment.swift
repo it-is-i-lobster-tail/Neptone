@@ -71,50 +71,74 @@ struct EnrollmentPayload: Hashable, Sendable {
     // MARK: Decoding
 
     /// Parses a scanned or pasted code and validates it against `now`.
+    ///
+    /// A port of NeptoneD's `enroll.ParseQR`: the exact prefix, exactly the seven keys in order,
+    /// and every value in canonical form (what `encodedString()` produces: characters that may
+    /// appear literally are never percent-encoded, others use upper-case hex). Only whitespace
+    /// around pasted text is ignored.
     static func parse(_ text: String, now: Date = Date()) throws(ParseError) -> EnrollmentPayload {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.utf8.count <= 1_024, let components = URLComponents(string: trimmed),
-              components.scheme == scheme else { throw .unrecognizedFormat }
-        guard components.host == host, components.user == nil, components.password == nil, components.port == nil,
-              components.fragment == nil, components.path.isEmpty || components.path == "/",
-              let rawQuery = components.percentEncodedQuery else { throw .unrecognizedFormat }
+        let prefix = "neptone://enroll?"
+        guard trimmed.hasPrefix("neptone://") else { throw .unrecognizedFormat }
+        guard trimmed.utf8.count <= 1_024, trimmed.hasPrefix(prefix),
+              !trimmed.contains(where: { $0 == "#" || $0 == "+" || $0 == " " }) else { throw .unrecognizedFormat }
 
-        // Exactly v, n, e, a, ca, c, x in that order, each once, nothing else.
-        let pairs = rawQuery.split(separator: "&", omittingEmptySubsequences: false).map { pair -> (String, String?) in
-            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
-            return (String(parts[0]), parts.count == 2 ? String(parts[1]).removingPercentEncoding : nil)
+        let parts = trimmed.dropFirst(prefix.count).split(separator: "&", omittingEmptySubsequences: false)
+        guard parts.count == keys.count else { throw .malformedKeys }
+        var values: [String: String] = [:]
+        for (part, key) in zip(parts, keys) {
+            guard let equals = part.firstIndex(of: "="), part[..<equals] == key else { throw .malformedKeys }
+            let raw = String(part[part.index(after: equals)...])
+            guard let value = canonicalUnescape(raw) else { throw .malformedKeys }
+            values[key] = value
         }
-        guard pairs.map(\.0) == keys else {
-            if let v = pairs.first(where: { $0.0 == "v" })?.1, v != "1", pairs.filter({ $0.0 == "v" }).count == 1 {
-                throw .unsupportedVersion(v)
-            }
-            throw .malformedKeys
-        }
-        let values = pairs.map(\.1)
-        guard values.allSatisfy({ $0 != nil }) else { throw .malformedKeys }
-        let field = { (key: String) -> String in values[keys.firstIndex(of: key)!]! }
+        guard values["v"] == "1" else { throw .unsupportedVersion(values["v"] ?? "") }
 
-        guard field("v") == "1" else { throw .unsupportedVersion(field("v")) }
-        let serverName = field("n")
+        let serverName = values["n"]!
         guard isDNSName(serverName) else { throw .invalidServerName }
-        let enrollAddress = field("e"), apiAddress = field("a")
+        let enrollAddress = values["e"]!, apiAddress = values["a"]!
         for address in [enrollAddress, apiAddress] where !HostPort.isValid(address) {
             throw .invalidAddress(address)
         }
-        let fingerprint = field("ca")
+        let fingerprint = values["ca"]!
         guard fingerprint.count == 43, let digest = Base64URL.decode(fingerprint), digest.count == 32,
               Base64URL.encode(digest) == fingerprint else { throw .invalidFingerprint }
-        let code = field("c")
+        let code = values["c"]!
         guard code.utf8.count == 34, code.utf8.allSatisfy({ (0x61...0x7a).contains($0) || (0x32...0x37).contains($0) }) else {
             throw .invalidCode
         }
-        let expiry = field("x")
+        let expiry = values["x"]!
         guard let seconds = Int64(expiry), seconds > 0, String(seconds) == expiry else { throw .invalidExpiry }
         let expiresAt = Date(timeIntervalSince1970: TimeInterval(seconds))
         guard expiresAt > now else { throw .expired }
 
         return EnrollmentPayload(version: 1, serverName: serverName, enrollAddress: enrollAddress, apiAddress: apiAddress,
                                  serverCASHA256: fingerprint, code: code, expiresAt: expiresAt)
+    }
+
+    /// Percent-decodes `raw` and returns the value only if `escape(value) == raw`, i.e. the
+    /// encoding is the canonical one. Nil for malformed escapes or non-UTF-8 values.
+    static func canonicalUnescape(_ raw: String) -> String? {
+        var bytes: [UInt8] = []
+        var iterator = Array(raw.utf8).makeIterator()
+        func hex(_ c: UInt8?) -> UInt8? {
+            switch c {
+            case let c? where c >= 0x30 && c <= 0x39: c - 0x30
+            case let c? where c >= 0x41 && c <= 0x46: c - 0x41 + 10
+            case let c? where c >= 0x61 && c <= 0x66: c - 0x61 + 10
+            default: nil
+            }
+        }
+        while let byte = iterator.next() {
+            if byte == 0x25 {
+                guard let high = hex(iterator.next()), let low = hex(iterator.next()) else { return nil }
+                bytes.append(high << 4 | low)
+            } else {
+                bytes.append(byte)
+            }
+        }
+        guard let value = String(validating: bytes, as: UTF8.self), escape(value) == raw else { return nil }
+        return value
     }
 
     /// RFC 1123 host name, as NeptoneD validates `server_name`.

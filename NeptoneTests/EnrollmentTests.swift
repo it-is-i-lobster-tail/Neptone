@@ -85,7 +85,8 @@ struct EnrollmentPayloadTests {
         "q83vEjRWeJq83vEjRWeJq83vEjRWeJq83vEjRWeJq81", // non-canonical trailing bits
     ])
     func rejectsBadFingerprints(_ value: String) {
-        #expect(throws: EnrollmentPayload.ParseError.invalidFingerprint) { try EnrollmentPayload.parse(with("ca", value), now: now) }
+        // "=", "+" and "+1" are already refused as non-canonical, before the field check.
+        #expect(throws: EnrollmentPayload.ParseError.self) { try EnrollmentPayload.parse(with("ca", value), now: now) }
     }
 
     @Test(arguments: ["abcdefgh234567abcdefgh234567abcde", "abcdefgh234567abcdefgh234567abcdefg",
@@ -96,7 +97,8 @@ struct EnrollmentPayloadTests {
 
     @Test(arguments: ["0", "-5", "+1800000600", "01800000600", "1.5", "soon"])
     func rejectsBadExpiry(_ value: String) {
-        #expect(throws: EnrollmentPayload.ParseError.invalidExpiry) { try EnrollmentPayload.parse(with("x", value), now: now) }
+        // "=", "+" and "+1" are already refused as non-canonical, before the field check.
+        #expect(throws: EnrollmentPayload.ParseError.self) { try EnrollmentPayload.parse(with("x", value), now: now) }
     }
 
     @Test func rejectsExpiredCodes() {
@@ -123,6 +125,65 @@ struct EnrollmentPayloadTests {
         for text in ["", "hello", "https://example.com", "{\"code\":1}", "neptone://enroll?v=1&d=e30"] {
             #expect(throws: EnrollmentPayload.ParseError.self) { try EnrollmentPayload.parse(text, now: now) }
         }
+    }
+
+    /// NeptoneD `internal/enroll/code_test.go` TestQRRoundTripAndSize, ported case for case.
+    @Test func neptoneDParseQRVectors() throws {
+        let digest = Data((0..<32).map { UInt8(truncatingIfNeeded: $0 * 7) })
+        let q = EnrollmentPayload(version: 1, serverName: "neptone.example.net", enrollAddress: "neptone.example.net:8444",
+                                  apiAddress: "neptone.example.net:8443", serverCASHA256: Base64URL.encode(digest),
+                                  code: code, expiresAt: now + 600)
+        let s = q.encodedString()
+        #expect(s.hasPrefix("neptone://enroll?v=1&n=neptone.example.net&e=neptone.example.net:8444&a=neptone.example.net:8443&ca="))
+        #expect(s.utf8.count <= 220)
+        #expect(try EnrollmentPayload.parse(s, now: now) == q)
+
+        var v6 = q
+        v6.enrollAddress = "[2001:db8::1]:8444"
+        v6.apiAddress = "[2001:db8::1]:8443"
+        #expect(!v6.encodedString().contains("["))
+        #expect(try EnrollmentPayload.parse(v6.encodedString(), now: now) == v6)
+
+        let ca = q.serverCASHA256
+        func replacing(_ a: String, _ b: String) -> String { s.replacingOccurrences(of: a, with: b) }
+        let rest = String(s.dropFirst("neptone://enroll?".count)).replacingOccurrences(of: "&c=\(code)", with: "")
+        let bad: [String: String] = [
+            "scheme": replacing("neptone://", "https://"),
+            "host": replacing("//enroll", "//other"),
+            "version 2": replacing("v=1", "v=2"),
+            "missing code": replacing("&c=\(code)", ""),
+            "duplicate code": s + "&c=" + code,
+            "extra field": s + "&z=1",
+            "short ca": replacing(ca, String(ca.prefix(40))),
+            "bad code": replacing("&c=\(code)", "&c=\(code.uppercased())"),
+            "bad expiry": replacing("&x=", "&x=-"),
+            "bad address": replacing("e=neptone.example.net:8444", "e=neptone.example.net"),
+            "bad name": replacing("n=neptone.example.net", "n=bad_name"),
+            "fragment": s + "#x",
+            "semicolon": replacing("&x=", ";x="),
+            "huge": s + String(repeating: "a", count: 1_024),
+            "keys reordered": replacing("&e=neptone.example.net:8444&a=neptone.example.net:8443", "&a=neptone.example.net:8443&e=neptone.example.net:8444"),
+            "code first": "neptone://enroll?c=" + code + "&" + rest,
+            "encoded letter": replacing("n=neptone", "n=%6Eeptone"),
+            "encoded colon": replacing("e=neptone.example.net:8444", "e=neptone.example.net%3A8444"),
+            "encoded digit": replacing("&x=", "&x=%31"),
+            "lower hex": replacing("v=1", "v=%31"),
+            "path slash": replacing("enroll?", "enroll/?"),
+            "empty pair": replacing("&c=", "&&c="),
+            "plus": replacing("n=neptone", "n=neptone+"),
+            "padded ca": replacing(ca, ca + "="),
+        ]
+        for (name, text) in bad {
+            #expect(throws: EnrollmentPayload.ParseError.self, "\(name) accepted") { try EnrollmentPayload.parse(text, now: now) }
+        }
+    }
+
+    @Test func percentEncodingMustBeCanonical() {
+        #expect(EnrollmentPayload.canonicalUnescape("%5Bfd00::1%5D:8444") == "[fd00::1]:8444")
+        #expect(EnrollmentPayload.canonicalUnescape("%5bfd00::1%5d:8444") == nil) // lower-case hex
+        #expect(EnrollmentPayload.canonicalUnescape("%41") == nil) // a literal letter, encoded
+        #expect(EnrollmentPayload.canonicalUnescape("%4") == nil)
+        #expect(EnrollmentPayload.canonicalUnescape("%FF") == nil) // not UTF-8
     }
 
     @Test func shortFingerprintForComparison() {
