@@ -1,0 +1,14 @@
+# swift-openapi-generator configuration for the NeptoneD listener API.
+# Enrollment (owned by Core/Transport) and operator routes are not generated.
+generate:
+  - types
+  - client
+accessModifier: internal
+namingStrategy: idiomatic
+filter:
+  tags:
+    - account
+    - audiobooks
+    - podcasts
+    - music
+    - downloads
