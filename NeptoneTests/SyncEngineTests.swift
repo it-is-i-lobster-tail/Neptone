@@ -8,7 +8,7 @@ struct OutboxTests {
 
     @Test func unsentProgressCoalescesKeepingKeyAndBaseRevision() async throws {
         let database = try AppDatabase.inMemory()
-        try database.saveCatalog([.progress(PlaybackProgress(ref: book, position: 10, isFinished: false, updatedAt: Date(), serverRevision: 8))])
+        try database.saveCatalog([.progress(PlaybackProgress(ref: book, position: 10, isFinished: false, updatedAt: Date(), serverRevision: Rev.n(8)))])
         let listening = StoreListeningStateRepository(database: database)
         try await listening.saveProgress(book, position: 20, isFinished: false, sync: true)
         let first = try #require(try database.outboxEntries().first)
@@ -17,7 +17,7 @@ struct OutboxTests {
         let entries = try database.outboxEntries()
         #expect(entries.count == 1)
         #expect(entries[0].id == first.id)
-        #expect(entries[0].mutation == .setProgress(ref: book, position: 30, isFinished: false, baseRevision: 8))
+        #expect(entries[0].mutation == .setProgress(ref: book, position: 30, isFinished: false, baseRevision: Rev.n(8)))
     }
 
     @Test func attemptedEntryIsNeverRewritten() async throws {
@@ -66,8 +66,8 @@ struct SyncPushTests {
     @Test func drainsInOrderWithIdempotencyKeys() async throws {
         let database = try AppDatabase.inMemory()
         let remote = FakeRemoteAPI()
-        await remote.publish([.playlist(Playlist(id: "pl_1", title: "Mix", trackIDs: [], revision: 1))])
-        try database.saveCatalog([.playlist(Playlist(id: "pl_1", title: "Mix", trackIDs: [], revision: 1))])
+        await remote.publish([.playlist(Playlist(id: "pl_1", title: "Mix", trackIDs: [], revision: Rev.n(1)))])
+        try database.saveCatalog([.playlist(Playlist(id: "pl_1", title: "Mix", trackIDs: [], revision: Rev.n(1)))])
         let listening = StoreListeningStateRepository(database: database)
         try await listening.saveProgress(book, position: 60, isFinished: false, sync: true)
         try await StoreMusicRepository(database: database).addTrack("tr_1", toPlaylist: "pl_1")
@@ -78,7 +78,7 @@ struct SyncPushTests {
         #expect(report.sent == 2)
         #expect(await remote.sentKeys == keys)
         #expect(try database.outboxEntries().isEmpty)
-        #expect(try await listening.allProgress()[book]?.serverRevision == 1)
+        #expect(try await listening.allProgress()[book]?.serverRevision == Rev.n(1))
     }
 
     @Test func lostResponseReplaysSameKeyAndAppliesOnce() async throws {
@@ -99,8 +99,8 @@ struct SyncPushTests {
         #expect(second.sent == 1)
         #expect(await remote.sentKeys == [key, key])
         #expect(await remote.appliedMutations.count == 1)
-        #expect(await remote.serverProgress[book]?.revision == 1)
-        #expect(try await listening.allProgress()[book]?.serverRevision == 1)
+        #expect(await remote.serverProgress[book]?.revision == Rev.n(1))
+        #expect(try await listening.allProgress()[book]?.serverRevision == Rev.n(1))
     }
 
     @Test func successRebasesLaterWritesForTheSameItem() async throws {
@@ -117,8 +117,8 @@ struct SyncPushTests {
 
         #expect(report.sent == 2)
         #expect(report.conflicts == 0)
-        #expect(await remote.serverProgress[book] == ServerProgress(position: 200, isFinished: false, revision: 2))
-        #expect(try await listening.allProgress()[book]?.serverRevision == 2)
+        #expect(await remote.serverProgress[book] == ServerProgress(position: 200, isFinished: false, revision: Rev.n(2)))
+        #expect(try await listening.allProgress()[book]?.serverRevision == Rev.n(2))
     }
 
     @Test func staleProgressSurfacesBothPositionsAndIsNotRetried() async throws {
@@ -137,7 +137,7 @@ struct SyncPushTests {
         let conflict = try #require(try await listening.progressConflicts().first)
         #expect(conflict.localPosition == 2_880)
         #expect(conflict.serverPosition == 2_100)
-        #expect(conflict.serverRevision == 2)
+        #expect(conflict.serverRevision == Rev.n(2))
         let attempts = await remote.sentKeys.count
         let again = await engine.push()
         #expect(again.sent == 0)
@@ -151,16 +151,16 @@ struct SyncPushTests {
     @Test func acceptanceExampleKeepsTheRewindUntilTheListenerChooses() async throws {
         let database = try AppDatabase.inMemory()
         let remote = FakeRemoteAPI()
-        await remote.publish([.progress(PlaybackProgress(ref: book, position: 42 * 60, isFinished: false, updatedAt: Date(), serverRevision: 8))])
+        await remote.publish([.progress(PlaybackProgress(ref: book, position: 42 * 60, isFinished: false, updatedAt: Date(), serverRevision: Rev.n(8)))])
         let engine = SyncEngine(database: database, remote: remote)
         let phoneB = StoreListeningStateRepository(database: database)
         _ = try await engine.pull()
-        #expect(try await phoneB.allProgress()[book]?.serverRevision == 8)
+        #expect(try await phoneB.allProgress()[book]?.serverRevision == Rev.n(8))
 
         await remote.otherDeviceSetsProgress(book, position: 35 * 60)
         try await phoneB.saveProgress(book, position: 48 * 60, isFinished: false, sync: true)
         _ = await engine.push()
-        #expect(await remote.serverProgress[book] == ServerProgress(position: 35 * 60, isFinished: false, revision: 9))
+        #expect(await remote.serverProgress[book] == ServerProgress(position: 35 * 60, isFinished: false, revision: Rev.n(9)))
 
         let conflict = try #require(try await phoneB.progressConflicts().first)
         #expect(conflict.serverPosition == 35 * 60)
@@ -173,7 +173,7 @@ struct SyncPushTests {
         _ = await engine.push()
         _ = await engine.push()
 
-        #expect(await remote.serverProgress[book] == ServerProgress(position: 48 * 60, isFinished: false, revision: 10))
+        #expect(await remote.serverProgress[book] == ServerProgress(position: 48 * 60, isFinished: false, revision: Rev.n(10)))
         #expect(await remote.appliedMutations.count == 1)
         #expect(try await phoneB.progressConflicts().isEmpty)
         #expect(try database.outboxEntries().isEmpty)
@@ -195,7 +195,7 @@ struct SyncPushTests {
 
         let progress = try #require(try await listening.allProgress()[book])
         #expect(progress.position == 50)
-        #expect(progress.serverRevision == 2)
+        #expect(progress.serverRevision == Rev.n(2))
         #expect(try database.outboxEntries().isEmpty)
     }
 
@@ -219,7 +219,7 @@ struct SyncPushTests {
     @Test func permanentRejectionIsParkedAndOthersContinue() async throws {
         let database = try AppDatabase.inMemory()
         let remote = FakeRemoteAPI()
-        try database.saveCatalog([.playlist(Playlist(id: "pl_gone", title: "Gone", trackIDs: [], revision: 1))])
+        try database.saveCatalog([.playlist(Playlist(id: "pl_gone", title: "Gone", trackIDs: [], revision: Rev.n(1)))])
         try await StoreMusicRepository(database: database).addTrack("tr_1", toPlaylist: "pl_gone")
         try await StoreListeningStateRepository(database: database).saveProgress(book, position: 5, isFinished: false, sync: true)
 
@@ -324,7 +324,7 @@ struct SyncPullTests {
 
         let progress = try await listening.allProgress()
         #expect(progress[a]?.position == 111)
-        #expect(progress[a]?.serverRevision == 1)
+        #expect(progress[a]?.serverRevision == Rev.n(1))
         #expect(progress[b]?.position == 999, "the unsent local write wins until push decides")
     }
 }

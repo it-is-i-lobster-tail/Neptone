@@ -25,6 +25,10 @@ struct AppDependencies: Sendable {
     var artwork: any ArtworkResolver
     var sources: any PlayableSourceResolver
     var playback: PlaybackConfiguration
+    /// The server connection when a transport is plugged in; nil for mock and offline stores.
+    var server: ServerSession?
+    /// Server search and home with a local fallback (nil without a transport).
+    var catalogService: CatalogService?
     var neptuneUnavailable = false
     /// Set when the app had to start without its saved library (e.g. a database written by a
     /// newer version). The UI explains it; the files on disk are left untouched.
@@ -64,7 +68,9 @@ struct AppDependencies: Sendable {
         secrets: any SecretStore = KeychainSecretStore(),
         mediaData: any MediaDataProvider = UnavailableMediaDataProvider(),
         enrollment: (any EnrollmentService)? = nil,
-        downloadsDirectory: URL? = nil
+        downloadsDirectory: URL? = nil,
+        http: (any AuthenticatedHTTP)? = nil,
+        network: any NetworkMonitoring = SystemNetworkMonitor()
     ) throws -> AppDependencies {
         let database = try database ?? AppDatabase.openShared()
         let fileManager = FileManager.default
@@ -78,11 +84,16 @@ struct AppDependencies: Sendable {
         let downloads = DownloadManager(
             database: database,
             directory: downloadsDirectory,
-            fetcher: ProviderDownloadFetcher(provider: mediaData),
+            fetcher: http.map { ServerDownloadFetcher(http: $0) } ?? ProviderDownloadFetcher(provider: mediaData),
             keyring: keyring,
-            network: SystemNetworkMonitor()
+            network: network
         )
-        return AppDependencies(
+        let artworkDirectory = caches.appending(path: "Artwork", directoryHint: .isDirectory)
+        let artwork: any ArtworkResolver = http.map { RemoteArtworkLoader(http: $0, directory: artworkDirectory) } ?? ArtworkCache(directory: artworkDirectory)
+        let streaming: any PlayableSourceResolver = http.map {
+            QualitySourceResolver(selector: StreamingProfileSelector(http: $0, database: database, network: network))
+        } ?? RemoteSourceResolver()
+        var dependencies = AppDependencies(
             music: StoreMusicRepository(database: database),
             podcasts: StorePodcastRepository(database: database),
             audiobooks: StoreAudiobookRepository(database: database),
@@ -93,12 +104,18 @@ struct AppDependencies: Sendable {
             }),
             downloads: downloads,
             enrollment: enrollment ?? defaultEnrollment,
-            artwork: ArtworkCache(directory: caches.appending(path: "Artwork", directoryHint: .isDirectory)),
-            sources: DownloadAwareSourceResolver(downloads: downloads, fallback: RemoteSourceResolver()),
+            artwork: artwork,
+            sources: DownloadAwareSourceResolver(downloads: downloads, fallback: streaming),
             playback: .audio(provider: mediaData, encryptedFileSource: { url in
                 EncryptedFileByteSource(url: url, keyring: keyring)
             })
         )
+        if let http {
+            let engine = dependencies.makeSyncEngine(database: database, remote: LiveRemoteAPI(http: http, catalog: StoreCatalogLookup(database: database)))
+            dependencies.server = ServerSession(http: http, database: database, account: dependencies.account, downloads: downloads, engine: engine)
+            dependencies.catalogService = CatalogService(http: http, database: database)
+        }
+        return dependencies
     }
 
     /// The Keychain survives deleting the app; the database doesn't. When the database is new,
@@ -132,18 +149,36 @@ struct AppDependencies: Sendable {
             remote: remote,
             onItemsDeleted: { refs in await downloads?.purge(Set(refs)) },
             onServerContact: { serverTime in await downloads?.noteServerContact(serverTime: serverTime) },
-            onRevoked: { await account.markRevoked() }
+            onRevoked: { await account.markRevoked() },
+            onAccountProblem: { error in await ServerSession.route(error, to: account) }
         )
     }
 
     /// Long-running background work for the live store (downloads and their account rules).
     func runBackgroundServices() async {
-        if let downloads = downloads as? DownloadManager {
-            await downloads.follow(account)
+        let downloads = downloads as? DownloadManager
+        let account = account
+        let server = server
+        await withTaskGroup(of: Void.self) { group in
+            if let downloads { group.addTask { await downloads.follow(account) } }
+            if let server { group.addTask { await server.run() } }
         }
     }
 
     #if DEBUG
+    /// A throwaway signed-in store connected to an in-memory NeptoneD (UI tests).
+    static func fakeServer(_ server: FakeNeptoneServer = FakeNeptoneServer()) -> AppDependencies? {
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "neptone-fake-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let secrets = InMemorySecretStore()
+        guard let database = try? AppDatabase.inMemory(),
+              let dependencies = try? live(database: database, secrets: secrets, downloadsDirectory: scratch, http: server)
+        else { return nil }
+        // After `live`, which clears credentials left by an earlier install of a new store.
+        try? secrets.set(Data("fake-credential".utf8), for: StoreAccountRepository.credentialAccount)
+        try? database.setCodable(ServerAccount(serverName: "Fake NeptoneD", apiAddress: "fake.invalid", deviceID: server.deviceID, grants: []), for: .account)
+        return dependencies
+    }
+
     /// Shared instance for SwiftUI previews.
     static let preview = AppDependencies.mock()
     #endif

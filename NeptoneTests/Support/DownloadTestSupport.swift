@@ -123,14 +123,15 @@ struct DownloadHarness {
 
     init(content: [MediaRef: Data], network: NetworkStatus = .wifi, storage: Int64? = 100 * 1_024 * 1_024 * 1_024,
          chunkDelay: Duration = .zero, database: AppDatabase? = nil, directory: URL? = nil,
-         fetcher: FakeDownloadFetcher? = nil, secrets: InMemorySecretStore? = nil) throws {
+         fetcher: FakeDownloadFetcher? = nil, secrets: InMemorySecretStore? = nil,
+         serverFetcher: (any DownloadFetcher)? = nil) throws {
         self.database = try database ?? AppDatabase.inMemory()
         self.directory = directory ?? DownloadFixtures.temporaryDirectory()
         self.network = ManualNetworkMonitor(network)
         self.fetcher = fetcher ?? FakeDownloadFetcher(content: content, delay: chunkDelay)
         let store = secrets ?? self.secrets
         manager = DownloadManager(
-            database: self.database, directory: self.directory, fetcher: self.fetcher,
+            database: self.database, directory: self.directory, fetcher: serverFetcher ?? self.fetcher,
             keyring: DownloadKeyring(secrets: store), network: self.network,
             storage: FixedStorageInspector(bytes: storage), clock: clock, monotonic: monotonic, syncInterval: 16 * 1_024
         )
@@ -143,6 +144,16 @@ struct DownloadHarness {
 
     func record(_ ref: MediaRef) async -> DownloadRecord? {
         await manager.downloads().first { $0.ref == ref }
+    }
+
+    /// Polls until an async `condition` holds.
+    func waitFor(timeout: Duration = .seconds(10), _ condition: @escaping @Sendable () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return await condition()
     }
 
     /// Polls the manager until `condition` holds.

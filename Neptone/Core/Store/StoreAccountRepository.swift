@@ -20,8 +20,13 @@ actor StoreAccountRepository: AccountRepository {
         if let revoked = try? database.value(for: .account), revoked.hasPrefix("revoked:") {
             return .revoked(serverName: String(revoked.dropFirst("revoked:".count)))
         }
-        guard let account = try? database.codable(ServerAccount.self, for: .account),
-              (try? secrets.data(for: Self.credentialAccount)) ?? nil != nil else { return .signedOut }
+        guard let account = try? database.codable(ServerAccount.self, for: .account) else { return .signedOut }
+        switch try? database.value(for: .accountStatus) {
+        case "disabled": return .disabled(account)
+        case "reenroll": return .needsReenrollment(account)
+        default: break
+        }
+        guard (try? secrets.data(for: Self.credentialAccount)) ?? nil != nil else { return .signedOut }
         return .signedIn(account)
     }
 
@@ -30,6 +35,7 @@ actor StoreAccountRepository: AccountRepository {
     func signIn(_ result: EnrollmentResult) throws {
         try secrets.set(result.credential, for: Self.credentialAccount)
         try database.setCodable(result.account, for: .account)
+        try database.setValue(nil, for: .accountStatus)
         broadcaster.send(state())
     }
 
@@ -37,6 +43,7 @@ actor StoreAccountRepository: AccountRepository {
     func signOut() async throws {
         try secrets.set(nil, for: Self.credentialAccount)
         try database.setValue(nil, for: .account)
+        try database.setValue(nil, for: .accountStatus)
         await onSignOut()
         broadcaster.send(.signedOut)
     }
@@ -45,7 +52,37 @@ actor StoreAccountRepository: AccountRepository {
         let name = state().account?.serverName ?? "NeptoneD"
         try? secrets.set(nil, for: Self.credentialAccount)
         try? database.setValue("revoked:\(name)", for: .account)
+        try? database.setValue(nil, for: .accountStatus)
         await onSignOut()
         broadcaster.send(.revoked(serverName: name))
+    }
+
+    func markDisabled() async {
+        guard state().account != nil || (try? database.value(for: .accountStatus)) != nil else { return }
+        try? database.setValue("disabled", for: .accountStatus)
+        broadcaster.send(state())
+    }
+
+    /// The credential is useless now, so it's removed; the account record stays so the
+    /// library remains browsable until the listener signs in again.
+    func markNeedsReenrollment() async {
+        guard (try? database.codable(ServerAccount.self, for: .account)) != nil else { return }
+        try? secrets.set(nil, for: Self.credentialAccount)
+        try? database.setValue("reenroll", for: .accountStatus)
+        broadcaster.send(state())
+    }
+
+    func update(from me: ServerAccount) async {
+        guard var account = try? database.codable(ServerAccount.self, for: .account) else { return }
+        account.grants = me.grants
+        account.displayName = me.displayName
+        account.features = me.features
+        account.certificateNotAfter = me.certificateNotAfter
+        account.certificateRenewAfter = me.certificateRenewAfter
+        account.maxOfflineDays = me.maxOfflineDays
+        if !me.deviceID.isEmpty { account.deviceID = me.deviceID }
+        try? database.setCodable(account, for: .account)
+        if (try? database.value(for: .accountStatus)) == "disabled" { try? database.setValue(nil, for: .accountStatus) }
+        broadcaster.send(state())
     }
 }

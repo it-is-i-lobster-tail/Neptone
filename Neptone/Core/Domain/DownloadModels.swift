@@ -1,8 +1,51 @@
 import Foundation
 
-/// An encoding the server can deliver. `original` is the published file; the others are
-/// server-side transcodes requested by name.
-enum AudioProfile: String, CaseIterable, Identifiable, Hashable, Sendable, Codable {
+/// A server encoding of an item's audio, by its contract name (`?profile=`): `original`, `flac`,
+/// `320`, `160`, `96` (music) or `64`, `32`, `24` (spoken). Open: a newer server's profile
+/// name round-trips unchanged.
+struct AudioProfile: RawRepresentable, Hashable, Sendable, Codable, CustomStringConvertible {
+    let rawValue: String
+
+    init(rawValue: String) { self.rawValue = rawValue }
+    init(_ rawValue: String) { self.rawValue = rawValue }
+
+    init(from decoder: any Decoder) throws {
+        rawValue = try decoder.singleValueContainer().decode(String.self)
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    static let original = AudioProfile("original")
+    static let flac = AudioProfile("flac")
+
+    /// Target bitrate in kbps; nil for `original` and `flac`.
+    var kbps: Int? { Int(rawValue) }
+
+    var description: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .original: "Original"
+        case .flac: "Lossless"
+        default: kbps.map { "\($0) kbps" } ?? rawValue
+        }
+    }
+
+    /// The contract's ladder per kind, best first.
+    static func ladder(for kind: MediaKind) -> [AudioProfile] {
+        switch kind {
+        case .music: ["original", "flac", "320", "160", "96", "24"].map { AudioProfile($0) }
+        case .podcasts, .audiobooks: ["original", "64", "32", "24"].map { AudioProfile($0) }
+        }
+    }
+}
+
+/// The listener's quality choice. Resolved per kind to a server profile, then to one the item
+/// actually offers (`…/representations`).
+enum AudioQuality: String, CaseIterable, Identifiable, Hashable, Sendable, Codable {
     case original
     case high
     case standard
@@ -22,10 +65,35 @@ enum AudioProfile: String, CaseIterable, Identifiable, Hashable, Sendable, Codab
     var detail: String {
         switch self {
         case .original: "As published on the server"
-        case .high: "About 256 kbps"
-        case .standard: "About 128 kbps"
-        case .low: "About 64 kbps"
+        case .high: "320 kbps music, 64 kbps spoken"
+        case .standard: "160 kbps music, 32 kbps spoken"
+        case .low: "96 kbps music, 24 kbps spoken"
         }
+    }
+
+    /// The profile this quality asks for.
+    func profile(for kind: MediaKind) -> AudioProfile {
+        switch (self, kind) {
+        case (.original, _): .original
+        case (.high, .music): AudioProfile("320")
+        case (.standard, .music): AudioProfile("160")
+        case (.low, .music): AudioProfile("96")
+        case (.high, _): AudioProfile("64")
+        case (.standard, _): AudioProfile("32")
+        case (.low, _): AudioProfile("24")
+        }
+    }
+
+    /// The best offered profile at or below this quality's target (`original` when the item
+    /// offers nothing smaller, e.g. a low-bitrate source).
+    func resolve(for kind: MediaKind, offered: [AudioProfile]) -> AudioProfile {
+        let wanted = profile(for: kind)
+        guard wanted != .original, let target = wanted.kbps else { return .original }
+        if offered.contains(wanted) { return wanted }
+        let lower = offered.compactMap { profile in profile.kbps.map { (profile, $0) } }
+            .filter { $0.1 <= target }
+            .max { $0.1 < $1.1 }
+        return lower?.0 ?? .original
     }
 }
 
@@ -81,19 +149,39 @@ struct DownloadSettings: Hashable, Sendable, Codable {
     var wifiOnly = true
     /// nil means no cap beyond the device's free space.
     var storageCapBytes: Int64? = 10 * 1_024 * 1_024 * 1_024
-    var musicProfile: AudioProfile = .high
-    var podcastProfile: AudioProfile = .standard
-    var audiobookProfile: AudioProfile = .standard
-    /// Used instead of the per-kind profile when downloading over cellular.
-    var cellularProfile: AudioProfile = .low
+    var musicProfile: AudioQuality = .high
+    var podcastProfile: AudioQuality = .standard
+    var audiobookProfile: AudioQuality = .standard
+    /// Used instead of the per-kind quality when downloading over cellular.
+    var cellularProfile: AudioQuality = .low
+    /// Download new episodes of followed shows automatically (on Wi-Fi when `wifiOnly`).
+    var autoDownloadNewEpisodes = false
 
-    func profile(for kind: MediaKind, onCellular: Bool) -> AudioProfile {
+    func quality(for kind: MediaKind, onCellular: Bool) -> AudioQuality {
         if onCellular { return cellularProfile }
         return switch kind {
         case .music: musicProfile
         case .podcasts: podcastProfile
         case .audiobooks: audiobookProfile
         }
+    }
+
+    func profile(for kind: MediaKind, onCellular: Bool) -> AudioProfile {
+        quality(for: kind, onCellular: onCellular).profile(for: kind)
+    }
+
+    init() {}
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let defaults = DownloadSettings()
+        wifiOnly = try container.decodeIfPresent(Bool.self, forKey: .wifiOnly) ?? defaults.wifiOnly
+        storageCapBytes = try container.decodeIfPresent(Int64.self, forKey: .storageCapBytes)
+        musicProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .musicProfile) ?? defaults.musicProfile
+        podcastProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .podcastProfile) ?? defaults.podcastProfile
+        audiobookProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .audiobookProfile) ?? defaults.audiobookProfile
+        cellularProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .cellularProfile) ?? defaults.cellularProfile
+        autoDownloadNewEpisodes = try container.decodeIfPresent(Bool.self, forKey: .autoDownloadNewEpisodes) ?? false
     }
 
     static let storageCapChoices: [Int64?] = [
@@ -110,4 +198,12 @@ enum OfflineAvailability: Hashable, Sendable {
     case available(daysRemaining: Int)
     /// More than 30 days since the last successful server check.
     case lockedUntilReconnect
+}
+
+/// Streaming quality, separate from downloads: Wi-Fi and cellular choices.
+struct PlaybackQuality: Hashable, Sendable, Codable {
+    var wifi: AudioQuality = .original
+    var cellular: AudioQuality = .standard
+
+    func quality(onCellular: Bool) -> AudioQuality { onCellular ? cellular : wifi }
 }

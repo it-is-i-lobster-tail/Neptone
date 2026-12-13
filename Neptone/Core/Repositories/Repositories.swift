@@ -59,7 +59,7 @@ struct ProgressConflict: Hashable, Sendable, Identifiable {
     var localIsFinished: Bool
     var serverPosition: TimeInterval
     var serverIsFinished: Bool
-    var serverRevision: Int
+    var serverRevision: Revision
     var outboxID: UUID
 
     var id: MediaRef { ref }
@@ -72,6 +72,13 @@ protocol AccountRepository: Sendable {
     func signOut() async throws
     /// Called when the server reports this device revoked.
     func markRevoked() async
+    /// `403 account_disabled`. Nothing is erased.
+    func markDisabled() async
+    /// The certificate expired or the server no longer accepts it: sign in again.
+    func markNeedsReenrollment() async
+    /// A successful `GET /v1/me`: refreshed grants, features and certificate dates. Clears a
+    /// disabled state (the operator re-enabled the account).
+    func update(from me: ServerAccount) async
 }
 
 protocol DownloadsRepository: Sendable {
