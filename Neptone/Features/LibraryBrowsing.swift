@@ -64,7 +64,7 @@ enum LibraryCollection: Hashable {
 struct LibraryLink: Identifiable {
     let title: String
     var subtitle: String?
-    var artwork: String?
+    var artwork: ArtworkRef?
     var icon: String?
     var count: Int?
     let route: LibraryRoute

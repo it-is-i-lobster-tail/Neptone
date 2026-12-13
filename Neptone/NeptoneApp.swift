@@ -5,14 +5,16 @@ struct NeptoneApp: App {
     @State private var router: AppRouter
     @State private var session: ListeningSession
     @AppStorage("appearance") private var appearance: AppAppearance = .system
+    private let dependencies: AppDependencies
 
     init() {
         let arguments = ProcessInfo.processInfo.arguments
         let router = AppRouter()
+        let dependencies = AppDependencies.forLaunch(arguments: arguments)
+        self.dependencies = dependencies
         _router = State(initialValue: router)
         _session = State(initialValue: ListeningSession(
-            isLibraryEmpty: arguments.contains("--empty-library"),
-            neptuneUnavailable: arguments.contains("--neptune-unavailable"),
+            dependencies: dependencies,
             showPlayer: { router.openPlayer() }
         ))
 
@@ -28,7 +30,10 @@ struct NeptoneApp: App {
             AppShell()
                 .environment(router)
                 .environment(session)
+                .environment(\.dependencies, dependencies)
+                .environment(\.artworkResolver, dependencies.artwork)
                 .preferredColorScheme(colorScheme)
+                .task { await session.libraryModel.start() }
         }
     }
 
@@ -38,5 +43,14 @@ struct NeptoneApp: App {
         case .light: .light
         case .dark: .dark
         }
+    }
+}
+
+extension AppDependencies {
+    /// `-useMockData` runs on the demo catalog; otherwise the app uses the on-device store.
+    /// `--empty-library` and `--neptune-unavailable` shape the demo for screenshots and tests.
+    static func forLaunch(arguments: [String]) -> AppDependencies {
+        let neptuneUnavailable = arguments.contains("--neptune-unavailable")
+        return .mock(emptyLibrary: arguments.contains("--empty-library"), neptuneUnavailable: neptuneUnavailable)
     }
 }

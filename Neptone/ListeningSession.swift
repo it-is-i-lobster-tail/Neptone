@@ -1,48 +1,67 @@
 import Foundation
 import Observation
 
+/// The listening state the screens observe: what is playing, the queue, history and positions.
+///
+/// It owns queue policy and delegates sound to a `PlaybackEngine`. Catalog data comes from the
+/// `LibraryModel` (repositories); positions are saved through `ProgressReporter`.
 @MainActor
 @Observable
 final class ListeningSession {
-    let library: [MediaItem]
+    let libraryModel: LibraryModel
     let neptuneUnavailable: Bool
     private(set) var currentItem: MediaItem?
     private(set) var isPlaying = false
     private(set) var queue: [MediaItem] = []
-    private(set) var playlists: [MusicPlaylist]
-    private(set) var recentChannels: [String]
+    private(set) var playbackRate: Float = 1
+    /// Live position of `currentItem`, updated from engine events.
+    private(set) var currentPosition: TimeInterval = 0
 
-    private var positions: [String: TimeInterval]
-    private var recentAudiobooks: [MediaItem]
-    private var history: [MediaItem] = []
-    private var restrictedQueueKind: MediaKind?
-    private let showPlayer: () -> Void
+    @ObservationIgnored private var history: [MediaItem] = []
+    @ObservationIgnored private var restrictedQueueKind: MediaKind?
+    @ObservationIgnored private let engine: any PlaybackEngine
+    @ObservationIgnored private let sources: any PlayableSourceResolver
+    @ObservationIgnored private let reporter: ProgressReporter
+    @ObservationIgnored private let listening: any ListeningStateRepository
+    @ObservationIgnored private let showPlayer: () -> Void
+    @ObservationIgnored private var loadGeneration = 0
 
     init(
-        isLibraryEmpty: Bool = false,
-        neptuneUnavailable: Bool = false,
+        dependencies: AppDependencies,
+        libraryModel: LibraryModel? = nil,
+        engine: (any PlaybackEngine)? = nil,
+        reporter: ProgressReporter? = nil,
         showPlayer: @escaping () -> Void = {}
     ) {
-        library = isLibraryEmpty ? [] : MockLibrary.items
-        playlists = isLibraryEmpty ? [] : MockLibrary.playlists
-        recentChannels = isLibraryEmpty ? [] : MockLibrary.recentChannels
-        recentAudiobooks = isLibraryEmpty ? [] : [MockLibrary.nightOrchard]
-        self.neptuneUnavailable = neptuneUnavailable
+        let model = libraryModel ?? LibraryModel(dependencies: dependencies)
+        self.libraryModel = model
+        self.engine = engine ?? dependencies.makePlaybackEngine()
+        sources = dependencies.sources
+        listening = dependencies.listening
+        neptuneUnavailable = dependencies.neptuneUnavailable
+        self.reporter = reporter ?? ProgressReporter(repository: dependencies.listening)
         self.showPlayer = showPlayer
-        positions = isLibraryEmpty ? [:] : [
-            MockLibrary.nightOrchard.id: MockLibrary.nightOrchardResumePosition
-        ]
+        self.engine.eventHandler = { [weak self] event in self?.handle(event) }
     }
 
+    // MARK: Library passthrough
+
+    var library: [MediaItem] { libraryModel.items }
+    var playlists: [MusicPlaylist] { libraryModel.playlists }
+    var recentChannels: [String] { libraryModel.recentChannels }
     var isLibraryEmpty: Bool { library.isEmpty }
+    var hasLoadedLibrary: Bool { libraryModel.hasLoaded }
 
     var audiobookToResume: MediaItem? {
-        recentAudiobooks.first { position(for: $0) < $0.duration }
+        libraryModel.recentAudiobookIDs
+            .compactMap { id in library.first { $0.kind == .audiobooks && $0.id == id } }
+            .first { position(for: $0) < $0.duration }
     }
 
+    // MARK: Positions
+
     var position: TimeInterval {
-        guard let currentItem else { return 0 }
-        return position(for: currentItem)
+        currentItem == nil ? 0 : currentPosition
     }
 
     var currentChapter: Chapter? {
@@ -60,8 +79,11 @@ final class ListeningSession {
     }
 
     func position(for item: MediaItem) -> TimeInterval {
-        positions[item.id, default: 0]
+        if item.id == currentItem?.id { return currentPosition }
+        return libraryModel.progress[item.ref]?.position ?? 0
     }
+
+    // MARK: Starting playback
 
     func play(_ item: MediaItem, queue upcomingItems: [MediaItem]? = nil, queueKind: MediaKind? = nil) {
         startPlayback(item, queue: upcomingItems, queueKind: queueKind)
@@ -93,25 +115,50 @@ final class ListeningSession {
         start(item, at: resumePosition(for: item))
     }
 
+    // MARK: Transport
+
     func togglePlayback() {
         guard let currentItem else {
             playNext()
             return
         }
         if isPlaying {
-            isPlaying = false
-        } else {
+            pause()
+        } else if currentPosition >= currentItem.duration || engine.currentItem?.ref != currentItem.ref {
             start(currentItem, at: resumePosition(for: currentItem))
+        } else {
+            isPlaying = true
+            engine.play()
         }
+    }
+
+    func pause() {
+        guard let currentItem, isPlaying else { return }
+        isPlaying = false
+        engine.pause()
+        reporter.record(currentItem.ref, position: currentPosition, duration: currentItem.duration, force: true)
+    }
+
+    func resume() {
+        guard currentItem != nil, !isPlaying else { return }
+        togglePlayback()
     }
 
     func seek(to time: TimeInterval) {
         guard let currentItem, time.isFinite else { return }
-        positions[currentItem.id] = min(max(0, time), currentItem.duration)
+        currentPosition = min(max(0, time), currentItem.duration)
+        libraryModel.applyLocalProgress(currentItem.ref, position: currentPosition, isFinished: false)
+        engine.seek(to: currentPosition)
+        reporter.record(currentItem.ref, position: currentPosition, duration: currentItem.duration, force: true)
     }
 
     func skip(by interval: TimeInterval) {
         seek(to: position + interval)
+    }
+
+    func setPlaybackRate(_ rate: Float) {
+        playbackRate = PlaybackRate.clamp(rate)
+        engine.setRate(playbackRate)
     }
 
     func playNext() {
@@ -140,10 +187,31 @@ final class ListeningSession {
         start(item, at: item.kind == .audiobooks ? resumePosition(for: item) : 0)
     }
 
+    // MARK: Chapters
+
     func selectChapter(_ chapter: Chapter) {
         guard currentItem?.chapters.contains(chapter) == true else { return }
         seek(to: chapter.start)
     }
+
+    func skipToNextChapter() {
+        guard let currentItem,
+              let next = currentItem.chapters.first(where: { $0.start > currentPosition + 0.5 }) else { return }
+        seek(to: next.start)
+    }
+
+    /// Restarts the current chapter, or goes to the previous one within its first 3 seconds.
+    func skipToPreviousChapter() {
+        guard let currentItem, let chapter = currentChapter,
+              let index = currentItem.chapters.firstIndex(of: chapter) else { return }
+        if currentPosition - chapter.start < 3, index > 0 {
+            seek(to: currentItem.chapters[index - 1].start)
+        } else {
+            seek(to: chapter.start)
+        }
+    }
+
+    // MARK: Queue
 
     func canEnqueue(_ item: MediaItem) -> Bool {
         allowsQueueing(item) && !queue.contains { $0.id == item.id }
@@ -152,6 +220,7 @@ final class ListeningSession {
     func enqueue(_ item: MediaItem) {
         guard canEnqueue(item) else { return }
         queue.append(item)
+        queueDidChange()
     }
 
     func canQueueSong(_ item: MediaItem) -> Bool {
@@ -166,31 +235,70 @@ final class ListeningSession {
         } else {
             queue.append(item)
         }
+        queueDidChange()
     }
 
     func add(_ item: MediaItem, toPlaylist id: String) {
-        guard item.kind == .music,
-              let index = playlists.firstIndex(where: { $0.id == id }),
-              !playlists[index].items.contains(where: { $0.id == item.id }) else { return }
-        playlists[index].items.append(item)
+        libraryModel.add(item, toPlaylist: id)
     }
 
     func removeFromQueue(_ item: MediaItem) {
+        let count = queue.count
         queue.removeAll { $0.id == item.id }
+        if queue.count != count { queueDidChange() }
     }
 
-    // Advances only while Neptone is active. All progress belongs to this mock session.
-    func advance(by interval: TimeInterval) {
-        guard isPlaying, let currentItem else { return }
-        seek(to: position + interval)
-        guard position >= currentItem.duration else { return }
+    /// Persists the current position, e.g. when the app moves to the background.
+    func checkpoint() {
+        guard let currentItem else { return }
+        reporter.record(currentItem.ref, position: currentPosition, duration: currentItem.duration, force: true)
+    }
 
-        if queue.isEmpty {
+    // MARK: Engine events
+
+    private func handle(_ event: PlaybackEvent) {
+        switch event {
+        case .time(let ref, let time):
+            guard let currentItem, ref == currentItem.ref else { return }
+            currentPosition = min(time, currentItem.duration)
+            reporter.record(ref, position: currentPosition, duration: currentItem.duration, force: false)
+        case .status(let status):
+            switch status {
+            case .playing: isPlaying = true
+            case .paused, .idle, .failed: isPlaying = false
+            case .loading: break
+            }
+        case .finished(let ref):
+            guard let currentItem, ref == currentItem.ref else { return }
+            finish(currentItem)
+            if queue.isEmpty {
+                isPlaying = false
+            } else {
+                playNext()
+            }
+        case .advanced(let from, let to):
+            guard let currentItem, from == currentItem.ref, let next = queue.first, next.ref == to else { return }
+            finish(currentItem)
+            queue.removeFirst()
+            history.append(currentItem)
+            self.currentItem = next
+            currentPosition = 0
+            libraryModel.noteListened(to: next)
+            prepareGaplessNext()
+            queueDidChange()
+        case .failed(let ref, _):
+            guard ref == currentItem?.ref else { return }
             isPlaying = false
-        } else {
-            playNext()
         }
     }
+
+    private func finish(_ item: MediaItem) {
+        currentPosition = item.duration
+        libraryModel.applyLocalProgress(item.ref, position: item.duration, isFinished: true)
+        reporter.record(item.ref, position: item.duration, duration: item.duration, force: true)
+    }
+
+    // MARK: Helpers
 
     private func allowsQueueing(_ item: MediaItem) -> Bool {
         (restrictedQueueKind == nil || restrictedQueueKind == item.kind) && currentItem?.id != item.id
@@ -202,17 +310,64 @@ final class ListeningSession {
     }
 
     private func start(_ item: MediaItem, at time: TimeInterval) {
+        if let previous = currentItem, previous.id != item.id {
+            reporter.record(previous.ref, position: currentPosition, duration: previous.duration, force: true)
+        }
         currentItem = item
-        positions[item.id] = time
+        currentPosition = time
         isPlaying = true
-        if item.kind == .podcasts, !item.creator.isEmpty, recentChannels.first != item.creator {
-            recentChannels.removeAll { $0 == item.creator }
-            recentChannels.insert(item.creator, at: 0)
+        libraryModel.applyLocalProgress(item.ref, position: time, isFinished: false)
+        libraryModel.noteListened(to: item)
+        reporter.record(item.ref, position: time, duration: item.duration, force: true)
+        queueDidChange()
+
+        loadGeneration += 1
+        let generation = loadGeneration
+        let sources = sources
+        Task {
+            let source = await sources.source(for: item.ref)
+            // A newer start() superseded this one while the source was resolving.
+            guard generation == self.loadGeneration, self.currentItem?.id == item.id else { return }
+            self.engine.setRate(self.playbackRate)
+            self.engine.load(self.playbackItem(for: item, source: source), at: self.currentPosition, autoplay: self.isPlaying)
+            self.prepareGaplessNext()
         }
-        if item.kind == .audiobooks, recentAudiobooks.first?.id != item.id,
-           library.contains(where: { $0.id == item.id }) {
-            recentAudiobooks.removeAll { $0.id == item.id }
-            recentAudiobooks.insert(item, at: 0)
+    }
+
+    /// Only consecutive songs are handed to the engine for gapless transitions; spoken audio
+    /// always restarts through `start` so it can resume from its saved position.
+    private func prepareGaplessNext() {
+        guard let currentItem, currentItem.kind == .music, let next = queue.first, next.kind == .music else {
+            engine.prepareNext(nil)
+            return
         }
+        let generation = loadGeneration
+        let sources = sources
+        Task {
+            let source = await sources.source(for: next.ref)
+            guard generation == self.loadGeneration, self.queue.first?.id == next.id else { return }
+            self.engine.prepareNext(self.playbackItem(for: next, source: source))
+        }
+    }
+
+    private func queueDidChange() {
+        if engine.currentItem?.ref == currentItem?.ref {
+            prepareGaplessNext()
+        }
+        let refs = queue.map(\.ref)
+        let listening = listening
+        Task { try? await listening.saveQueue(refs) }
+    }
+
+    private func playbackItem(for item: MediaItem, source: PlayableSource) -> PlaybackItem {
+        PlaybackItem(
+            ref: item.ref,
+            source: source,
+            duration: item.duration,
+            title: item.title,
+            artist: item.creator,
+            album: item.collectionTitle,
+            artwork: item.artwork
+        )
     }
 }

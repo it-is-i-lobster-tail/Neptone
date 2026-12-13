@@ -1,0 +1,57 @@
+import Foundation
+import SwiftUI
+
+/// How the app produces sound.
+enum PlaybackConfiguration: Sendable {
+    /// No audio; a clock walks through catalog durations. Used with the demo catalog.
+    case simulated
+}
+
+/// Every service the UI depends on, injected through the environment.
+///
+/// Build one with `.mock()` for previews, tests and `-useMockData`, or `.live()` for the real
+/// on-device store. Nothing below the UI reaches for a singleton.
+struct AppDependencies: Sendable {
+    var music: any MusicRepository
+    var podcasts: any PodcastRepository
+    var audiobooks: any AudiobookRepository
+    var listening: any ListeningStateRepository
+    var account: any AccountRepository
+    var downloads: any DownloadsRepository
+    var enrollment: any EnrollmentService
+    var artwork: any ArtworkResolver
+    var sources: any PlayableSourceResolver
+    var playback: PlaybackConfiguration
+    var neptuneUnavailable = false
+
+    static func mock(emptyLibrary: Bool = false, neptuneUnavailable: Bool = false) -> AppDependencies {
+        AppDependencies(
+            music: MockMusicRepository(empty: emptyLibrary),
+            podcasts: MockPodcastRepository(empty: emptyLibrary),
+            audiobooks: MockAudiobookRepository(empty: emptyLibrary),
+            listening: MockListeningStateRepository(empty: emptyLibrary),
+            account: MockAccountRepository(),
+            downloads: MockDownloadsRepository(),
+            enrollment: FakeEnrollmentService(),
+            artwork: DemoArtworkResolver(),
+            sources: RemoteSourceResolver(),
+            playback: .simulated,
+            neptuneUnavailable: neptuneUnavailable
+        )
+    }
+
+    /// Shared instance for SwiftUI previews.
+    static let preview = AppDependencies.mock()
+
+    @MainActor
+    func makePlaybackEngine() -> any PlaybackEngine {
+        switch playback {
+        case .simulated:
+            SimulatedPlaybackEngine()
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var dependencies: AppDependencies = .preview
+}

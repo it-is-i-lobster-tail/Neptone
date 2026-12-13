@@ -15,7 +15,7 @@ struct NowPlayingScreen: View {
                 header
 
                 if let item = session.currentItem {
-                    MediaCover(name: item.artwork, radius: 24)
+                    MediaCover(artwork: item.artwork, radius: 24)
                         .frame(maxWidth: 329)
                         .frame(maxWidth: .infinity)
 
