@@ -7,6 +7,7 @@ struct LibraryScreen: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var query = ""
     @State private var isNarrow = false
+    @State private var sync = SyncModel()
 
     let kind: MediaKind
 
@@ -20,6 +21,7 @@ struct LibraryScreen: View {
             TabHeader(title: kind.title, query: $query, showsNeptune: true)
 
             LibraryScroll(compact: compactMusicLayout) {
+                SyncStatusBanner(model: sync)
                 if catalog.items.isEmpty {
                     if session.hasLoadedLibrary {
                         LibraryEmptyState(kind: kind)
@@ -41,6 +43,9 @@ struct LibraryScreen: View {
         .background(NeptoneTheme(colorScheme).background.ignoresSafeArea())
         .navigationTitle(kind.title)
         .toolbarVisibility(.hidden, for: .navigationBar)
+        .task {
+            if dependencies.syncIssues != nil { await sync.bind(dependencies) }
+        }
         .onGeometryChange(for: Bool.self) { geometry in
             geometry.size.width <= 380
         } action: { isNarrow = $0 }

@@ -4,14 +4,17 @@ enum SettingsPage: Hashable {
     case appearance
     case tabs
     case downloads
+    case sync
     case account(opensSignIn: Bool)
     case faq(FAQEntry?)
 }
 
 struct SettingsScreen: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dependencies) private var dependencies
     @AppStorage("appearance") private var appearance: AppAppearance = .system
     @State private var query = ""
+    @State private var sync = SyncModel()
 
     private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
 
@@ -41,6 +44,7 @@ struct SettingsScreen: View {
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .navigationBar)
+        .task { await sync.bind(dependencies) }
         .navigationDestination(for: SettingsPage.self) { page in
             switch page {
             case .appearance:
@@ -49,6 +53,8 @@ struct SettingsScreen: View {
                 TabSettingsScreen()
             case .downloads:
                 DownloadSettingsScreen()
+            case .sync:
+                SyncSettingsScreen()
             case .account(let opensSignIn):
                 AccountSettingsScreen(opensSignIn: opensSignIn)
             case .faq(let entry):
@@ -74,6 +80,17 @@ struct SettingsScreen: View {
             NavigationLink(value: SettingsPage.downloads) {
                 SettingsLabel("Downloads", symbol: "arrow.down.circle")
             }
+            NavigationLink(value: SettingsPage.sync) {
+                LabeledContent {
+                    if sync.attentionCount > 0 {
+                        Text("\(sync.attentionCount)")
+                            .foregroundStyle(theme.secondary)
+                    }
+                } label: {
+                    SettingsLabel("Sync", symbol: "arrow.triangle.2.circlepath")
+                }
+            }
+            .accessibilityIdentifier("settings.sync")
             NavigationLink(value: SettingsPage.account(opensSignIn: false)) {
                 SettingsLabel("NeptoneD", symbol: "server.rack")
             }
@@ -150,6 +167,7 @@ private struct SettingMatch: Identifiable {
         SettingMatch("Download on Wi-Fi Only", symbol: "wifi", path: "Settings › Downloads", keywords: "cellular mobile data wifi network", page: .downloads),
         SettingMatch("Storage Limit", symbol: "internaldrive", path: "Settings › Downloads", keywords: "space cap gigabytes disk", page: .downloads),
         SettingMatch("Download Quality", symbol: "dial.medium", path: "Settings › Downloads", keywords: "bitrate profile original high standard data saver cellular", page: .downloads),
+        SettingMatch("Sync", symbol: "arrow.triangle.2.circlepath", path: "Settings", keywords: "conflict outbox retry discard offline server unreachable status", page: .sync),
         SettingMatch("NeptoneD", symbol: "server.rack", path: "Settings", keywords: "server account library libraries sign out device", page: .account(opensSignIn: false)),
         SettingMatch("Sign in to NeptoneD", symbol: "qrcode.viewfinder", path: "Settings › NeptoneD", keywords: "connect server login enroll qr code scan paste add source", page: .account(opensSignIn: true)),
         SettingMatch("FAQ", symbol: "questionmark.circle", path: "Settings", keywords: "frequently asked questions help support", page: .faq(nil))

@@ -65,15 +65,26 @@ actor ServerSession {
             await queueNewEpisodes()
             await refreshPlaylistDownloads()
             lastError = nil
+            noteReachability(failure: nil)
             return true
         } catch let error as RemoteAPIError {
             lastError = error
+            if case .transient(let message) = error { noteReachability(failure: message) }
             await Self.route(error, to: account)
             return false
         } catch {
             lastError = .transient(String(describing: error))
+            noteReachability(failure: String(describing: error))
             return false
         }
+    }
+
+    /// For Settings › Sync and the library's status line: when the server was last reached.
+    private func noteReachability(failure: String?) {
+        let now = Date()
+        let previous = try? database.codable(ServerReachability.self, for: .serverReachability)
+        let next = ServerReachability(lastAttempt: now, lastSuccess: failure == nil ? now : previous?.lastSuccess, failure: failure)
+        try? database.setCodable(next, for: .serverReachability)
     }
 
     static func route(_ error: RemoteAPIError, to account: any AccountRepository) async {

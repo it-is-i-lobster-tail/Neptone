@@ -349,6 +349,8 @@ extension AppDatabase {
         /// Sync kinds the change feed has been seen to carry (JSON array). Kinds listed here
         /// come from the feed; the rest are reconciled from their list routes.
         case feedKinds
+        /// `ServerReachability` (JSON): the last attempt to reach the server and how it went.
+        case serverReachability
     }
 
     func value(for key: Key) throws -> String? {
@@ -370,6 +372,11 @@ extension AppDatabase {
         } else {
             try db.execute(sql: "DELETE FROM keyValue WHERE key = ?", arguments: [key.rawValue])
         }
+    }
+
+    static func codable<T: Decodable>(_ type: T.Type, for key: Key, in db: Database) throws -> T? {
+        guard let text = try String.fetchOne(db, sql: "SELECT value FROM keyValue WHERE key = ?", arguments: [key.rawValue]) else { return nil }
+        return try JSONDecoder().decode(T.self, from: Data(text.utf8))
     }
 
     func codable<T: Decodable>(_ type: T.Type, for key: Key) throws -> T? {

@@ -64,6 +64,8 @@ struct ProgressConflict: Hashable, Sendable, Identifiable {
     var serverIsFinished: Bool
     var serverRevision: Revision
     var outboxID: UUID
+    /// When this device saved its position.
+    var localUpdatedAt: Date?
 
     var id: MediaRef { ref }
 }

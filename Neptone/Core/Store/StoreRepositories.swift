@@ -181,6 +181,11 @@ struct StoreListeningStateRepository: ListeningStateRepository {
                 .order(Column("sequence"))
                 .fetchAll(db)
                 .compactMap(ProgressConflict.init)
+                .map { conflict in
+                    var conflict = conflict
+                    conflict.localUpdatedAt = try ProgressRecord.fetchOne(db, key: ["kind": conflict.ref.kind.rawValue, "itemID": conflict.ref.id])?.updatedAt
+                    return conflict
+                }
         }
     }
 

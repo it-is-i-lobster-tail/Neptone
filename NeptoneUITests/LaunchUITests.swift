@@ -334,3 +334,92 @@ final class FakeServerUITests: XCTestCase {
         XCTAssertTrue(book.waitForExistence(timeout: 10))
     }
 }
+
+/// Each sync and account state shows in the library's status line and in Settings › Sync, and
+/// conflicts and refused changes can be resolved there (`--fake-server -fakeScenario`).
+@MainActor
+final class SyncStateUITests: XCTestCase {
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    private func launch(_ scenario: String) -> XCUIApplication {
+        let app = XCUIApplication()
+        app.launchArguments = ["--fake-server", "--lamplight", "-fakeScenario", scenario]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        return app
+    }
+
+    /// The library's status line names the state; tapping it opens Settings › Sync, which says the same.
+    @discardableResult
+    private func expectStatus(_ app: XCUIApplication, _ name: String) -> XCUIApplication {
+        let banner = app.buttons["library.syncStatus.\(name)"]
+        XCTAssertTrue(banner.waitForExistence(timeout: 15), "library status line for \(name)")
+        banner.tap()
+        XCTAssertTrue(app.navigationBars["Sync"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.descendants(matching: .any)["sync.status.\(name)"].waitForExistence(timeout: 10), "Settings › Sync for \(name)")
+        return app
+    }
+
+    private func expectUpToDate(_ app: XCUIApplication) {
+        XCTAssertTrue(app.descendants(matching: .any)["sync.status.ok"].waitForExistence(timeout: 15), "resolved")
+    }
+
+    func testRevoked() {
+        let app = expectStatus(launch("revoked"), "revoked")
+        XCTAssertTrue(app.buttons["sync.signIn"].exists, "offers signing in again")
+    }
+
+    func testDisabled() {
+        let app = expectStatus(launch("disabled"), "disabled")
+        XCTAssertFalse(app.buttons["sync.signIn"].exists, "signing in again doesn't help")
+    }
+
+    func testNeedsReenrollment() {
+        let app = expectStatus(launch("reenroll"), "reenroll")
+        XCTAssertTrue(app.buttons["sync.signIn"].exists)
+    }
+
+    func testServerUnreachable() {
+        expectStatus(launch("unreachable"), "unreachable")
+    }
+
+    func testOfflineLimitApproaching() {
+        let app = expectStatus(launch("offlineApproaching"), "offlineApproaching")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Downloads pause in 4 days")).firstMatch.exists)
+    }
+
+    func testOfflineLimitExpired() {
+        expectStatus(launch("offlineExpired"), "offlineExpired")
+    }
+
+    func testProgressConflictTakesTheServersPosition() {
+        let app = expectStatus(launch("progressConflict"), "conflicts")
+        app.buttons["sync.progressConflict"].tap()
+        XCTAssertTrue(app.navigationBars["Choose a Position"].waitForExistence(timeout: 10))
+        let server = app.buttons["conflict.keepServer"]
+        XCTAssertTrue(server.label.contains("0:20"), server.label)
+        XCTAssertTrue(app.buttons["conflict.keepLocal"].label.contains("0:08"))
+        server.tap()
+        expectUpToDate(app)
+    }
+
+    func testPlaylistConflictKeepsBoth() {
+        let app = expectStatus(launch("playlistConflict"), "conflicts")
+        app.buttons["sync.playlistConflict"].tap()
+        XCTAssertTrue(app.navigationBars["Playlist Changed"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["conflict.keepMine"].exists)
+        XCTAssertTrue(app.buttons["conflict.takeServers"].exists)
+        app.buttons["conflict.duplicate"].tap()
+        expectUpToDate(app)
+    }
+
+    func testRefusedChangeCanBeRetried() {
+        let app = expectStatus(launch("failedChange"), "failed")
+        XCTAssertTrue(app.descendants(matching: .any)["sync.failedChange"].exists)
+        XCTAssertTrue(app.buttons["sync.discard"].exists)
+        app.buttons["sync.retry"].tap()
+        expectUpToDate(app)
+    }
+}

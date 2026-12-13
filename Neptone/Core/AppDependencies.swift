@@ -31,9 +31,15 @@ struct AppDependencies: Sendable {
     var server: ServerSession?
     /// Server search and home with a local fallback (nil without a transport).
     var catalogService: CatalogService?
+    /// Playlist conflicts and refused changes (nil for the demo catalog).
+    var syncIssues: (any SyncIssuesRepository)?
     var neptuneUnavailable = false
     /// The connection to the NeptoneD server; nil for the demo catalog.
     var transport: Transport?
+    #if DEBUG
+    /// Runs before the background services start (`-fakeScenario`).
+    var prepare: (@Sendable () async -> Void)?
+    #endif
     /// Set when the app had to start without its saved library (e.g. a database written by a
     /// newer version). The UI explains it; the files on disk are left untouched.
     var startupIssue: String?
@@ -117,6 +123,7 @@ struct AppDependencies: Sendable {
             let engine = dependencies.makeSyncEngine(database: database, remote: LiveRemoteAPI(http: http, catalog: StoreCatalogLookup(database: database)))
             dependencies.server = ServerSession(http: http, database: database, account: dependencies.account, downloads: downloads, engine: engine)
             dependencies.catalogService = CatalogService(http: http, database: database)
+            dependencies.syncIssues = StoreSyncIssuesRepository(database: database)
         }
         return dependencies
     }
@@ -171,6 +178,9 @@ struct AppDependencies: Sendable {
     /// Long-running background work for the live store: downloads and their account rules, and
     /// the transport (start, account-level server answers, automatic certificate renewal).
     func runBackgroundServices() async {
+        #if DEBUG
+        await prepare?()
+        #endif
         let downloads = downloads as? DownloadManager
         let account = account
         let server = server
@@ -214,7 +224,7 @@ struct AppDependencies: Sendable {
 
     #if DEBUG
     /// A throwaway signed-in store connected to an in-memory NeptoneD (UI tests).
-    static func fakeServer(_ server: FakeNeptoneServer = FakeNeptoneServer(), network: any NetworkMonitoring = SystemNetworkMonitor()) -> AppDependencies? {
+    static func fakeServer(_ server: FakeNeptoneServer = FakeNeptoneServer(), network: any NetworkMonitoring = SystemNetworkMonitor(), scenario: FakeScenario? = nil) -> AppDependencies? {
         let scratch = FileManager.default.temporaryDirectory.appending(path: "neptone-fake-\(UUID().uuidString)", directoryHint: .isDirectory)
         let secrets = InMemorySecretStore()
         guard let database = try? AppDatabase.inMemory(),
@@ -223,7 +233,11 @@ struct AppDependencies: Sendable {
         // After `live`, which clears credentials left by an earlier install of a new store.
         try? secrets.set(Data("fake-credential".utf8), for: StoreAccountRepository.credentialAccount)
         try? database.setCodable(ServerAccount(serverName: "Fake NeptoneD", apiAddress: "fake.invalid", deviceID: server.deviceID, grants: []), for: .account)
-        return dependencies
+        var prepared = dependencies
+        if let scenario {
+            prepared.prepare = { try? await scenario.prepare(server: server, database: database) }
+        }
+        return prepared
     }
 
     /// Shared instance for SwiftUI previews.
