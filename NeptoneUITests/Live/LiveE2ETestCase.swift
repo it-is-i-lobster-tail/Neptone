@@ -180,6 +180,7 @@ class LiveE2ETestCase: XCTestCase {
 
     /// Scrolls the current screen until `element` is hittable, for up to `timeout` (the
     /// library roots load, and on small screens their home sections push rows below the fold).
+    @discardableResult
     func seek(_ element: XCUIElement, timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line) throws -> XCUIElement {
         let deadline = Date().addingTimeInterval(timeout)
         var swipes = 0

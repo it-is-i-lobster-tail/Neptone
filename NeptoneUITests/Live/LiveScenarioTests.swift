@@ -457,7 +457,7 @@ final class E08_Revocation: LiveE2ETestCase {
 /// 9. Account disabled: the app says so; re-enabled: it recovers.
 final class E09_AccountDisabled: LiveE2ETestCase {
     override func tearDown() async throws {
-        try? await control("POST", "account", ["account": account("disable"), "disabled": false])
+        _ = try? await control("POST", "account", ["account": account("disable"), "disabled": false])
         try await super.tearDown()
     }
 

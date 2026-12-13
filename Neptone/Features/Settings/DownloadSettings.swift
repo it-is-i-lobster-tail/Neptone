@@ -124,8 +124,10 @@ extension DownloadState {
 }
 
 enum ByteCount {
+    /// Binary units, like the storage limit choices (10 GiB reads "10 GB", not "10.74 GB"),
+    /// so the space used and the limit compare directly.
     static func format(_ bytes: Int64) -> String {
-        bytes.formatted(.byteCount(style: .file))
+        bytes.formatted(.byteCount(style: .memory))
     }
 
     static func capTitle(_ cap: Int64?) -> String {

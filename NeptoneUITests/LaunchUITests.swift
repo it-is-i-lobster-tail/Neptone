@@ -670,3 +670,59 @@ final class QualityLadderUITests: XCTestCase {
         option.tap()
     }
 }
+
+/// The largest accessibility text size: transport controls stay reachable by scrolling.
+final class LargeTextUITests: XCTestCase {
+    @MainActor
+    func testNowPlayingTransportIsReachableAtTheLargestTextSize() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-useMockData", NeptoneUITestCase.themeArgument,
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        app.tabBars.buttons["Audiobooks"].tap()
+        let resume = app.buttons["Resume"].firstMatch
+        for _ in 0..<6 where !resume.isHittable { app.swipeUp() }
+        resume.tap()
+        let playPause = app.buttons["player.playPause"]
+        XCTAssertTrue(playPause.waitForExistence(timeout: 10))
+        for _ in 0..<12 where !playPause.isHittable { app.swipeUp() }
+        XCTAssertTrue(playPause.isHittable, "play/pause can be scrolled to")
+        let before = playPause.label
+        playPause.tap()
+        XCTAssertNotEqual(playPause.label, before)
+        let speed = app.buttons["player.speed"]
+        for _ in 0..<6 where !speed.isHittable { app.swipeUp() }
+        XCTAssertTrue(speed.isHittable, "the speed control can be scrolled to")
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "now-playing-xxxl"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
+    @MainActor
+    func testMusicHomeKeepsCountsAndChevronsAndDownloadsQualityWraps() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-useMockData", NeptoneUITestCase.themeArgument,
+                               "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["Albums, 19"].firstMatch.waitForExistence(timeout: 10), "the count stays in the row")
+        let home = XCTAttachment(screenshot: app.screenshot())
+        home.name = "music-home-xxxl"
+        home.lifetime = .keepAlways
+        add(home)
+        app.tabBars.buttons["Settings"].tap()
+        app.buttons["settings.downloads"].tap()
+        XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
+        let quality = app.descendants(matching: .any)["downloads.quality.music"]
+        for _ in 0..<6 where !quality.isHittable { app.swipeUp() }
+        XCTAssertTrue(quality.isHittable)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "downloads-xxxl"
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}

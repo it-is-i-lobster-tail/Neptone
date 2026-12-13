@@ -332,7 +332,7 @@ struct SyncStatusRow: View {
     }
 }
 
-/// A one-line status above the library when sync needs attention; opens Settings › Sync.
+/// A status above the library when sync needs attention; opens Settings › Sync.
 struct SyncStatusBanner: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppRouter.self) private var router
@@ -353,12 +353,13 @@ struct SyncStatusBanner: View {
                             .frame(width: 28)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(health.title)
+                                .fixedSize(horizontal: false, vertical: true)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(theme.foreground)
                             Text(health.message)
                                 .font(.footnote)
                                 .foregroundStyle(theme.secondary)
-                                .lineLimit(2)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")

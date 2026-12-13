@@ -30,6 +30,8 @@ extension AudioQuality {
 
 /// A quality picker: the server's ladder when it reports one, else the fixed qualities.
 struct QualityPicker: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let title: String
     let symbol: String
     let kind: MediaKind
@@ -40,30 +42,66 @@ struct QualityPicker: View {
 
     var body: some View {
         Group {
-            if let ladder = ladders.ladder(for: kind) {
-                Picker(selection: Binding(
-                    get: { (profile ?? quality.profile(for: kind)).resolve(offered: ladder) },
-                    set: { profile = $0 }
-                )) {
-                    ForEach(ladder, id: \.self) { option in
-                        Text(option.label(lossyCodec: ladders.lossyCodec)).tag(option)
-                    }
+            if dynamicTypeSize.isAccessibilitySize {
+                // A menu picker's value truncates beside a wrapped label: stack them instead.
+                Menu {
+                    Picker(title, selection: selection) { options }
                 } label: {
-                    SettingsLabel(title, symbol: symbol)
+                    VStack(alignment: .leading, spacing: 4) {
+                        SettingsLabel(title, symbol: symbol)
+                        HStack(alignment: .firstTextBaseline, spacing: 4) {
+                            Text(currentLabel)
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.body)
+                                .accessibilityHidden(true)
+                        }
+                        .foregroundStyle(NeptoneTheme(colorScheme).accent)
+                        .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .multilineTextAlignment(.leading)
                 }
+                .accessibilityLabel(title)
+                .accessibilityValue(currentLabel)
             } else {
-                Picker(selection: Binding(
-                    get: { quality },
-                    set: { quality = $0; profile = nil }
-                )) {
-                    ForEach(AudioQuality.allCases) { option in
-                        Text(option.label(for: kind)).tag(option)
-                    }
-                } label: {
+                Picker(selection: selection) { options } label: {
                     SettingsLabel(title, symbol: symbol)
                 }
             }
         }
         .accessibilityIdentifier(identifier ?? "")
+    }
+
+    /// The server's ladder when it reports one (a profile), else the fixed qualities.
+    private var selection: Binding<String> {
+        if let ladder = ladders.ladder(for: kind) {
+            return Binding(
+                get: { (profile ?? quality.profile(for: kind)).resolve(offered: ladder).rawValue },
+                set: { profile = AudioProfile($0) }
+            )
+        }
+        return Binding(get: { quality.rawValue }, set: { value in
+            quality = AudioQuality(rawValue: value) ?? quality
+            profile = nil
+        })
+    }
+
+    @ViewBuilder private var options: some View {
+        if let ladder = ladders.ladder(for: kind) {
+            ForEach(ladder, id: \.self) { option in
+                Text(option.label(lossyCodec: ladders.lossyCodec)).tag(option.rawValue)
+            }
+        } else {
+            ForEach(AudioQuality.allCases) { option in
+                Text(option.label(for: kind)).tag(option.rawValue)
+            }
+        }
+    }
+
+    private var currentLabel: String {
+        if let ladder = ladders.ladder(for: kind) {
+            return (profile ?? quality.profile(for: kind)).resolve(offered: ladder).label(lossyCodec: ladders.lossyCodec)
+        }
+        return quality.label(for: kind)
     }
 }
