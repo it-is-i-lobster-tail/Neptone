@@ -344,6 +344,15 @@ def make_handler(control):
                 if method == "GET" and url.path == "/server":
                     # A server-side read as the account: /v1/me/progress/{id}, /v1/me/queue, ...
                     return self.reply(200, {"body": c.player(c.probe(q["account"]), "get", q["path"])})
+                if method == "POST" and url.path == "/progress":
+                    # Another device moves the book: replace the server position (If-Match).
+                    d = c.probe(body["account"])
+                    current = c.player(d, "get", "/v1/me/progress/%s" % body["book_id"])
+                    update = {"track_id": current["track_id"], "position_ms": int(body["position_ms"]),
+                              "media_revision": current["media_revision"], "completed": False}
+                    saved = c.player(d, "-if-match", '"%s"' % current["revision"], "put",
+                                     "/v1/me/progress/%s" % body["book_id"], stdin=json.dumps(update))
+                    return self.reply(200, {"body": saved})
                 if method == "GET" and url.path == "/health":
                     return self.reply(200, {"ok": True})
                 return self.reply(404, {"error": "no route"})

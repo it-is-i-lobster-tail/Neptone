@@ -51,7 +51,7 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
         }
         if let failure { throw failure }
         let key = Data(base64Encoded: request.public_key)!
-        with { $0.acceptedKeys.insert(key) }
+        with { _ = $0.acceptedKeys.insert(key) }
         return EngineEnrollResult(
             status: 201,
             response: .init(device_id: "dev1", account_id: "acct1", device_uri: "urn:neptone:device:test-phone",

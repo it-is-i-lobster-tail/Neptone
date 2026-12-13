@@ -71,8 +71,8 @@ final class E02_Music: LiveE2ETestCase {
         waitFor(app.staticTexts["Prelude op. 28 no. 1"])
         waitForPlayback(past: 1)
 
-        XCTExpectFailure("Lock screen / Now Playing info can't be read from XCUITest on the simulator (MPNowPlayingInfoCenter is not exposed to the UI test runner); device-only check.") {
-            XCTAssertTrue(XCUIApplication(bundleIdentifier: "com.apple.springboard").staticTexts["Prelude op. 28 no. 1"].exists)
+        knownGap("Lock screen / Now Playing info can't be read from XCUITest on the simulator (MPNowPlayingInfoCenter is not exposed to the UI test runner); device-only check.") {
+            XCUIApplication(bundleIdentifier: "com.apple.springboard").staticTexts["Prelude op. 28 no. 1"].exists
         }
 
         // Gapless pair: let part 1 run out; part 2 follows without a pause.
@@ -86,9 +86,45 @@ final class E02_Music: LiveE2ETestCase {
         XCTAssertEqual(app.buttons["player.playPause"].label, "Pause", "part 2 should start by itself")
         waitForPlayback(past: 1)
 
-        XCTExpectFailure("No streaming-quality control in the app: PlaybackQuality (AppDatabase .playbackQuality) drives StreamingProfileSelector, but no view sets it, so a transcoded profile can't be chosen from the UI. Live and cached transcodes are covered by Transport/run-integration.sh (LiveStackIntegrationTests).") {
-            XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'Streaming Quality'")).firstMatch.exists)
+        closePlayer()
+
+        // A transcoded profile: Settings › Streaming › Music on Wi-Fi = Standard (160 kbps).
+        // The first play of an uncached profile is a live encode; the server then completes
+        // and caches it, and the next play reads the cached file with byte ranges.
+        tab("Settings")
+        popToRoot()
+        waitFor(app.buttons["settings.streaming"].firstMatch).tap()
+        waitFor(app.buttons["streaming.music.wifi"].firstMatch).tap()
+        waitFor(app.buttons["Standard"].firstMatch).tap()
+        attachScreenshot("streaming quality")
+        let account = account("music")
+        let trackID = try await musicTrackID("Prelude op. 28 no. 14", account: account)
+        let before = try await representation(trackID: trackID, profile: "160", account: account)
+        XCTAssertEqual(before?["ready"] as? Bool, false, "160 should start uncached")
+        tab("Music")
+        openAlbum("The Complete Works of Frédéric Chopin")
+        waitFor(button(containing: "Prelude op. 28 no. 14,")).tap()
+        openPlayer()
+        waitForPlayback(past: 3) // live
+        closePlayer()
+        try await eventually("160 kbps representation cached", timeout: 120, interval: 3) {
+            (try? await self.representation(trackID: trackID, profile: "160", account: account))??["ready"] as? Bool == true
         }
+        waitFor(button(containing: "Prelude op. 28 no. 14,")).tap()
+        openPlayer()
+        seekPlayer(to: 0.5) // cached: byte ranges
+        waitForPlayback(past: 17)
+    }
+
+    func musicTrackID(_ title: String, account: String) async throws -> String {
+        let tracks = try await serverGET(account: account, "/v1/music/tracks?limit=200") as? [String: Any]
+        let list = tracks?["tracks"] as? [[String: Any]] ?? []
+        return try XCTUnwrap(list.first { $0["title"] as? String == title }?["id"] as? String)
+    }
+
+    func representation(trackID: String, profile: String, account: String) async throws -> [String: Any]? {
+        let reps = try await serverGET(account: account, "/v1/music/tracks/\(trackID)/representations") as? [String: Any]
+        return (reps?["representations"] as? [[String: Any]])?.first { $0["profile"] as? String == profile }
     }
 }
 
@@ -105,8 +141,12 @@ final class E03_Audiobook: LiveE2ETestCase {
         seekPlayer(to: 0.6)
         waitForPlayback(past: 300)
 
-        XCTExpectFailure("The Selfish Giant has no chapter marks in this corpus (server reports 0 chapters), so the chapter list has nothing to show.", strict: false) {
-            XCTAssertTrue(app.buttons["player.chapters"].exists)
+        if app.buttons["player.chapters"].exists {
+            app.buttons["player.chapters"].tap()
+            attachScreenshot("chapters")
+            app.buttons["Done"].firstMatch.tap()
+        } else {
+            knownGap("The Selfish Giant has no chapter marks in this corpus (the server reports 0 chapters), so there is no chapter list to open.") { false }
         }
         let speed = waitFor(app.buttons["player.speed"])
         speed.tap()
@@ -161,13 +201,13 @@ final class E04_Podcast: LiveE2ETestCase {
         app.buttons["Done"].firstMatch.tap()
         closePlayer()
 
-        XCTExpectFailure("No 'Mark as Played' control on episodes (Features: podcast episode page / rows); the listening repository supports it but no view offers it.") {
-            XCTAssertTrue(button(containing: "Mark as Played").exists || button(containing: "Mark Played").exists)
+        openEpisode("Episode 123")
+        knownGap("No 'Mark as Played' control on the episode page or rows (Features); the listening state supports it but no view offers it.") {
+            self.button(containing: "Mark as Played").exists || self.button(containing: "Mark Played").exists
         }
-        XCTExpectFailure("No Follow / Unfollow control on the show page (Features: podcast channel view); /v1/me/follows is not reachable from the UI.") {
-            openEpisode("Episode 123")
-            app.navigationBars.buttons["BackButton"].firstMatch.tap()
-            XCTAssertTrue(button(containing: "Follow").exists)
+        app.navigationBars.buttons["BackButton"].firstMatch.tap()
+        knownGap("No Follow / Unfollow control on the show page (Features); /v1/me/follows is not reachable from the UI.") {
+            self.button(containing: "Follow").exists
         }
     }
 }
@@ -204,9 +244,38 @@ final class E05_TwoDevices: LiveE2ETestCase {
             await self.serverProgress(account: account, bookID: bookID).map { abs($0 - kept) < 15 } ?? false
         }
 
-        XCTExpectFailure("No conflict UI: conflicting offline edits are resolved by the sync engine without showing anything (the conflict/settings UI is in progress on wp/api-client).") {
-            XCTAssertTrue(element(containing: "Conflict").exists)
+        guard role == "secondary" else { return }
+
+        // A conflicting offline edit: this iPhone moves the book while cut off, the other
+        // device (the script's probe of the same account) moves it on the server meanwhile.
+        try await setRelay(cut: true)
+        openBook("Long Seek Test")
+        playButton.tap()
+        openPlayer()
+        seekPlayer(to: 0.2)
+        waitForPlayback(past: (playerPosition() ?? 0) + 1)
+        app.buttons["player.playPause"].tap()
+        closePlayer()
+        try await control("POST", "progress", ["account": account, "book_id": bookID, "position_ms": 90_000])
+        try await setRelay(cut: false)
+        backgroundAndReturn()
+        tab("Settings")
+        popToRoot()
+        waitFor(app.buttons["settings.sync"].firstMatch).tap()
+        if !app.descendants(matching: .any)["sync.progressConflict"].waitForExistence(timeout: 30) {
+            waitFor(app.buttons["sync.now"].firstMatch).tap()
         }
+        let conflict = waitFor(app.descendants(matching: .any)["sync.progressConflict"], timeout: 60)
+        attachScreenshot("progress conflict")
+        conflict.tap()
+        let keepServer = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'other' OR label CONTAINS[c] 'server' OR label CONTAINS '1:30'")).firstMatch
+        waitFor(keepServer).tap()
+        XCTAssertTrue(app.descendants(matching: .any)["sync.progressConflict"].waitForNonExistence(timeout: 30), "conflict still listed")
+    }
+
+    override func tearDown() async throws {
+        try? await setRelay(cut: false)
+        try await super.tearDown()
     }
 }
 
@@ -224,12 +293,9 @@ final class E06_Downloads: LiveE2ETestCase {
         downloadFromDetail()
         openEpisode("Episode 123")
         downloadFromDetail()
-        XCTExpectFailure("No download control for albums or songs (Features: album page / SongButton menu offer Play Next, Add to Queue, Add to Playlist, Go to Artist/Album only).") {
-            openAlbum("The Complete Works of Frédéric Chopin")
-            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Play The Complete'")).firstMatch.press(forDuration: 1.2)
-            XCTAssertTrue(app.buttons["Download"].waitForExistence(timeout: 2))
-        }
-        if app.buttons["Download"].exists { app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.08)).tap() }
+        openAlbum("The Complete Works of Frédéric Chopin")
+        waitFor(app.buttons["Album Downloads"].firstMatch).tap()
+        waitFor(app.buttons["Download Album"].firstMatch).tap()
 
         tab("Settings")
         popToRoot()
@@ -238,6 +304,10 @@ final class E06_Downloads: LiveE2ETestCase {
         let episode = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Episode 123' AND label CONTAINS 'Downloaded'")).firstMatch
         XCTAssertTrue(book.waitForExistence(timeout: 180), app.debugDescription)
         XCTAssertTrue(episode.waitForExistence(timeout: 180), app.debugDescription)
+        for track in ["Prelude op. 28 no. 1", "Prelude op. 28 no. 14", "Prelude op. 28 no. 7, 8"] {
+            let row = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ AND label CONTAINS 'Downloaded'", track)).firstMatch
+            XCTAssertTrue(scrollTo(row).exists, "\(track) not downloaded")
+        }
         attachScreenshot("storage screen")
         popToRoot()
 
@@ -254,15 +324,25 @@ final class E06_Downloads: LiveE2ETestCase {
         waitForPlayback(past: 3)
         app.buttons["player.playPause"].tap()
         closePlayer()
+        openAlbum("The Complete Works of Frédéric Chopin")
+        waitFor(button(containing: "Prelude op. 28 no. 7, 8,")).tap()
+        openPlayer()
+        waitForPlayback(past: 3)
+        app.buttons["player.playPause"].tap()
+        closePlayer()
         try await setRelay(cut: false)
 
         tab("Settings")
         popToRoot()
         waitFor(app.buttons["Downloads"].firstMatch).tap()
         for row in [book, episode] {
-            waitFor(row).swipeLeft()
+            scrollTo(row).swipeLeft()
             waitFor(app.buttons["Remove"].firstMatch).tap()
         }
+        XCTAssertTrue(book.waitForNonExistence(timeout: 10) && episode.waitForNonExistence(timeout: 10))
+        let removeAll = app.buttons["storage.removeAll"].firstMatch
+        scrollTo(removeAll).tap()
+        waitFor(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Remove All'")).element(boundBy: app.buttons.matching(NSPredicate(format: "label CONTAINS 'Remove All'")).count - 1)).tap()
         waitFor(app.staticTexts["Nothing downloaded yet."], timeout: 20)
     }
 }

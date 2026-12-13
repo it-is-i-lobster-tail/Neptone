@@ -170,6 +170,16 @@ class LiveE2ETestCase: XCTestCase {
         add(shot)
     }
 
+    /// A check for something the app doesn't offer yet: recorded as an expected failure with
+    /// the reason (becomes an unexpected pass, and so visible, once it exists). Expected
+    /// failures must not stop the test, so this runs with continueAfterFailure on.
+    func knownGap(_ reason: String, _ check: () -> Bool) {
+        let saved = continueAfterFailure
+        continueAfterFailure = true
+        XCTExpectFailure(reason) { XCTAssertTrue(check(), reason) }
+        continueAfterFailure = saved
+    }
+
     // MARK: Navigation
 
     func openAlbum(_ title: String) {
