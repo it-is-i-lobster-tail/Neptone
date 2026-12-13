@@ -42,7 +42,11 @@ import sys, pathlib
 p = pathlib.Path(sys.argv[1]); s = p.read_text()
 s = s.replace("console_up() {\n", "console_up() {\n  [[ ${NEPTONE_E2E_NO_CONSOLE:-} == 1 ]] && { log \"admin console skipped (iOS e2e)\"; return 0; }\n", 1)
 # Enrollment codes advertise the API through E2E/control.py's relay (TLS evidence, offline).
-s = s.replace('"$NEPTONE_SERVER_NAME" "$NEPTONE_ENROLL_PORT" "$NEPTONE_API_PORT" <<', '"$NEPTONE_SERVER_NAME" "$NEPTONE_ENROLL_PORT" "${NEPTONE_ADVERTISED_API_PORT:-$NEPTONE_API_PORT}" <<', 1)
+# The render_config line passes the server name, enroll port, then API port to its script.
+old = '"$NEPTONE_SERVER_NAME" "$NEPTONE_ENROLL_PORT" "$NEPTONE_API_PORT"'
+if old not in s:
+    sys.exit("stack.sh: dev-stack.sh render_config changed; cannot advertise the relay port")
+s = s.replace(old, '"$NEPTONE_SERVER_NAME" "$NEPTONE_ENROLL_PORT" "${NEPTONE_ADVERTISED_API_PORT:-$NEPTONE_API_PORT}"', 1)
 p.write_text(s)
 p = pathlib.Path(sys.argv[2]); s = p.read_text()
 s = s.replace("  stack|all)\n", "  stack|all)\n    [[ ${NEPTONE_E2E_NO_CONSOLE:-} == 1 ]] && what=stack-no-console\n", 1)

@@ -265,6 +265,18 @@ class LiveE2ETestCase: XCTestCase {
         return nowPlaying.exists ? nowPlaying : button(containing: "Resume")
     }
 
+    /// Settings › Streaming › Music › On Wi-Fi: picks the option whose label matches `format`.
+    func setMusicStreamingOnWiFi(_ format: String) throws {
+        try tab("Settings")
+        popToRoot()
+        try waitFor(app.buttons["settings.streaming"].firstMatch).tap()
+        try waitFor(app.buttons["streaming.music.wifi"].firstMatch).tap()
+        try waitFor(app.buttons.matching(NSPredicate(format: format)).firstMatch).tap()
+        let row = app.buttons["streaming.music.wifi"].firstMatch
+        if row.waitForExistence(timeout: 5) { attachScreenshot("music on Wi-Fi: \(row.label)") }
+        popToRoot()
+    }
+
     /// On Settings › Downloads: every kind's storage row reads None.
     /// `knownGaps` maps a kind to the note for an app defect that leaves it behind.
     func expectNoDownloads(knownGaps: [String: String] = [:], file: StaticString = #filePath, line: UInt = #line) throws {

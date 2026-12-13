@@ -45,7 +45,10 @@ final class E01_SignInAndLibrary: LiveE2ETestCase {
 final class E02_Music: LiveE2ETestCase {
     func testBrowsePlaySeekSkipAndGapless() async throws {
         try await signIn(account: account("music"), label: deviceLabel("music"))
+        // The original first (the Wi-Fi default may be a transcode).
+        try setMusicStreamingOnWiFi("label == 'Original' OR label BEGINSWITH 'Original'")
         try tab("Music")
+        popToRoot()
         try waitFor(button(containing: "Artists,"), timeout: 60).tap()
         try waitFor(button(containing: "Jeannette Fang,")).tap()
         try waitFor(app.buttons["The Complete Works of Frédéric Chopin, Jeannette Fang"]).tap()
@@ -91,11 +94,8 @@ final class E02_Music: LiveE2ETestCase {
         // A transcoded profile: Settings › Streaming › Music on Wi-Fi = Standard (160 kbps).
         // The first play of an uncached profile is a live encode; the server then completes
         // and caches it, and the next play reads the cached file with byte ranges.
-        try tab("Settings")
-        popToRoot()
-        try waitFor(app.buttons["settings.streaming"].firstMatch).tap()
-        try waitFor(app.buttons["streaming.music.wifi"].firstMatch).tap()
-        try waitFor(app.buttons["Standard"].firstMatch).tap()
+        // The fixed choice reads "Standard · 160 kbps", the server's ladder "160 kbps · Opus".
+        try setMusicStreamingOnWiFi("label CONTAINS '160 kbps'")
         attachScreenshot("streaming quality")
         let account = account("music")
         // The stack and its cache are shared by both simulators (and playback may run on into
