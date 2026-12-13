@@ -76,9 +76,14 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
     private var shows: [String: Item] = [:]
     private var episodes: [String: Item] = [:]
     private var audio: [String: Data] = [:]
-    private var playlists: [String: JSON] = [:]
+    /// Every write is mirrored into the feed (current servers carry playlists and favourites).
+    private var playlists: [String: JSON] = [:] {
+        didSet { logPlaylistChanges(from: oldValue) }
+    }
     private var playlistOrder: [String] = []
-    private var favourites: [(kind: String, id: String, at: Date)] = []
+    private var favourites: [(kind: String, id: String, at: Date)] = [] {
+        didSet { logFavouriteChanges(from: oldValue) }
+    }
     private var bookProgress: [String: JSON] = [:]
     private var episodeProgress: [String: JSON] = [:]
     private var episodeState: [String: (read: Bool, completed: Bool)] = [:]
@@ -175,6 +180,32 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
     private func log(_ change: JSON) {
         seq += 1
         changes.append(Change(seq: seq, json: change))
+    }
+
+    private func logPlaylistChanges(from old: [String: JSON]) {
+        guard spokenInFeed else { return }
+        for (id, playlist) in playlists where (old[id]?["revision"] as? String) != (playlist["revision"] as? String) {
+            log(["op": "upsert", "kind": "playlist", "id": id, "reason": "changed", "item": ["kind": "playlist", "playlist": playlistSummary(playlist)]])
+        }
+        for id in old.keys where playlists[id] == nil {
+            log(["op": "delete", "kind": "playlist", "id": id, "reason": "deleted"])
+        }
+    }
+
+    private func logFavouriteChanges(from old: [(kind: String, id: String, at: Date)]) {
+        guard spokenInFeed else { return }
+        let before = Set(old.map { "\($0.kind):\($0.id)" })
+        let after = Set(favourites.map { "\($0.kind):\($0.id)" })
+        for favourite in favourites where !before.contains("\(favourite.kind):\(favourite.id)") {
+            log(["op": "upsert", "kind": "favourite", "id": "\(favourite.kind):\(favourite.id)", "reason": "changed", "favourite": favouriteJSON(favourite)])
+        }
+        for key in before.subtracting(after) {
+            log(["op": "delete", "kind": "favourite", "id": key, "reason": "deleted"])
+        }
+    }
+
+    private func favouriteJSON(_ favourite: (kind: String, id: String, at: Date)) -> JSON {
+        ["kind": favourite.kind, "id": favourite.id, "favourited_at": timestamp(favourite.at)]
     }
 
     private func catalogChange(kind: String, id: String, item: JSON, reason: String = "changed") {
@@ -804,6 +835,13 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             for id in episodeProgress.keys.sorted() {
                 guard let episode = episodes[id], visible(episode), let state = episodeProgressState(id) else { continue }
                 result.append(["op": "upsert", "kind": "episode_progress", "id": id, "reason": "changed", "item": ["kind": "episode_progress", "episode_progress": state]])
+            }
+            for id in playlistOrder {
+                guard let playlist = playlists[id] else { continue }
+                result.append(["op": "upsert", "kind": "playlist", "id": id, "reason": "changed", "item": ["kind": "playlist", "playlist": playlistSummary(playlist)]])
+            }
+            for favourite in favourites {
+                result.append(["op": "upsert", "kind": "favourite", "id": "\(favourite.kind):\(favourite.id)", "reason": "changed", "favourite": favouriteJSON(favourite)])
             }
         }
         return result

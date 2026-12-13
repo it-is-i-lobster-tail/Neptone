@@ -349,6 +349,12 @@ extension AppDatabase {
         /// Sync kinds the change feed has been seen to carry (JSON array). Kinds listed here
         /// come from the feed; the rest are reconciled from their list routes.
         case feedKinds
+        /// Kinds `/v1/me` features say the feed carries but which a full snapshot left out while
+        /// their list route had items (an older server): reconciled from the lists.
+        case listOnlyKinds
+        /// Set while a full snapshot is being applied; the next account-state pull probes the
+        /// lists of feature-detected kinds the snapshot didn't deliver.
+        case snapshotProbe
         /// `ServerReachability` (JSON): the last attempt to reach the server and how it went.
         case serverReachability
     }

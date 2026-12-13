@@ -129,6 +129,10 @@ actor SyncEngine {
                 }
                 for playlist in playlists where !pending.contains(playlist.id) { try playlist.save(db) }
             }
+            let edited = try Self.playlistsWithLocalEdits(in: db)
+            for (id, playlist) in snapshot.refetchedPlaylists where !edited.contains(id) {
+                if let playlist { try playlist.save(db) } else { try db.execute(sql: "DELETE FROM playlist WHERE id = ?", arguments: [id]) }
+            }
             if let favorites = snapshot.favorites {
                 let pending = Set(try OutboxEntry.filter(Column("coalesceKey").like("favorite:%")).fetchAll(db).compactMap(\.coalesceKey))
                 func isPending(_ ref: MediaRef) -> Bool {
@@ -194,7 +198,9 @@ actor SyncEngine {
         let snapshot = pages
         let missing = try await database.writer.write { db -> [MediaRef] in
             let before = try Self.catalogRefs(in: db)
-            for table in ["playlist", "track", "album", "artist", "episode", "show", "book", "favorite", "collectionFavorite"] {
+            let edited = try Self.playlistsWithLocalEdits(in: db)
+            try db.execute(sql: "DELETE FROM playlist WHERE id NOT IN (\(edited.map { _ in "?" }.joined(separator: ",")))", arguments: StatementArguments(Array(edited)))
+            for table in ["track", "album", "artist", "episode", "show", "book", "favorite", "collectionFavorite"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
             for page in snapshot {
@@ -223,12 +229,17 @@ actor SyncEngine {
 
     /// Applies one page and advances the cursor. Returns playable items that were deleted.
     private static func apply(_ page: ChangePage, in db: Database) throws -> [MediaRef] {
+        // Playlists with queued or conflicted local edits keep their local form until those
+        // are sent (the receipt brings the server's version) or the conflict is resolved.
+        let editedPlaylists = try playlistsWithLocalEdits(in: db)
         for entity in page.upserts {
             switch entity {
             case .artist(let value): try value.save(db)
             case .album(let value): try value.save(db)
             case .track(let value): try value.save(db)
-            case .playlist(let value): try value.save(db)
+            case .playlist(let value):
+                guard !editedPlaylists.contains(value.id) else { continue }
+                try value.save(db)
             case .show(let value): try value.save(db)
             case .episode(let value): try value.save(db)
             case .book(let value): try value.save(db)
@@ -267,6 +278,7 @@ actor SyncEngine {
                 try db.execute(sql: "DELETE FROM collectionFavorite WHERE collection = ? AND itemID = ?", arguments: [collection.rawValue, parts[1]])
                 continue
             }
+            if key.type == .playlist, editedPlaylists.contains(key.id) { continue }
             if key.type == .progress {
                 let parts = key.id.split(separator: "/", maxSplits: 1).map(String.init)
                 guard parts.count == 2, let kind = MediaKind(rawValue: parts[0]) else { continue }
@@ -293,6 +305,10 @@ actor SyncEngine {
         }
         try AppDatabase.setValue(page.nextCursor, for: .syncCursor, in: db)
         return deleted
+    }
+
+    static func playlistsWithLocalEdits(in db: Database) throws -> Set<Playlist.ID> {
+        Set(try OutboxEntry.filter(Column("state") != OutboxState.failed.rawValue).fetchAll(db).compactMap(\.mutation.playlistID))
     }
 
     /// A server position replaces the local one unless this device has an unsent or

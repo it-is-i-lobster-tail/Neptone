@@ -80,6 +80,9 @@ struct ServerProgress: Hashable, Sendable {
 struct AccountSnapshot: Hashable, Sendable {
     var progress: [PlaybackProgress] = []
     var playlists: [Playlist]?
+    /// Single playlists fetched again (after "use the server's version" when the feed carries
+    /// playlists); nil entries are gone from the server.
+    var refetchedPlaylists: [Playlist.ID: Playlist?] = [:]
     var favorites: Set<MediaRef>?
     var collectionFavorites: Set<CollectionFavorite>?
     var books: [Book]?

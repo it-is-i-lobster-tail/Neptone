@@ -9,14 +9,30 @@ protocol CatalogLookup: Sendable {
     func episode(_ id: Episode.ID) async -> Episode?
     func showTitle(_ id: Show.ID) async -> String?
     func playlist(_ id: Playlist.ID) async -> Playlist?
+    /// Server playlists whose local copy was released ("use the server's version"): revision
+    /// cleared, no local edits left.
+    func releasedPlaylistIDs() async -> [Playlist.ID]
     /// Kinds the change feed has delivered (`SyncKind` raw values); see `AppDatabase.Key.feedKinds`.
     func feedKinds() async -> Set<String>
     func noteFeedKinds(_ kinds: Set<String>) async
+    /// `GET /v1/me` `features`; nil before the first successful call.
+    func serverFeatures() async -> Set<String>?
+    func listOnlyKinds() async -> Set<String>
+    func noteListOnlyKinds(_ kinds: Set<String>) async
+    /// Marks (true) or reads-and-clears (`takeSnapshotProbe`) a full snapshot.
+    func noteFullSnapshot() async
+    func takeSnapshotProbe() async -> Bool
 }
 
 extension CatalogLookup {
+    func releasedPlaylistIDs() async -> [Playlist.ID] { [] }
     func feedKinds() async -> Set<String> { [] }
     func noteFeedKinds(_ kinds: Set<String>) async {}
+    func serverFeatures() async -> Set<String>? { nil }
+    func listOnlyKinds() async -> Set<String> { [] }
+    func noteListOnlyKinds(_ kinds: Set<String>) async {}
+    func noteFullSnapshot() async {}
+    func takeSnapshotProbe() async -> Bool { false }
 }
 
 struct StoreCatalogLookup: CatalogLookup {
@@ -26,11 +42,33 @@ struct StoreCatalogLookup: CatalogLookup {
     func episode(_ id: Episode.ID) async -> Episode? { try? await database.writer.read { db in try Episode.fetchOne(db, key: id) } }
     func showTitle(_ id: Show.ID) async -> String? { try? await database.writer.read { db in try Show.fetchOne(db, key: id)?.title } }
     func playlist(_ id: Playlist.ID) async -> Playlist? { try? await database.writer.read { db in try Playlist.fetchOne(db, key: id) } }
+    func releasedPlaylistIDs() async -> [Playlist.ID] {
+        (try? await database.writer.read { db in
+            let edited = try SyncEngine.playlistsWithLocalEdits(in: db)
+            return try Playlist.filter(Column("revision") == nil).fetchAll(db).map(\.id)
+                .filter { !$0.hasPrefix("local-") && !edited.contains($0) }
+        }) ?? []
+    }
+    /// Kinds the feed has been seen to deliver.
     func feedKinds() async -> Set<String> { (try? database.codable(Set<String>.self, for: .feedKinds)) ?? [] }
     func noteFeedKinds(_ kinds: Set<String>) async {
         let known = await feedKinds()
+        if !kinds.isSubset(of: known) { try? database.setCodable(known.union(kinds), for: .feedKinds) }
+        let listOnly = await listOnlyKinds()
+        if !listOnly.isDisjoint(with: kinds) { try? database.setCodable(listOnly.subtracting(kinds), for: .listOnlyKinds) }
+    }
+    func serverFeatures() async -> Set<String>? { (try? database.codable(ServerAccount.self, for: .account))?.features }
+    func listOnlyKinds() async -> Set<String> { (try? database.codable(Set<String>.self, for: .listOnlyKinds)) ?? [] }
+    func noteListOnlyKinds(_ kinds: Set<String>) async {
+        let known = await listOnlyKinds()
         guard !kinds.isSubset(of: known) else { return }
-        try? database.setCodable(known.union(kinds), for: .feedKinds)
+        try? database.setCodable(known.union(kinds), for: .listOnlyKinds)
+    }
+    func noteFullSnapshot() async { try? database.setValue("1", for: .snapshotProbe) }
+    func takeSnapshotProbe() async -> Bool {
+        guard (try? database.value(for: .snapshotProbe)) != nil else { return false }
+        try? database.setValue(nil, for: .snapshotProbe)
+        return true
     }
 }
 
@@ -116,6 +154,17 @@ struct LiveRemoteAPI: RemoteAPI {
     /// Kinds reconciled from list routes until the feed is seen to carry them.
     static let listReconciledKinds: Set<String> = ["book", "show", "episode", "playlist", "favourite", "book_progress", "episode_progress"]
 
+    /// Kind-level detection from `GET /v1/me`: a server that reports its modules in `features`
+    /// implements the contract that carries each enabled module's kinds in `/v1/sync`, so those
+    /// kinds come from the feed straight away instead of after their first change. A module
+    /// missing from `features` isn't configured, so its list route isn't asked either. Before
+    /// the first `/me` (nil) only observed kinds count.
+    static func feedKinds(forFeatures features: Set<String>?) -> Set<String> {
+        // Enabled modules arrive through the feed; disabled ones have nothing to list.
+        guard let features, !features.isEmpty else { return [] }
+        return listReconciledKinds
+    }
+
     func fetchChanges(since cursor: String?, limit: Int) async throws -> ChangePage {
         let (output, capture) = try await api.call { client in
             try await client.syncChanges(query: .init(cursor: cursor, limit: min(max(limit, 1), 500)))
@@ -130,6 +179,7 @@ struct LiveRemoteAPI: RemoteAPI {
         // on, and its list route is no longer reconciled (`fetchAccountState`).
         let delivered = Set(page.changes.map(\.kind.rawValue)).intersection(Self.listReconciledKinds)
         if !delivered.isEmpty { await catalog.noteFeedKinds(delivered) }
+        if page.fullSnapshot { await catalog.noteFullSnapshot() }
         for change in page.changes where change.op == .upsert {
             switch change.item {
             case .show(let item): shows[item.show.id] = item.show.title
@@ -265,19 +315,45 @@ struct LiveRemoteAPI: RemoteAPI {
         snapshot.serverTime = capture.serverDate
         let continuing = try ok.body.json
 
-        let fromFeed = await catalog.feedKinds()
-        let bookProgressFromFeed = fromFeed.contains("book_progress")
-        let episodeProgressFromFeed = fromFeed.contains("episode_progress")
-        if !fromFeed.contains("book") { snapshot.books = try await allBooks() }
-        if !fromFeed.contains("playlist") { snapshot.playlists = try await allPlaylists() }
-        if !fromFeed.contains("favourite"), let favourites = try await allFavourites() {
+        // Which kinds to take from the feed: those it has delivered, plus (kind-level detection)
+        // every kind `/v1/me` features vouch for. After a full snapshot that left a vouched kind
+        // out, its list is asked once: items there mean an older server whose feed doesn't
+        // carry the kind, and it stays list-reconciled until the feed delivers it.
+        let observed = await catalog.feedKinds()
+        let vouched = Self.feedKinds(forFeatures: await catalog.serverFeatures()).subtracting(await catalog.listOnlyKinds())
+        let probing = await catalog.takeSnapshotProbe()
+        var listOnly: Set<String> = []
+        func fromFeed(_ kind: String) -> Bool {
+            observed.contains(kind) || (vouched.contains(kind) && !probing)
+        }
+        if !fromFeed("book") {
+            snapshot.books = try await allBooks()
+            if !(snapshot.books ?? []).isEmpty, !observed.contains("book") { listOnly.insert("book") }
+        }
+        if !fromFeed("playlist") {
+            snapshot.playlists = try await allPlaylists()
+            if !(snapshot.playlists ?? []).isEmpty, !observed.contains("playlist") { listOnly.insert("playlist") }
+        } else {
+            for id in await catalog.releasedPlaylistIDs() {
+                snapshot.refetchedPlaylists[id] = try await playlistDetail(id).map(CatalogMapping.playlist)
+            }
+        }
+        if !fromFeed("favourite"), let favourites = try await allFavourites() {
             snapshot.favorites = Set(favourites.compactMap { CatalogMapping.favoriteRef(kind: $0.kind, id: $0.id) })
             snapshot.collectionFavorites = Set(favourites.compactMap { CatalogMapping.collectionFavorite(kind: $0.kind, id: $0.id) })
+            if !favourites.isEmpty, !observed.contains("favourite") { listOnly.insert("favourite") }
         }
-        if !fromFeed.contains("show") || !fromFeed.contains("episode"), let (shows, episodes) = try await allPodcasts() {
+        if !fromFeed("show") || !fromFeed("episode"), let (shows, episodes) = try await allPodcasts() {
             snapshot.shows = shows
             snapshot.episodes = episodes
+            if !shows.isEmpty, !observed.contains("show") { listOnly.insert("show") }
+            if !episodes.isEmpty, !observed.contains("episode") { listOnly.insert("episode") }
         }
+        let bookProgressFromFeed = fromFeed("book_progress") && !listOnly.contains("book")
+        let episodeProgressFromFeed = fromFeed("episode_progress") && !listOnly.contains("episode")
+        if !bookProgressFromFeed, !continuing.books.isEmpty, !observed.contains("book_progress"), probing { listOnly.insert("book_progress") }
+        if !episodeProgressFromFeed, !(continuing.episodes ?? []).isEmpty, !observed.contains("episode_progress"), probing { listOnly.insert("episode_progress") }
+        if !listOnly.isEmpty { await catalog.noteListOnlyKinds(listOnly) }
 
         let now = clock()
         let books = Dictionary((snapshot.books ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
