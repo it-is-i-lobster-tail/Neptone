@@ -511,31 +511,42 @@ actor Transport {
         defer { renewing = false }
 
         // Phase 0: the key is in the Keychain before the server hears of it.
-        let key = try renewalKey(for: current)
-        let csr = try CertificateRequest.pem(key: key, challenge: nil)
-        let body = try JSONEncoder().encode(["csr_pem": csr])
-        let request = Request("POST", "/v1/me/certificate", body: body)
+        var key = try renewalKey(for: current)
         var response: RenewalResponse?
-        for attempt in 0..<2 where response == nil {
-            do {
-                response = try await json(RenewalResponse.self, request)
-            } catch let error as TransportError {
-                switch error {
-                case _ where error.isTransient && attempt == 0:
-                    continue // the response may be lost: replay the same key
-                case _ where error.isTransient:
-                    throw error // keep the key; the next attempt replays it
-                case .server(409, let problem) where problem?.code == "renewal_pending":
-                    // This device saves its renewal key before sending it and replays only
-                    // that key, so a pending renewal it does not hold came from elsewhere.
-                    try? store.setRenewalKey(nil)
-                    try? store.setRenewalConflict(now())
-                    broadcaster.send(.renewalConflict)
-                    return .keyConflict
-                default:
-                    // key_not_fresh, invalid_csr, refusals: this key is done with.
-                    try? store.setRenewalKey(nil)
-                    throw error
+        var refreshedKey = false
+        send: while response == nil {
+            let csr = try CertificateRequest.pem(key: key, challenge: nil)
+            let body = try JSONEncoder().encode(["csr_pem": csr])
+            let request = Request("POST", "/v1/me/certificate", body: body)
+            for attempt in 0..<2 where response == nil {
+                do {
+                    response = try await json(RenewalResponse.self, request)
+                } catch let error as TransportError {
+                    switch error {
+                    case _ where error.isTransient && attempt == 0:
+                        continue // the response may be lost: replay the same key
+                    case _ where error.isTransient:
+                        throw error // keep the key; the next attempt replays it
+                    case .server(409, let problem) where problem?.code == "renewal_pending":
+                        // This device saves its renewal key before sending it and replays only
+                        // that key, so a pending renewal it does not hold came from elsewhere.
+                        try? store.setRenewalKey(nil)
+                        try? store.setRenewalConflict(now())
+                        broadcaster.send(.renewalConflict)
+                        return .keyConflict
+                    case .server(409, let problem) where problem?.code == "key_not_fresh" && !refreshedKey:
+                        // The server has seen this key before (its key history): make a new
+                        // one, saved first like any renewal key, and try once more.
+                        refreshedKey = true
+                        try? store.setRenewalKey(nil)
+                        key = try keys.makeKey()
+                        try store.setRenewalKey(.init(kind: key.kind, data: key.persistentRepresentation, publicKey: key.publicKeyRaw, createdAt: now()))
+                        continue send
+                    default:
+                        // A second key_not_fresh, invalid_csr, refusals: this key is done with.
+                        try? store.setRenewalKey(nil)
+                        throw error
+                    }
                 }
             }
         }

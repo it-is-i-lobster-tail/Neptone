@@ -9,6 +9,8 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
     struct State {
         var acceptedKeys: Set<Data> = []
         var pendingKey: Data?
+        /// The next this many renewal keys are refused as already in the key history.
+        var staleRenewalKeys = 0
         var denied = false
         /// `X-Neptone-Representation-State` answered for transcoded profiles.
         var representationState = "streaming"
@@ -165,6 +167,10 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
                 let key = Data(spki[1].content.dropFirst())
                 s.renewalPosts.append(key)
                 if s.acceptedKeys.contains(key) { return problem(409, "key_not_fresh") }
+                if s.staleRenewalKeys > 0 {
+                    s.staleRenewalKeys -= 1
+                    return problem(409, "key_not_fresh")
+                }
                 // Tightened rule: while a renewal is pending only its own key may replay.
                 if let pending = s.pendingKey, pending != key { return problem(409, "renewal_pending") }
                 let replay = s.pendingKey == key

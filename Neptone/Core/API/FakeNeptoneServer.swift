@@ -349,6 +349,11 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
                 log(["op": "delete", "kind": "show", "id": id, "reason": "access_revoked"])
             }
         }
+        // Favourites of items in the library leave the feed with it (they come back on regrant).
+        let tables: [String: [String: Item]] = ["music_track": tracks, "album": albums, "artist": artists, "book": books, "episode": episodes]
+        for favourite in favourites where tables[favourite.kind]?[favourite.id]?.library == libraryID {
+            log(["op": "delete", "kind": "favourite", "id": "\(favourite.kind):\(favourite.id)", "reason": "access_revoked"])
+        }
         log(["op": "delete", "kind": "library", "id": libraryID, "reason": "access_revoked"])
     }
 
@@ -518,6 +523,19 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         playlist["entries"] = trackIDs.map(entry)
         playlist["revision"] = nextRevision()
         playlists[id] = playlist
+    }
+
+    /// Deletes a playlist as another device would.
+    func deletePlaylist(_ id: String) {
+        ensureSeeded()
+        playlists[id] = nil
+        playlistOrder.removeAll { $0 == id }
+    }
+
+    /// Unfavourites an item from another device.
+    func removeFavourite(kind: String, id: String) {
+        ensureSeeded()
+        favourites.removeAll { $0.kind == kind && $0.id == id }
     }
 
     private func entry(_ trackID: String) -> JSON {

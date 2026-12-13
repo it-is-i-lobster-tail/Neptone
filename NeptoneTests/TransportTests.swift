@@ -250,6 +250,29 @@ struct TransportRenewalTests {
         #expect(try CredentialStore(secrets: secrets).current()?.publicKey == saved.publicKey)
     }
 
+    /// `409 key_not_fresh` (the key is in the server's key history): a fresh key, saved before
+    /// it is sent, and one more try.
+    @Test func keyNotFreshRetriesOnceWithAFreshKey() async throws {
+        let transport = try await enrolled()
+        server.with { $0.staleRenewalKeys = 1 }
+        let outcome = try await transport.renewIfDue(force: true)
+        guard case .renewed = outcome else { Issue.record("expected renewal, got \(outcome)"); return }
+        let posts = server.with { $0.renewalPosts }
+        #expect(posts.count == 2 && posts[0] != posts[1])
+        #expect(try CredentialStore(secrets: secrets).current()?.publicKey == posts[1])
+        #expect(try CredentialStore(secrets: secrets).renewalKey() == nil)
+    }
+
+    @Test func keyNotFreshTwiceGivesUp() async throws {
+        let transport = try await enrolled()
+        let before = try #require(await transport.credential())
+        server.with { $0.staleRenewalKeys = 2 }
+        await #expect(throws: TransportError.self) { _ = try await transport.renewIfDue(force: true) }
+        #expect(server.with { $0.renewalPosts.count } == 2, "one retry, not a loop")
+        #expect(try CredentialStore(secrets: secrets).renewalKey() == nil)
+        #expect(await transport.credential()?.publicKey == before.publicKey, "the current key still works")
+    }
+
     /// A copy of the device key renewed first: the server refuses ours with
     /// `409 renewal_pending`. The app keeps working on its current key, records the conflict
     /// for the account screen and stops retrying on its own.

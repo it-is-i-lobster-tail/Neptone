@@ -185,7 +185,9 @@ struct LiveRemoteAPI: RemoteAPI {
             case .show(let item): shows[item.show.id] = item.show.title
             // A current server sends the tracks with the book; an older one needs the detail.
             case .book(let item) where item.book.tracks == nil: bookIDs.append(item.book.id)
-            case .playlist(let item): playlistIDs.append(item.playlist.id)
+            // A playlist upsert is a summary: fetch its entries unless this revision is known.
+            case .playlist(let item):
+                if await catalog.playlist(item.playlist.id)?.revision != item.playlist.revision { playlistIDs.append(item.playlist.id) }
             default: break
             }
         }
@@ -234,8 +236,16 @@ struct LiveRemoteAPI: RemoteAPI {
                 case .episodeQueue(let value):
                     upserts.append(.episodeQueue(revision: value.episodeQueue.revision, episodeIDs: value.episodeQueue.episodeIds))
                 case .playlist(let value):
-                    let detail = playlists[value.playlist.id] ?? nil
-                    upserts.append(.playlist(detail.map(CatalogMapping.playlist) ?? CatalogMapping.playlist(value.playlist, entries: nil)))
+                    let id = value.playlist.id
+                    if let fetched = playlists[id] {
+                        // Gone between the change and the fetch: a delete follows; drop it now.
+                        if let detail = fetched { upserts.append(.playlist(CatalogMapping.playlist(detail))) } else { deletions.append(EntityKey(type: .playlist, id: id)) }
+                    } else if let local = await catalog.playlist(id) {
+                        // Same revision as ours (our own write echoed back): keep the entries.
+                        var renamed = local
+                        renamed.title = value.playlist.name
+                        upserts.append(.playlist(renamed))
+                    }
                 }
             case ._unknown:
                 continue
