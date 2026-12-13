@@ -1,7 +1,8 @@
 import Foundation
 
-// The seam the generated NeptoneD client implements. Nothing above this file knows about HTTP;
-// status codes are mapped to `RemoteAPIError` by the implementation.
+// The seam the sync engine talks to. `LiveRemoteAPI` implements it over the generated NeptoneD
+// client; nothing above this file knows about HTTP. Status codes and Problem codes are mapped
+// to `RemoteAPIError` by the implementation.
 
 /// One page of the server's change feed.
 struct ChangePage: Hashable, Sendable {
@@ -26,11 +27,15 @@ enum CatalogEntity: Hashable, Sendable {
     case book(Book)
     /// The server's saved position for this account.
     case progress(PlaybackProgress)
+    /// A favourited playable item.
+    case favorite(MediaRef)
 }
 
 struct EntityKey: Hashable, Sendable {
     enum EntityType: String, Hashable, Sendable {
         case artist, album, track, playlist, show, episode, book
+        /// `id` is the favourited item's `MediaRef.description` (`music/<id>`…).
+        case favorite
     }
 
     var type: EntityType
@@ -42,46 +47,80 @@ struct EntityKey: Hashable, Sendable {
         case .track: MediaRef(.music, id)
         case .episode: MediaRef(.podcasts, id)
         case .book: MediaRef(.audiobooks, id)
-        case .artist, .album, .playlist, .show: nil
+        case .artist, .album, .playlist, .show, .favorite: nil
         }
     }
 }
 
-/// The server's current record, returned with a 412.
+/// The server's current record, fetched after a 412.
 struct ServerProgress: Hashable, Sendable {
     var position: TimeInterval
     var isFinished: Bool
-    var revision: Int
+    var revision: Revision
+}
+
+/// Server positions for this account (continue listening), applied after the catalog.
+struct ProgressSnapshot: Hashable, Sendable {
+    var progress: [PlaybackProgress]
+    var serverTime: Date?
 }
 
 struct MutationReceipt: Hashable, Sendable {
-    /// New revision of the written record (progress, playlist), if it has one.
-    var newRevision: Int?
+    /// New revision of the written record (progress, playlist, queue), if it has one.
+    var newRevision: Revision?
+    /// The server id assigned by a create (`createPlaylist`).
+    var createdID: String?
+    /// The playlist as the server now has it, after a playlist write.
+    var playlist: Playlist?
     /// The server's clock for this response; see `ChangePage.serverTime`.
     var serverTime: Date? = nil
 }
 
 enum RemoteAPIError: Error, Hashable, Sendable {
-    /// HTTP 410 (or equivalent): the cursor is older than the server's retained history.
+    /// `410 cursor_expired`: the cursor is older than the server's retained history.
     case cursorExpired
-    /// HTTP 412: the write was based on a stale revision. Never retried automatically.
+    /// `412` on a position write: the write was based on a stale revision. Never retried
+    /// automatically; the listener chooses.
     case preconditionFailed(ServerProgress)
-    /// HTTP 401 after refresh failed: credentials must be renewed.
+    /// `412` on a playlist or queue write. `current` is the server's revision now, if known.
+    case staleRevision(current: Revision?)
+    /// `401 device_required`, or no credential on this device.
     case unauthorized
-    /// The server revoked this device.
+    /// `403 device_denied`: the server revoked this device.
     case deviceRevoked
-    /// The item no longer exists or is no longer granted (HTTP 404).
+    /// `403 account_disabled`.
+    case accountDisabled
+    /// The certificate expired (`403 device_expired`, or the TLS `certificate_expired` alert):
+    /// the device must enroll again.
+    case reenrollRequired
+    /// The item no longer exists or is no longer granted (`404`).
     case notFound
-    /// A permanent rejection (other 4xx). Retrying the same payload cannot succeed.
+    /// A permanent rejection (other 4xx, including `422 idempotency_key_reused` and
+    /// `428 precondition_required`). Retrying the same payload cannot succeed.
     case rejected(status: Int, code: String)
-    /// Network or 5xx failure; safe to retry later with the same idempotency key.
+    /// Network failure, 5xx, `429`, `409 idempotency_in_progress`: safe to retry later with
+    /// the same idempotency key.
     case transient(String)
+
+    /// The device can no longer talk to the server until the listener acts.
+    var stopsAllTraffic: Bool {
+        switch self {
+        case .deviceRevoked, .accountDisabled, .reenrollRequired, .unauthorized: true
+        default: false
+        }
+    }
 }
 
 protocol RemoteAPI: Sendable {
-    /// Upserts and deletions since `cursor` (nil = from the beginning), at most `limit` entities.
+    /// Upserts and deletions since `cursor` (nil = full snapshot), at most `limit` entities.
     func fetchChanges(since cursor: String?, limit: Int) async throws -> ChangePage
     /// Sends one mutation. The server deduplicates on `idempotencyKey` and rejects a reused key
     /// carrying a different payload.
     func send(_ mutation: OutboxMutation, idempotencyKey: UUID) async throws -> MutationReceipt
+    /// Positions saved on the server. The change feed doesn't carry listening state.
+    func fetchProgress() async throws -> ProgressSnapshot
+}
+
+extension RemoteAPI {
+    func fetchProgress() async throws -> ProgressSnapshot { ProgressSnapshot(progress: [], serverTime: nil) }
 }

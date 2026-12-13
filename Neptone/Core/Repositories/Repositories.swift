@@ -59,7 +59,7 @@ struct ProgressConflict: Hashable, Sendable, Identifiable {
     var localIsFinished: Bool
     var serverPosition: TimeInterval
     var serverIsFinished: Bool
-    var serverRevision: Int
+    var serverRevision: Revision
     var outboxID: UUID
 
     var id: MediaRef { ref }

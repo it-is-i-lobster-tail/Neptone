@@ -119,6 +119,18 @@ struct AccountSettingsScreen: View {
                 signedOutSection(theme, message: "Sign in to your NeptoneD server to listen to its music, podcasts and audiobooks.")
             case .revoked(let serverName):
                 signedOutSection(theme, message: "This iPhone was removed from \(serverName). Its downloads have been erased. Sign in again with a new code from the server.")
+            case .needsReenrollment(let account):
+                signedOutSection(theme, message: "This iPhone’s sign-in to \(account.serverName) has expired. Sign in again with a new code from the server. Your downloads stay on this iPhone.")
+            case .disabled(let account):
+                Section {
+                    Text("Your account on \(account.serverName) is turned off. Ask the person who runs the server to turn it back on.")
+                        .foregroundStyle(theme.secondary)
+                        .accessibilityIdentifier("account.disabled")
+                    Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                        confirmsSignOut = true
+                    }
+                }
+                .settingsRows(theme)
             case .signedIn(let account):
                 Section("Server") {
                     LabeledContent("Name", value: account.serverName)

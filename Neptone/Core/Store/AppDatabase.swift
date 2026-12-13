@@ -106,7 +106,7 @@ final class AppDatabase: Sendable {
 
     // MARK: Migrations
 
-    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox"]
+    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract"]
 
     /// Migrations are append-only. Never edit a shipped migration; add a new one.
     static var migrator: DatabaseMigrator {
@@ -248,6 +248,46 @@ final class AppDatabase: Sendable {
                 t.column("conflictRevision", .integer)
             }
         }
+        // NeptoneD's contract: revisions are 32-hex strings (TEXT, never numeric affinity),
+        // playlists address entries, episodes carry their edition, follows and availability.
+        // No real server ever produced the integer revisions or old outbox payloads, so they
+        // are dropped and the next sync starts from a full snapshot.
+        migrator.registerMigration("v3-server-contract") { db in
+            try db.execute(sql: "DELETE FROM outbox")
+            try db.alter(table: "outbox") { t in
+                t.drop(column: "conflictRevision")
+                t.add(column: "conflictRevision", .text)
+            }
+            try db.alter(table: "progress") { t in
+                t.drop(column: "serverRevision")
+                t.add(column: "serverRevision", .text)
+            }
+            try db.alter(table: "playlist") { t in
+                t.drop(column: "revision")
+                t.add(column: "revision", .text)
+                t.add(column: "entryIDs", .jsonText).notNull().defaults(to: "[]")
+            }
+            try db.alter(table: "show") { t in
+                t.add(column: "isFollowed", .boolean).notNull().defaults(to: false)
+            }
+            try db.alter(table: "episode") { t in
+                t.add(column: "editionID", .text)
+                t.add(column: "isAvailable", .boolean).notNull().defaults(to: true)
+            }
+            try db.alter(table: "book") { t in
+                t.add(column: "isAvailable", .boolean).notNull().defaults(to: true)
+            }
+            try db.create(table: "bookmark") { t in
+                t.primaryKey("id", .text)
+                t.column("kind", .text).notNull()
+                t.column("itemID", .text).notNull()
+                t.column("position", .double).notNull()
+                t.column("note", .text).notNull()
+                t.column("createdAt", .datetime).notNull()
+            }
+            try db.execute(sql: "DELETE FROM keyValue WHERE key = 'syncCursor'")
+        }
+
         return migrator
     }
 
@@ -277,6 +317,13 @@ extension AppDatabase {
         case offlineClock
         case account
         case downloadSettings
+        /// `HomeSnapshot` (JSON) from `GET /v1/me/home`.
+        case home
+        /// Episode and music queue revisions (`If-Match` for `PUT /me/queue`, `/me/music-queue`).
+        case episodeQueueRevision
+        case musicQueueRevision
+        /// `PlaybackQuality` (JSON): streaming quality choices.
+        case playbackQuality
     }
 
     func value(for key: Key) throws -> String? {
@@ -319,11 +366,12 @@ extension AppDatabase {
     func eraseAccountContent() throws {
         try writer.write { db in
             for table in ["playlist", "track", "album", "artist", "episode", "show", "book",
-                          "progress", "favorite", "queueEntry", "recent", "outbox"] {
+                          "progress", "favorite", "queueEntry", "recent", "outbox", "bookmark"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
-            try Self.setValue(nil, for: .syncCursor, in: db)
-            try Self.setValue(nil, for: .offlineClock, in: db)
+            for key in [Key.syncCursor, .offlineClock, .home, .episodeQueueRevision, .musicQueueRevision] {
+                try Self.setValue(nil, for: key, in: db)
+            }
         }
     }
 }
@@ -365,6 +413,8 @@ extension AppDatabase {
                 case .episode(let value): try value.save(db)
                 case .book(let value): try value.save(db)
                 case .progress(let value): try ProgressRecord(value).save(db)
+                case .favorite(let ref):
+                    try FavoriteRecord(kind: ref.kind, itemID: ref.id, createdAt: Date()).insert(db, onConflict: .ignore)
                 }
             }
         }

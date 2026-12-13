@@ -235,6 +235,9 @@ actor DownloadManager: DownloadsRepository {
         switch state {
         case .signedIn(let account): enforceGrants(Set(account.grants.map(\.kind)))
         case .signedOut, .revoked: if !allRecords().isEmpty { eraseAll() }
+        // Kept: a disabled account may be re-enabled, and re-enrolling the same server keeps
+        // the library. The offline rule locks playback once the server can't be reached.
+        case .disabled, .needsReenrollment: break
         }
     }
 

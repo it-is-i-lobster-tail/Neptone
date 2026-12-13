@@ -262,7 +262,7 @@ enum MockCatalog {
             id: "pl_" + id,
             title: title,
             trackIDs: titles.compactMap { title in tracks.first { $0.title == title }?.id },
-            revision: 1
+            revision: "00000000000000000000000000000001"
         )
     }
 

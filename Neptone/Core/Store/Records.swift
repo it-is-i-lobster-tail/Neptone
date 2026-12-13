@@ -23,7 +23,7 @@ struct ProgressRecord: Codable, FetchableRecord, PersistableRecord, Hashable {
     var position: TimeInterval
     var isFinished: Bool
     var updatedAt: Date
-    var serverRevision: Int?
+    var serverRevision: Revision?
 
     init(_ progress: PlaybackProgress) {
         kind = progress.ref.kind
@@ -101,19 +101,95 @@ struct DownloadRow: Codable, FetchableRecord, PersistableRecord {
 // MARK: Outbox
 
 /// A change made on this device that the server hasn't acknowledged yet.
+/// A listener action queued for NeptoneD. Each maps to exactly one API operation and is sent
+/// with its entry's idempotency key; see `LiveRemoteAPI.send`.
 enum OutboxMutation: Hashable, Sendable, Codable {
+    /// Book or episode position (`PUT /me/progress/{id}`, `PUT /me/episodes/{id}/progress`).
     /// Conditional on `baseRevision` (nil means "create": `If-None-Match: *`).
-    case setProgress(ref: MediaRef, position: TimeInterval, isFinished: Bool, baseRevision: Int?)
+    case setProgress(ref: MediaRef, position: TimeInterval, isFinished: Bool, baseRevision: Revision?)
+    /// Appends tracks (`POST /me/playlists/{id}/items`, `If-Match` the playlist's revision).
     case addToPlaylist(playlistID: Playlist.ID, trackID: Track.ID)
+    /// `PUT`/`DELETE /me/favourites/{kind}/{id}` for a playable item.
     case setFavorite(ref: MediaRef, isFavorite: Bool)
+    /// Favourite an album or artist.
+    case setCollectionFavorite(collection: MusicCollection, id: String, isFavorite: Bool)
+    /// `PUT /me/ratings/{kind}/{id}`; nil clears.
+    case setRating(target: RatingTarget, id: String, stars: Int?)
+    /// `POST /me/playlists` (`If-None-Match: *`). `localID` names the playlist until the server
+    /// assigns its id; queued edits that use `localID` are moved to the server id.
+    case createPlaylist(localID: Playlist.ID, name: String, trackIDs: [Track.ID])
+    case renamePlaylist(playlistID: Playlist.ID, name: String)
+    case deletePlaylist(playlistID: Playlist.ID)
+    /// `POST /me/playlists/{id}/items/remove` by entry id.
+    case removeFromPlaylist(playlistID: Playlist.ID, entryIDs: [String])
+    /// `PUT /me/playlists/{id}/items/order`: every entry id, in the new order.
+    case reorderPlaylist(playlistID: Playlist.ID, entryIDs: [String])
+    /// `PATCH /me/episodes/{id}`.
+    case setEpisodeState(episodeID: Episode.ID, read: Bool?, pinned: Bool?, completed: Bool?)
+    /// `PUT`/`DELETE /me/follows/{id}`.
+    case setFollowing(showID: Show.ID, isFollowing: Bool)
+    /// `PUT /me/queue` (episodes) with the queue revision last seen.
+    case replaceEpisodeQueue(episodeIDs: [Episode.ID], baseRevision: Revision?)
+    /// `PUT /me/music-queue`.
+    case replaceMusicQueue(trackIDs: [Track.ID], currentIndex: Int, positionMs: Int64, baseRevision: Revision?)
+    /// `POST /me/bookmarks`.
+    case createBookmark(ref: MediaRef, position: TimeInterval, note: String)
+    /// `DELETE /me/bookmarks/{id}`.
+    case deleteBookmark(id: String)
+    /// `POST /me/plays`; `playID` de-duplicates on the server. `profile` is the server profile
+    /// that was played (`original`, `160`…).
+    case reportPlay(playID: UUID, ref: MediaRef, startedAt: Date, playedSeconds: TimeInterval, completed: Bool, profile: String, fromDownload: Bool)
 
     var coalesceKey: String? {
         switch self {
         case .setProgress(let ref, _, _, _): "progress:\(ref)"
         case .setFavorite(let ref, _): "favorite:\(ref)"
-        case .addToPlaylist: nil
+        case .setCollectionFavorite(let collection, let id, _): "favorite:\(collection.rawValue)/\(id)"
+        case .setRating(let target, let id, _): "rating:\(target.rawValue)/\(id)"
+        case .setFollowing(let id, _): "follow:\(id)"
+        case .replaceEpisodeQueue: "episode-queue"
+        case .replaceMusicQueue: "music-queue"
+        case .setEpisodeState, .addToPlaylist, .createPlaylist, .renamePlaylist, .deletePlaylist, .removeFromPlaylist,
+             .reorderPlaylist, .createBookmark, .deleteBookmark, .reportPlay: nil
         }
     }
+
+    /// Edits sharing a serial key are sent strictly in order, and a conflict on one holds back
+    /// the rest (per item for coalescing writes, per playlist for playlist edits).
+    var serialKey: String? {
+        coalesceKey ?? playlistID.map { "playlist:\($0)" }
+    }
+
+    /// The playlist this edits, if any (serialized per playlist; conflicts block later edits).
+    var playlistID: Playlist.ID? {
+        switch self {
+        case .addToPlaylist(let id, _), .renamePlaylist(let id, _), .deletePlaylist(let id),
+             .removeFromPlaylist(let id, _), .reorderPlaylist(let id, _): id
+        case .createPlaylist(let id, _, _): id
+        default: nil
+        }
+    }
+
+    /// The same edit addressed to a playlist's server id (after `createPlaylist` succeeded).
+    func replacingPlaylistID(_ old: Playlist.ID, with new: Playlist.ID) -> OutboxMutation {
+        func swap(_ id: Playlist.ID) -> Playlist.ID { id == old ? new : id }
+        return switch self {
+        case .addToPlaylist(let id, let track): .addToPlaylist(playlistID: swap(id), trackID: track)
+        case .renamePlaylist(let id, let name): .renamePlaylist(playlistID: swap(id), name: name)
+        case .deletePlaylist(let id): .deletePlaylist(playlistID: swap(id))
+        case .removeFromPlaylist(let id, let entries): .removeFromPlaylist(playlistID: swap(id), entryIDs: entries)
+        case .reorderPlaylist(let id, let entries): .reorderPlaylist(playlistID: swap(id), entryIDs: entries)
+        default: self
+        }
+    }
+}
+
+enum MusicCollection: String, Hashable, Sendable, Codable {
+    case album, artist
+}
+
+enum RatingTarget: String, Hashable, Sendable, Codable {
+    case album, track, book, episode
 }
 
 enum OutboxState: String, Codable, Hashable, Sendable, DatabaseValueConvertible {
@@ -138,7 +214,7 @@ struct OutboxEntry: Codable, FetchableRecord, PersistableRecord, Hashable, Senda
     var createdAt: Date
     var conflictPosition: TimeInterval?
     var conflictIsFinished: Bool?
-    var conflictRevision: Int?
+    var conflictRevision: Revision?
 }
 
 extension OutboxEntry {
@@ -187,7 +263,7 @@ extension OutboxMutation {
         return .setProgress(ref: ref, position: position, isFinished: isFinished, baseRevision: base)
     }
 
-    func rebased(to revision: Int?) -> OutboxMutation {
+    func rebased(to revision: Revision?) -> OutboxMutation {
         guard case .setProgress(let ref, let position, let isFinished, _) = self else { return self }
         return .setProgress(ref: ref, position: position, isFinished: isFinished, baseRevision: revision)
     }

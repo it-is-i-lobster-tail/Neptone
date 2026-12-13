@@ -32,6 +32,7 @@ actor SyncEngine {
     private let onItemsDeleted: @Sendable ([MediaRef]) async -> Void
     private let onServerContact: @Sendable (_ serverTime: Date) async -> Void
     private let onRevoked: @Sendable () async -> Void
+    private let onAccountProblem: @Sendable (RemoteAPIError) async -> Void
 
     init(
         database: AppDatabase,
@@ -39,8 +40,10 @@ actor SyncEngine {
         pageSize: Int = 200,
         onItemsDeleted: @escaping @Sendable ([MediaRef]) async -> Void = { _ in },
         onServerContact: @escaping @Sendable (_ serverTime: Date) async -> Void = { _ in },
-        onRevoked: @escaping @Sendable () async -> Void = {}
+        onRevoked: @escaping @Sendable () async -> Void = {},
+        onAccountProblem: @escaping @Sendable (RemoteAPIError) async -> Void = { _ in }
     ) {
+        self.onAccountProblem = onAccountProblem
         self.database = database
         self.remote = remote
         self.pageSize = pageSize
@@ -78,11 +81,36 @@ actor SyncEngine {
         } catch RemoteAPIError.cursorExpired {
             report = try await fullResync()
         }
+        try await pullProgress()
         await reportContact()
         if !report.deletedItems.isEmpty {
             await onItemsDeleted(report.deletedItems)
         }
         return report
+    }
+
+    /// Server positions arrive separately from the change feed.
+    private func pullProgress() async throws {
+        let snapshot: ProgressSnapshot
+        do {
+            snapshot = try await remote.fetchProgress()
+        } catch let error as RemoteAPIError {
+            try await handleAccountError(error)
+            throw error
+        }
+        latestServerTime = Self.later(latestServerTime, snapshot.serverTime)
+        guard !snapshot.progress.isEmpty else { return }
+        try await database.writer.write { db in
+            for progress in snapshot.progress { try Self.applyServerProgress(progress, in: db) }
+        }
+    }
+
+    private func handleAccountError(_ error: RemoteAPIError) async throws {
+        switch error {
+        case .deviceRevoked: await onRevoked()
+        case .accountDisabled, .reenrollRequired: await onAccountProblem(error)
+        default: break
+        }
     }
 
     private func fullResync() async throws -> PullReport {
@@ -98,7 +126,7 @@ actor SyncEngine {
         let snapshot = pages
         let missing = try await database.writer.write { db -> [MediaRef] in
             let before = try Self.catalogRefs(in: db)
-            for table in ["playlist", "track", "album", "artist", "episode", "show", "book"] {
+            for table in ["playlist", "track", "album", "artist", "episode", "show", "book", "favorite"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
             for page in snapshot {
@@ -119,9 +147,9 @@ actor SyncEngine {
     private func fetch(since cursor: String?) async throws -> ChangePage {
         do {
             return try await remote.fetchChanges(since: cursor, limit: pageSize)
-        } catch RemoteAPIError.deviceRevoked {
-            await onRevoked()
-            throw RemoteAPIError.deviceRevoked
+        } catch let error as RemoteAPIError {
+            try await handleAccountError(error)
+            throw error
         }
     }
 
@@ -137,11 +165,25 @@ actor SyncEngine {
             case .episode(let value): try value.save(db)
             case .book(let value): try value.save(db)
             case .progress(let value): try applyServerProgress(value, in: db)
+            case .favorite(let ref):
+                let key = OutboxMutation.setFavorite(ref: ref, isFavorite: true).coalesceKey
+                guard try OutboxEntry.filter(Column("coalesceKey") == key).fetchCount(db) == 0 else { continue }
+                try FavoriteRecord(kind: ref.kind, itemID: ref.id, createdAt: Date()).insert(db, onConflict: .ignore)
             }
         }
         var deleted: [MediaRef] = []
         for key in page.deletions {
+            if key.type == .favorite {
+                let parts = key.id.split(separator: "/", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let kind = MediaKind(rawValue: parts[0]) else { continue }
+                let ref = MediaRef(kind, parts[1])
+                let outboxKey = OutboxMutation.setFavorite(ref: ref, isFavorite: false).coalesceKey
+                guard try OutboxEntry.filter(Column("coalesceKey") == outboxKey).fetchCount(db) == 0 else { continue }
+                try db.execute(sql: "DELETE FROM favorite WHERE kind = ? AND itemID = ?", arguments: [kind.rawValue, ref.id])
+                continue
+            }
             let table = switch key.type {
+            case .favorite: "favorite"
             case .artist: "artist"
             case .album: "album"
             case .track: "track"
@@ -193,7 +235,7 @@ actor SyncEngine {
                         .filter(Column("state") == OutboxState.pending.rawValue && Column("sequence") > after)
                         .order(Column("sequence"))
                         .fetchAll(db)
-                    guard var entry = candidates.first(where: { $0.coalesceKey.map { !blocked.contains($0) } ?? true }) else {
+                    guard var entry = candidates.first(where: { $0.mutation.serialKey.map { !blocked.contains($0) } ?? true }) else {
                         return nil
                     }
                     // Count the attempt before sending: from now on the server may have seen
@@ -218,7 +260,16 @@ actor SyncEngine {
                 switch error {
                 case .preconditionFailed(let server):
                     try? await database.writer.write { db in try Self.markConflicted(entry, server: server, in: db) }
-                    if let key = entry.coalesceKey { blockedKeys.insert(key) }
+                    if let key = entry.mutation.serialKey { blockedKeys.insert(key) }
+                    report.conflicts += 1
+                case .staleRevision(let current):
+                    // A playlist or queue changed elsewhere. Later edits to it wait behind this
+                    // one until the listener retries (rebased) or discards it.
+                    try? await database.writer.write { db in
+                        try db.execute(sql: "UPDATE outbox SET state = ?, conflictRevision = ?, lastError = ? WHERE id = ?",
+                                       arguments: [OutboxState.conflicted.rawValue, current, "stale_revision", entry.id])
+                    }
+                    if let key = entry.mutation.serialKey { blockedKeys.insert(key) }
                     report.conflicts += 1
                 case .transient(let message):
                     try? await database.writer.write { db in
@@ -228,6 +279,10 @@ actor SyncEngine {
                     return report
                 case .unauthorized:
                     report.stoppedOnTransientError = "unauthorized"
+                    return report
+                case .accountDisabled, .reenrollRequired:
+                    await onAccountProblem(error)
+                    report.stoppedOnTransientError = String(describing: error)
                     return report
                 case .deviceRevoked:
                     await onRevoked()
@@ -270,6 +325,7 @@ actor SyncEngine {
 
     private static func acknowledge(_ entry: OutboxEntry, receipt: MutationReceipt, in db: Database) throws {
         try entry.delete(db)
+        try acknowledgePlaylistAndQueue(entry.mutation, receipt: receipt, in: db)
         guard case .setProgress(let ref, _, _, let base) = entry.mutation, let revision = receipt.newRevision else { return }
         try db.execute(sql: "UPDATE progress SET serverRevision = ? WHERE kind = ? AND itemID = ?",
                        arguments: [revision, ref.kind.rawValue, ref.id])
@@ -283,6 +339,35 @@ actor SyncEngine {
             guard case .setProgress(_, _, _, let followerBase) = follower.mutation, followerBase == base else { continue }
             follower.mutation = follower.mutation.rebased(to: revision)
             try follower.update(db)
+        }
+    }
+
+    private static func acknowledgePlaylistAndQueue(_ mutation: OutboxMutation, receipt: MutationReceipt, in db: Database) throws {
+        switch mutation {
+        case .createPlaylist(let localID, _, _):
+            guard let serverID = receipt.createdID ?? receipt.playlist?.id else { return }
+            try db.execute(sql: "DELETE FROM playlist WHERE id = ?", arguments: [localID])
+            if let playlist = receipt.playlist { try playlist.save(db) }
+            // Queued edits addressed to the local id now go to the server's.
+            for var follower in try OutboxEntry.filter(Column("state") != OutboxState.failed.rawValue).fetchAll(db)
+            where follower.mutation.playlistID == localID {
+                follower.mutation = follower.mutation.replacingPlaylistID(localID, with: serverID)
+                try follower.update(db)
+            }
+        case .deletePlaylist(let id):
+            try db.execute(sql: "DELETE FROM playlist WHERE id = ?", arguments: [id])
+        case .addToPlaylist, .renamePlaylist, .removeFromPlaylist, .reorderPlaylist:
+            if let playlist = receipt.playlist {
+                try playlist.save(db)
+            } else if let revision = receipt.newRevision, let id = mutation.playlistID {
+                try db.execute(sql: "UPDATE playlist SET revision = ? WHERE id = ?", arguments: [revision, id])
+            }
+        case .replaceEpisodeQueue:
+            try AppDatabase.setValue(receipt.newRevision, for: .episodeQueueRevision, in: db)
+        case .replaceMusicQueue:
+            try AppDatabase.setValue(receipt.newRevision, for: .musicQueueRevision, in: db)
+        default:
+            break
         }
     }
 

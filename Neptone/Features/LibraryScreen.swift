@@ -481,7 +481,7 @@ private struct LibraryEmptyState: View {
                     systemImage: kind.icon,
                     message: "Saved \(kind.title.lowercased()) will appear here."
                 )
-            case .signedOut, .revoked:
+            case .signedOut, .revoked, .disabled, .needsReenrollment:
                 ListeningEmptyState(
                     "Not signed in",
                     systemImage: kind.icon,

@@ -91,7 +91,7 @@ actor MockListeningStateRepository: ListeningStateRepository {
         progress = saved.reduce(into: [:]) { result, entry in
             result[entry.key] = PlaybackProgress(
                 ref: entry.key, position: entry.value, isFinished: false,
-                updatedAt: Date(timeIntervalSince1970: 0), serverRevision: 1
+                updatedAt: Date(timeIntervalSince1970: 0), serverRevision: "00000000000000000000000000000001"
             )
         }
     }
