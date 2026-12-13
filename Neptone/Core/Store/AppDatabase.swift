@@ -106,7 +106,7 @@ final class AppDatabase: Sendable {
 
     // MARK: Migrations
 
-    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups"]
+    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites"]
 
     /// Migrations are append-only. Never edit a shipped migration; add a new one.
     static var migrator: DatabaseMigrator {
@@ -297,6 +297,15 @@ final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v5-collection-favorites") { db in
+            try db.create(table: "collectionFavorite") { t in
+                t.column("collection", .text).notNull()
+                t.column("itemID", .text).notNull()
+                t.column("createdAt", .datetime).notNull()
+                t.primaryKey(["collection", "itemID"])
+            }
+        }
+
         return migrator
     }
 
@@ -382,7 +391,7 @@ extension AppDatabase {
     func eraseAccountContent() throws {
         try writer.write { db in
             for table in ["playlist", "track", "album", "artist", "episode", "show", "book",
-                          "progress", "favorite", "queueEntry", "recent", "outbox", "bookmark"] {
+                          "progress", "favorite", "collectionFavorite", "queueEntry", "recent", "outbox", "bookmark"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
             for key in [Key.syncCursor, .offlineClock, .home, .episodeQueueRevision, .musicQueueRevision, .feedKinds] {
@@ -431,6 +440,8 @@ extension AppDatabase {
                 case .progress(let value): try ProgressRecord(value).save(db)
                 case .favorite(let ref):
                     try FavoriteRecord(kind: ref.kind, itemID: ref.id, createdAt: Date()).insert(db, onConflict: .ignore)
+                case .collectionFavorite(let favorite):
+                    try CollectionFavoriteRecord(collection: favorite.collection, itemID: favorite.id, createdAt: Date()).insert(db, onConflict: .ignore)
                 }
             }
         }

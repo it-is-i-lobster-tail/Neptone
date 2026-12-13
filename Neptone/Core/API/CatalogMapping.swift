@@ -156,6 +156,14 @@ enum CatalogMapping {
         }
     }
 
+    static func collectionFavorite(kind: Schemas.FavouriteKind, id: String) -> CollectionFavorite? {
+        switch kind {
+        case .album: CollectionFavorite(collection: .album, id: id)
+        case .artist: CollectionFavorite(collection: .artist, id: id)
+        case .musicTrack, .episode, .book, ._unknown: nil
+        }
+    }
+
     static func favouriteKind(_ ref: MediaRef) -> Schemas.FavouriteKind {
         switch ref.kind {
         case .music: .musicTrack

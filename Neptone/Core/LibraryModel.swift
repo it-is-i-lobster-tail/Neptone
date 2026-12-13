@@ -14,6 +14,8 @@ final class LibraryModel {
     private(set) var recentChannels: [String] = []
     private(set) var recentAudiobookIDs: [Book.ID] = []
     private(set) var progress: [MediaRef: PlaybackProgress] = [:]
+    /// Favourite albums and artists.
+    private(set) var collectionFavorites: Set<CollectionFavorite> = []
     private(set) var hasLoaded = false
     private(set) var loadError: String?
 
@@ -61,6 +63,18 @@ final class LibraryModel {
         playlists[index].items.append(item)
         let music = dependencies.music
         Task { try? await music.addTrack(item.id, toPlaylist: id) }
+    }
+
+    func isFavorite(_ favorite: CollectionFavorite) -> Bool {
+        collectionFavorites.contains(favorite)
+    }
+
+    /// Favourites or unfavourites an album or artist, optimistically, then persists and syncs it.
+    func toggleFavorite(_ favorite: CollectionFavorite) {
+        let isFavorite = !collectionFavorites.contains(favorite)
+        if isFavorite { collectionFavorites.insert(favorite) } else { collectionFavorites.remove(favorite) }
+        let listening = dependencies.listening
+        Task { try? await listening.setFavorite(favorite, isFavorite) }
     }
 
     /// Records listening for the recents lists, optimistically, then persists it.
@@ -134,6 +148,7 @@ final class LibraryModel {
     private func reloadProgress() async {
         do {
             progress = try await dependencies.listening.allProgress()
+            collectionFavorites = try await dependencies.listening.collectionFavorites()
         } catch {
             loadError = error.localizedDescription
         }
@@ -144,7 +159,7 @@ final class LibraryModel {
         items = trackItems + episodes.map(MediaItem.init) + books.map(MediaItem.init)
         let byID = Dictionary(trackItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         playlists = rawPlaylists.map { playlist in
-            MusicPlaylist(id: playlist.id, title: playlist.title, items: playlist.trackIDs.compactMap { byID[$0] })
+            MusicPlaylist(id: playlist.id, title: playlist.title, items: playlist.trackIDs.compactMap { byID[$0] }, revision: playlist.revision)
         }
     }
 

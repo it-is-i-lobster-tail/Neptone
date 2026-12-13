@@ -165,6 +165,7 @@ actor FakeRemoteAPI: RemoteAPI {
         case .book(let value): "book:\(value.id)"
         case .progress(let value): "progress:\(value.ref)"
         case .favorite(let ref): "favorite:\(ref)"
+        case .collectionFavorite(let value): "collection-favorite:\(value.key)"
         }
     }
 }

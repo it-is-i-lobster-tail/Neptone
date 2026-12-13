@@ -328,6 +328,11 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         return PlaylistState(name: playlist["name"] as? String ?? "", revision: playlist["revision"] as? String ?? "", trackIDs: entries.compactMap { $0["track_id"] as? String })
     }
     func favouriteRefs() -> [String] { ensureSeeded(); return favourites.map { "\($0.kind):\($0.id)" } }
+    /// Favourites an item from another device.
+    func addFavourite(kind: String, id: String) {
+        ensureSeeded()
+        if !favourites.contains(where: { $0.kind == kind && $0.id == id }) { favourites.append((kind, id, now)) }
+    }
     func isFollowing(_ showID: String) -> Bool { ensureSeeded(); return follows.contains(showID) }
     func confirmedDownloads() -> [String] { ensureSeeded(); return downloads.values.filter { $0.confirmed != nil }.map(\.itemID) }
     /// Item ids (book tracks, album or playlist tracks) of every confirmed file.
@@ -362,6 +367,15 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         ensureSeeded()
         guard var playlist = playlists[id] else { return }
         playlist["name"] = name
+        playlist["revision"] = nextRevision()
+        playlists[id] = playlist
+    }
+
+    /// Replaces a playlist's tracks as another device would (new revision).
+    func setPlaylistTracks(_ id: String, _ trackIDs: [String]) {
+        ensureSeeded()
+        guard var playlist = playlists[id] else { return }
+        playlist["entries"] = trackIDs.map(entry)
         playlist["revision"] = nextRevision()
         playlists[id] = playlist
     }

@@ -205,6 +205,26 @@ enum MusicCollection: String, Hashable, Sendable, Codable {
     case album, artist
 }
 
+extension MusicCollection: DatabaseValueConvertible {}
+
+/// A favourited album or artist.
+struct CollectionFavorite: Hashable, Sendable, Codable {
+    var collection: MusicCollection
+    var id: String
+
+    /// `album:<id>` / `artist:<id>`, as the feed names a favourite.
+    var key: String { "\(collection.rawValue):\(id)" }
+}
+
+struct CollectionFavoriteRecord: Codable, FetchableRecord, PersistableRecord {
+    static let databaseTableName = "collectionFavorite"
+    var collection: MusicCollection
+    var itemID: String
+    var createdAt: Date
+
+    var favorite: CollectionFavorite { CollectionFavorite(collection: collection, id: itemID) }
+}
+
 enum RatingTarget: String, Hashable, Sendable, Codable {
     case album, track, book, episode
 }

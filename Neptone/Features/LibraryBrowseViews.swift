@@ -67,7 +67,7 @@ struct LibraryIndexScreen: View {
                     switch index {
                     case .albums, .artist:
                         LibraryGrid(links: links)
-                    case .artists, .playlists:
+                    case .artists, .playlists, .favorites:
                         LibraryLinkRows(links: links)
                     case .author:
                         authorGroups(links)
@@ -80,6 +80,13 @@ struct LibraryIndexScreen: View {
                     term: term,
                     source: catalog.source(for:)
                 )
+            }
+        }
+        .toolbar {
+            if case .artist(let name) = index, kind == .music, let id = catalog.artistID(named: name) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    FavoriteToolbarButton(favorite: CollectionFavorite(collection: .artist, id: id), noun: "Artist")
+                }
             }
         }
     }
@@ -149,6 +156,8 @@ private struct AuthorBookGroup: View {
 
 struct LibraryCollectionScreen: View {
     @Environment(ListeningSession.self) private var session
+    @Environment(\.dependencies) private var dependencies
+    @State private var downloads = DownloadsModel()
 
     let collection: LibraryCollection
     let kind: MediaKind
@@ -174,10 +183,35 @@ struct LibraryCollectionScreen: View {
                         } : nil
                     )
                 }
-                LibraryMediaRows(items: items, source: { _ in collection })
+                LibraryMediaRows(items: items, source: { _ in collection }, downloads: downloadGroup(catalog) == nil ? nil : downloads)
             } else {
                 ListeningEmptyState("Nothing here yet", systemImage: "tray")
             }
+        }
+        .toolbar {
+            if let id = catalog.albumID(of: collection) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    FavoriteToolbarButton(favorite: CollectionFavorite(collection: .album, id: id), noun: "Album")
+                }
+            }
+            if let group = downloadGroup(catalog), !items.isEmpty {
+                ToolbarItem(placement: .topBarTrailing) {
+                    CollectionDownloadMenu(items: items, group: group, model: downloads)
+                }
+            }
+        }
+        .task { await downloads.bind(dependencies.downloads) }
+    }
+
+    /// Albums and playlists download as the server's `album` / `playlist` downloads.
+    private func downloadGroup(_ catalog: LibraryCatalog) -> DownloadGroup? {
+        switch collection {
+        case .album:
+            catalog.albumID(of: collection).map { DownloadGroup(kind: .album, id: $0) }
+        case .playlist(let id):
+            DownloadGroup(kind: .playlist, id: id, revision: catalog.playlists.first { $0.id == id }?.revision)
+        default:
+            nil
         }
     }
 
@@ -485,6 +519,8 @@ struct LibraryMediaRows: View {
     var currentItem: MediaItem?
     var clearQuery: (() -> Void)?
     var compact = false
+    /// Shows each track's download state (album and playlist screens).
+    var downloads: DownloadsModel?
 
     var body: some View {
         LibraryGroupedRows(items, dividerInset: 10) { item in
@@ -518,8 +554,59 @@ struct LibraryMediaRows: View {
             context: searchTerm.flatMap { item.matchingChapter(inLibrarySearch: $0) },
             usesCollectionSubtitle: searchTerm == nil,
             compact: compact,
-            isPlaying: isPlaying
+            isPlaying: isPlaying,
+            download: downloads?.record(for: item.ref)
         )
+    }
+}
+
+/// Heart in the navigation bar for an album or artist.
+private struct FavoriteToolbarButton: View {
+    @Environment(ListeningSession.self) private var session
+
+    let favorite: CollectionFavorite
+    let noun: String
+
+    var body: some View {
+        let isFavorite = session.libraryModel.isFavorite(favorite)
+        Button {
+            session.libraryModel.toggleFavorite(favorite)
+        } label: {
+            Image(systemName: isFavorite ? "heart.fill" : "heart")
+        }
+        .accessibilityLabel(isFavorite ? "Remove \(noun) from Favourites" : "Favourite \(noun)")
+        .accessibilityIdentifier("favorite-\(favorite.collection.rawValue)")
+    }
+}
+
+/// Download or remove a whole album or playlist; each track keeps its own record.
+private struct CollectionDownloadMenu: View {
+    let items: [MediaItem]
+    let group: DownloadGroup
+    let model: DownloadsModel
+
+    var body: some View {
+        let downloaded = items.filter { model.record(for: $0.ref) != nil }
+        let noun = group.kind == .album ? "Album" : "Playlist"
+        Menu {
+            if downloaded.count < items.count {
+                Button {
+                    model.download(items, as: group)
+                } label: {
+                    Label("Download \(noun)", systemImage: "arrow.down.circle")
+                }
+            }
+            if !downloaded.isEmpty {
+                Button(role: .destructive) {
+                    downloaded.forEach { model.remove($0.ref) }
+                } label: {
+                    Label("Remove Downloads", systemImage: "trash")
+                }
+            }
+        } label: {
+            Image(systemName: downloaded.count == items.count ? "arrow.down.circle.fill" : "arrow.down.circle")
+        }
+        .accessibilityLabel("\(noun) Downloads")
     }
 }
 
@@ -567,6 +654,7 @@ private struct LibraryMediaLabel: View {
     let usesCollectionSubtitle: Bool
     let compact: Bool
     let isPlaying: Bool
+    var download: DownloadRecord?
 
     private var subtitle: String {
         guard usesCollectionSubtitle else { return item.subtitle }
@@ -617,6 +705,10 @@ private struct LibraryMediaLabel: View {
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
 
+            if let download {
+                LibraryDownloadBadge(record: download)
+            }
+
             if !dynamicTypeSize.isAccessibilitySize {
                 if item.kind != .audiobooks {
                     Text(formatTime(item.duration))
@@ -662,6 +754,33 @@ private struct LibraryBookProgress: View {
             }
             .padding(.top, 3)
         }
+    }
+}
+
+/// A track's own download state on album and playlist screens.
+private struct LibraryDownloadBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+    let record: DownloadRecord
+
+    var body: some View {
+        let theme = NeptoneTheme(colorScheme)
+        Group {
+            switch record.state {
+            case .completed:
+                Image(systemName: "arrow.down.circle.fill")
+                    .foregroundStyle(theme.accent)
+            case .failed, .waitingForStorage:
+                Image(systemName: "exclamationmark.circle")
+                    .foregroundStyle(theme.secondary)
+            default:
+                ProgressView(value: record.fractionCompleted)
+                    .progressViewStyle(.circular)
+                    .tint(theme.accent)
+                    .controlSize(.mini)
+            }
+        }
+        .font(.caption)
+        .accessibilityLabel(record.state == .downloading ? "Downloading, \(record.fractionCompleted.formatted(.percent.precision(.fractionLength(0))))" : record.state.title)
     }
 }
 

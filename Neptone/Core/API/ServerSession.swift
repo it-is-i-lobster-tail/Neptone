@@ -63,6 +63,7 @@ actor ServerSession {
             if let serverTime = me.serverTime { await downloads?.noteServerContact(serverTime: serverTime) }
             if let engine { _ = try await engine.sync() }
             await queueNewEpisodes()
+            await refreshPlaylistDownloads()
             lastError = nil
             return true
         } catch let error as RemoteAPIError {
@@ -81,6 +82,26 @@ actor ServerSession {
         case .accountDisabled: await account.markDisabled()
         case .reenrollRequired: await account.markNeedsReenrollment()
         default: break
+        }
+    }
+
+    /// A downloaded playlist is a server snapshot: when the playlist's revision moved on,
+    /// ask for the new snapshot (see `DownloadManager.refreshPlaylist`).
+    private func refreshPlaylistDownloads() async {
+        guard let downloads else { return }
+        let grouped = Set(await downloads.downloads().compactMap { $0.group?.kind == .playlist ? $0.group : nil })
+        guard !grouped.isEmpty else { return }
+        let playlists: [(Playlist, [Track])] = (try? await database.writer.read { db in
+            try grouped.compactMap { group -> (Playlist, [Track])? in
+                guard let playlist = try Playlist.fetchOne(db, key: group.id), playlist.revision != group.revision else { return nil }
+                let tracks = try Track.fetchAll(db, keys: playlist.trackIDs)
+                let byID = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                return (playlist, playlist.trackIDs.compactMap { byID[$0] })
+            }
+        }) ?? []
+        for (playlist, tracks) in playlists {
+            let requests = tracks.map { DownloadRequest(ref: $0.ref, title: $0.title, audioVersion: $0.audioVersion, expectedDigest: nil) }
+            await downloads.refreshPlaylist(playlist, tracks: requests)
         }
     }
 

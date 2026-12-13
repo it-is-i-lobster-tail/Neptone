@@ -32,6 +32,8 @@ enum CatalogEntity: Hashable, Sendable {
     case progress(PlaybackProgress)
     /// A favourited playable item.
     case favorite(MediaRef)
+    /// A favourited album or artist.
+    case collectionFavorite(CollectionFavorite)
 }
 
 struct EntityKey: Hashable, Sendable {
@@ -39,6 +41,8 @@ struct EntityKey: Hashable, Sendable {
         case artist, album, track, playlist, show, episode, book
         /// `id` is the favourited item's `MediaRef.description` (`music/<id>`…).
         case favorite
+        /// `id` is `CollectionFavorite.key` (`album:<id>`).
+        case collectionFavorite
     }
 
     var type: EntityType
@@ -50,7 +54,7 @@ struct EntityKey: Hashable, Sendable {
         case .track: MediaRef(.music, id)
         case .episode: MediaRef(.podcasts, id)
         case .book: MediaRef(.audiobooks, id)
-        case .artist, .album, .playlist, .show, .favorite: nil
+        case .artist, .album, .playlist, .show, .favorite, .collectionFavorite: nil
         }
     }
 }
@@ -70,6 +74,7 @@ struct AccountSnapshot: Hashable, Sendable {
     var progress: [PlaybackProgress] = []
     var playlists: [Playlist]?
     var favorites: Set<MediaRef>?
+    var collectionFavorites: Set<CollectionFavorite>?
     var books: [Book]?
     var shows: [Show]?
     var episodes: [Episode]?

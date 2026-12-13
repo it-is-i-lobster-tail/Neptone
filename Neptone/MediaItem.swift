@@ -50,6 +50,9 @@ struct MediaItem: Identifiable, Hashable {
     /// A book's files, in order, on the book's timeline. A book with more than one plays as
     /// a sequence of tracks with one continuous position.
     var tracks: [BookTrack] = []
+    /// Music only: the server ids behind `collectionTitle` and `creator`.
+    var albumID: String?
+    var artistID: String?
 
     var ref: MediaRef { MediaRef(kind, id) }
 
@@ -80,7 +83,9 @@ extension MediaItem {
             collectionTitle: track.albumTitle,
             number: track.trackNumber,
             releaseOrder: track.releaseOrder,
-            audioVersion: track.audioVersion
+            audioVersion: track.audioVersion,
+            albumID: track.albumID,
+            artistID: track.artistID
         )
     }
 
@@ -127,6 +132,8 @@ struct MusicPlaylist: Identifiable, Hashable {
     let id: String
     let title: String
     var items: [MediaItem]
+    /// The server revision: a playlist download is a snapshot of one revision.
+    var revision: Revision? = nil
 }
 
 func formatTime(_ value: TimeInterval) -> String {

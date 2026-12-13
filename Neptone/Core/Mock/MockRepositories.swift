@@ -116,6 +116,15 @@ actor MockListeningStateRepository: ListeningStateRepository {
         broadcaster.send()
     }
 
+    private var storedCollectionFavorites: Set<CollectionFavorite> = []
+
+    func collectionFavorites() -> Set<CollectionFavorite> { storedCollectionFavorites }
+
+    func setFavorite(_ favorite: CollectionFavorite, _ isFavorite: Bool) {
+        if isFavorite { storedCollectionFavorites.insert(favorite) } else { storedCollectionFavorites.remove(favorite) }
+        broadcaster.send()
+    }
+
     func progressConflicts() -> [ProgressConflict] { conflicts }
 
     func resolveConflict(_ conflict: ProgressConflict, keeping choice: ProgressConflict.Choice) {

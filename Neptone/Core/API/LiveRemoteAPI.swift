@@ -148,6 +148,7 @@ struct LiveRemoteAPI: RemoteAPI {
             case .upsert:
                 if let favourite = change.favourite {
                     if let ref = CatalogMapping.favoriteRef(kind: favourite.kind, id: favourite.id) { upserts.append(.favorite(ref)) }
+                    if let collection = CatalogMapping.collectionFavorite(kind: favourite.kind, id: favourite.id) { upserts.append(.collectionFavorite(collection)) }
                     continue
                 }
                 guard let item = change.item else { continue }
@@ -173,8 +174,12 @@ struct LiveRemoteAPI: RemoteAPI {
                 if type == .favorite {
                     // `<kind>:<id>` on the wire.
                     let parts = change.id.split(separator: ":", maxSplits: 1).map(String.init)
-                    guard parts.count == 2, let kind = Schemas.FavouriteKind(rawValue: parts[0]),
-                          let ref = CatalogMapping.favoriteRef(kind: kind, id: parts[1]) else { continue }
+                    guard parts.count == 2, let kind = Schemas.FavouriteKind(rawValue: parts[0]) else { continue }
+                    if let collection = CatalogMapping.collectionFavorite(kind: kind, id: parts[1]) {
+                        deletions.append(EntityKey(type: .collectionFavorite, id: collection.key))
+                        continue
+                    }
+                    guard let ref = CatalogMapping.favoriteRef(kind: kind, id: parts[1]) else { continue }
                     deletions.append(EntityKey(type: .favorite, id: ref.description))
                 } else {
                     deletions.append(EntityKey(type: type, id: change.id))
@@ -240,7 +245,10 @@ struct LiveRemoteAPI: RemoteAPI {
         let fromFeed = await catalog.feedKinds()
         if !fromFeed.contains("book") { snapshot.books = try await allBooks() }
         if !fromFeed.contains("playlist") { snapshot.playlists = try await allPlaylists() }
-        if !fromFeed.contains("favourite") { snapshot.favorites = try await allFavourites() }
+        if !fromFeed.contains("favourite"), let favourites = try await allFavourites() {
+            snapshot.favorites = Set(favourites.compactMap { CatalogMapping.favoriteRef(kind: $0.kind, id: $0.id) })
+            snapshot.collectionFavorites = Set(favourites.compactMap { CatalogMapping.collectionFavorite(kind: $0.kind, id: $0.id) })
+        }
         if !fromFeed.contains("show") || !fromFeed.contains("episode"), let (shows, episodes) = try await allPodcasts() {
             snapshot.shows = shows
             snapshot.episodes = episodes
@@ -331,7 +339,7 @@ struct LiveRemoteAPI: RemoteAPI {
         return result
     }
 
-    private func allFavourites() async throws -> Set<MediaRef>? {
+    private func allFavourites() async throws -> [Schemas.Favourite]? {
         let favourites = try await pages { cursor -> ([Schemas.Favourite]?, String) in
             let (output, capture) = try await api.call { client in try await client.listFavourites(query: .init(cursor: cursor, limit: 100)) }
             switch output {
@@ -341,7 +349,7 @@ struct LiveRemoteAPI: RemoteAPI {
                 throw NeptoneAPI.failure(capture)
             }
         }?.flatMap { $0 }
-        return favourites.map { Set($0.compactMap { CatalogMapping.favoriteRef(kind: $0.kind, id: $0.id) }) }
+        return favourites
     }
 
     private func allPodcasts() async throws -> ([Show], [Episode])? {

@@ -7,7 +7,7 @@ enum LibraryRoute: Hashable {
 
     var browseKind: MediaKind? {
         switch self {
-        case .index(.artists), .index(.albums), .index(.playlists), .index(.artist),
+        case .index(.artists), .index(.albums), .index(.playlists), .index(.artist), .index(.favorites),
              .collection(.songs), .collection(.album), .collection(.playlist):
             .music
         case .collection(.channel), .collection(.upNext):
@@ -24,6 +24,8 @@ enum LibraryIndex: Hashable {
     case artists
     case albums
     case playlists
+    /// Favourite artists and albums.
+    case favorites
     case artist(String)
     case author(String)
 
@@ -32,6 +34,7 @@ enum LibraryIndex: Hashable {
         case .artists: "Artists"
         case .albums: "Albums"
         case .playlists: "Playlists"
+        case .favorites: "Favourites"
         case .artist(let name), .author(let name): name
         }
     }
@@ -76,14 +79,44 @@ struct LibraryCatalog {
     let items: [MediaItem]
     let playlists: [MusicPlaylist]
     let recentChannels: [String]
+    var favorites: Set<CollectionFavorite> = []
 
     var musicLinks: [LibraryLink] {
-        [
+        var links = [
             LibraryLink(title: "Artists", icon: "music.mic", count: artists.count, route: .index(.artists)),
             LibraryLink(title: "Albums", icon: "square.stack", count: albums.count, route: .index(.albums)),
             LibraryLink(title: "Songs", icon: "music.note", count: items.count, route: .collection(.songs)),
             LibraryLink(title: "Playlists", icon: "music.note.list", count: playlists.count, route: .index(.playlists))
         ]
+        let favorites = favoriteLinks
+        if !favorites.isEmpty {
+            links.append(LibraryLink(title: "Favourites", icon: "heart", count: favorites.count, route: .index(.favorites)))
+        }
+        return links
+    }
+
+    /// Favourite artists, then favourite albums, each alphabetical. Favourites whose items
+    /// aren't in the library (yet) are left out.
+    var favoriteLinks: [LibraryLink] {
+        let artistLinks = artists.filter { link in
+            guard case .index(.artist(let name)) = link.route else { return false }
+            return items.contains { $0.creator == name && $0.artistID.map { favorites.contains(CollectionFavorite(collection: .artist, id: $0)) } == true }
+        }
+        let albumLinks = albums.filter { link in
+            guard case .collection(.album(let artist, let title)) = link.route else { return false }
+            return items.contains { $0.creator == artist && $0.collectionTitle == title && $0.albumID.map { favorites.contains(CollectionFavorite(collection: .album, id: $0)) } == true }
+        }
+        return artistLinks + albumLinks
+    }
+
+    /// The server id of an album collection or an artist index, from its tracks.
+    func albumID(of collection: LibraryCollection) -> String? {
+        guard case .album = collection else { return nil }
+        return items(in: collection).lazy.compactMap(\.albumID).first
+    }
+
+    func artistID(named name: String) -> String? {
+        items.lazy.filter { $0.creator == name }.compactMap(\.artistID).first
     }
 
     var authors: [LibraryLink] {
@@ -125,6 +158,7 @@ struct LibraryCatalog {
         case .artists: return artists
         case .albums: return albums
         case .playlists: return playlistLinks
+        case .favorites: return favoriteLinks
         case .artist(let name):
             return sortedLinks(groupedCollections(in: items.filter { $0.creator == name }) {
                 .album(artist: $0, title: $1)
@@ -273,7 +307,8 @@ extension LibraryCatalog {
         self.init(
             items: session.library.filter { $0.kind == kind },
             playlists: kind == .music ? session.playlists : [],
-            recentChannels: kind == .podcasts ? session.recentChannels : []
+            recentChannels: kind == .podcasts ? session.recentChannels : [],
+            favorites: kind == .music ? session.libraryModel.collectionFavorites : []
         )
     }
 }
