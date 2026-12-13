@@ -38,7 +38,7 @@ sim_sdk="$(xcrun --sdk iphonesimulator --show-sdk-path)"
 clang="$(xcrun --sdk iphoneos --find clang)"
 
 # Inputs that determine the output: Go sources, toolchain, SDKs, this script.
-stamp="$( { (cd "$here/go" && find . -type f \( -name '*.go' -o -name '*.h' -o -name go.mod -o -name go.sum \) -not -name '*_test.go' | LC_ALL=C sort | xargs shasum -a 256);
+stamp="$( { (cd "$here/go" && find . -path ./cmd -prune -o -type f \( -name '*.go' -o -name '*.h' -o -name go.mod -o -name go.sum \) -not -name '*_test.go' -print | LC_ALL=C sort | xargs shasum -a 256);
             echo "$GO_VERSION $MIN_IOS"; xcrun --sdk iphoneos --show-sdk-build-version; xcrun --sdk iphonesimulator --show-sdk-build-version;
             "$clang" --version | head -1; shasum -a 256 "$0"; } | shasum -a 256 | cut -d' ' -f1)"
 if [[ $force == 0 && -f "$xcf/.stamp" && "$(cat "$xcf/.stamp")" == "$stamp" ]]; then
