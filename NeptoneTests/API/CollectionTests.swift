@@ -37,6 +37,24 @@ struct CollectionTests {
         #expect(await waitFor { await server.confirmedFiles() == Set(FakeNeptoneServer.trackIDs) })
     }
 
+    @Test func removeAllErasesAnAlbumAndReleasesItOnTheServer() async throws {
+        let (dependencies, library, downloads) = try await connect()
+        let album = DownloadGroup(kind: .album, id: FakeNeptoneServer.albumID)
+        await downloads.enqueue(requests(library, FakeNeptoneServer.trackIDs, group: album))
+        #expect(await waitFor { let all = await downloads.downloads(); return all.count == 3 && all.allSatisfy { $0.state == .completed } })
+        #expect(await waitFor { await server.confirmedFiles() == Set(FakeNeptoneServer.trackIDs) })
+
+        await downloads.removeAll()
+        #expect(await downloads.downloads().isEmpty)
+        #expect(await waitFor { await server.downloadCount() == 0 }, "DELETE /me/downloads/{id} for the album")
+        // Nothing comes back: a later sync, settings change or relaunch keeps it empty.
+        #expect(await dependencies.server?.refresh() == true)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await downloads.downloads().isEmpty)
+        let files = (try? FileManager.default.contentsOfDirectory(at: await downloads.directory, includingPropertiesForKeys: nil)) ?? []
+        #expect(files.filter { !$0.lastPathComponent.hasPrefix(".") }.isEmpty, "\(files)")
+    }
+
     @Test func aChangedPlaylistIsRequestedAgainAsANewSnapshot() async throws {
         let playlistID = await server.createPlaylist(name: "Road", trackIDs: Array(FakeNeptoneServer.trackIDs.prefix(2)))
         let (dependencies, library, downloads) = try await connect()

@@ -83,7 +83,7 @@ struct ProviderDownloadFetcher: DownloadFetcher {
 
 struct NetworkStatus: Hashable, Sendable {
     var isReachable: Bool
-    /// Cellular, personal hotspot, or Low Data Mode: anything the Wi-Fi-only switch excludes.
+    /// Cellular, personal hotspot, or Low Data Mode: anything a Wi-Fi-only kind waits out.
     var isExpensive: Bool
 
     static let wifi = NetworkStatus(isReachable: true, isExpensive: false)

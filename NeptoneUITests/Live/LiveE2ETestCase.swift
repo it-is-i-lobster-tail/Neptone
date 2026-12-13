@@ -39,7 +39,9 @@ class LiveE2ETestCase: XCTestCase {
 
     @discardableResult
     func control(_ method: String, _ path: String, _ body: [String: Any]? = nil, query: [String: String] = [:]) async throws -> [String: Any] {
-        var components = URLComponents(url: Self.control!.appending(path: path), resolvingAgainstBaseURL: false)!
+        // tearDown overrides run even when setUp skipped the test, so no endpoint is an error, not a crash.
+        guard let endpoint = Self.control else { throw ControlError(description: "no E2E control endpoint") }
+        var components = URLComponents(url: endpoint.appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty { components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) } }
         var request = URLRequest(url: components.url!)
         request.httpMethod = method

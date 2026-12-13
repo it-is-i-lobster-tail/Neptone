@@ -132,7 +132,7 @@ final class SettingsUITests: NeptoneUITestCase {
         let search = app.textFields.firstMatch.exists ? app.textFields.firstMatch : app.searchFields.firstMatch
         waitFor(search).tap()
         search.typeText("wi-fi")
-        waitFor(button("Download on Wi-Fi Only, Settings › Downloads"))
+        waitFor(button("Download over Cellular, Settings › Downloads"))
     }
 }
 
@@ -462,6 +462,36 @@ final class SettingsPlanUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["On cellular only downloads play. Streaming resumes on Wi-Fi."].exists)
     }
 
+    func testDownloadOverCellularIsChosenPerKind() {
+        let app = openSettings(["--fake-server"])
+        app.buttons["settings.downloads"].tap()
+        XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
+        for kind in ["music", "podcasts", "audiobooks"] {
+            let toggle = app.switches["downloads.cellular.\(kind)"]
+            let cellularQuality = app.descendants(matching: .any)["downloads.quality.cellular.\(kind)"]
+            for _ in 0..<10 where !toggle.isHittable { app.swipeUp() }
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5), kind)
+            XCTAssertEqual(toggle.value as? String, "0", "\(kind) is Wi-Fi only by default")
+            XCTAssertFalse(cellularQuality.exists, "no cellular quality for \(kind) while it is Wi-Fi only")
+            toggle.switches.firstMatch.tap()
+            XCTAssertEqual(toggle.value as? String, "1", kind)
+            XCTAssertTrue(cellularQuality.waitForExistence(timeout: 5), "\(kind) shows its cellular quality")
+        }
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = "downloads-cellular-per-kind"
+        shot.lifetime = .keepAlways
+        add(shot)
+        // Each choice is its own: turning music back off leaves the others on.
+        let music = app.switches["downloads.cellular.music"]
+        for _ in 0..<10 where !music.isHittable { app.swipeDown() }
+        music.switches.firstMatch.tap()
+        XCTAssertEqual(music.value as? String, "0")
+        XCTAssertFalse(app.descendants(matching: .any)["downloads.quality.cellular.music"].exists)
+        let podcasts = app.switches["downloads.cellular.podcasts"]
+        for _ in 0..<10 where !podcasts.isHittable { app.swipeUp() }
+        XCTAssertEqual(podcasts.value as? String, "1")
+    }
+
     func testStorageShowsEachKindAndRemovesAllAfterConfirming() {
         let app = openSettings(["--fake-server", "-fakeScenario", "downloaded"])
         app.buttons["settings.downloads"].tap()
@@ -475,9 +505,11 @@ final class SettingsPlanUITests: XCTestCase {
         waitForExpectations(timeout: 15)
         XCTAssertTrue(removeAll.isEnabled)
         removeAll.tap()
-        let confirm = app.buttons["Remove All Downloads"].firstMatch
         XCTAssertTrue(app.staticTexts["Remove all downloads?"].waitForExistence(timeout: 5))
-        app.sheets.buttons["Remove All Downloads"].exists ? app.sheets.buttons["Remove All Downloads"].tap() : confirm.tap()
+        // The storage row has the same label, so pick the dialog's button by identifier.
+        let confirm = app.buttons["storage.confirmRemoveAll"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
         let emptied = NSPredicate(format: "label CONTAINS %@", "0 items")
         expectation(for: emptied, evaluatedWith: app.descendants(matching: .any)["storage.music"])
         waitForExpectations(timeout: 10)

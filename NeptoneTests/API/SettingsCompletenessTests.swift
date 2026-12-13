@@ -19,6 +19,69 @@ struct SettingsCompletenessTests {
         #expect(roundTrip == quality)
     }
 
+    /// Download settings saved before the per-kind cellular choices.
+    private struct LegacyDownloadSettings: Codable {
+        var wifiOnly: Bool
+        var musicProfile = AudioQuality.original
+        var cellularProfile: AudioQuality
+        var profileChoices: [String: AudioProfile] = [:]
+    }
+
+    @Test func olderDownloadSettingsBecomeEachKindsCellularChoice() async throws {
+        let database = try AppDatabase.inMemory()
+        try database.setCodable(LegacyDownloadSettings(wifiOnly: false, cellularProfile: .standard, profileChoices: ["cellular": AudioProfile("160"), "music": .flac]), for: .downloadSettings)
+        let harness = try DownloadHarness(content: [:], database: database)
+        let settings = await harness.manager.settings()
+        for kind in MediaKind.allCases {
+            #expect(settings.downloadsOverCellular(kind), "Wi-Fi Only was off: \(kind) downloads over cellular")
+            #expect(settings.quality(for: kind, onCellular: true) == .standard)
+        }
+        #expect(settings.musicProfile == .original)
+        #expect(settings.profileChoices == [
+            "music": .flac, "cellular.music": AudioProfile("160"),
+            // The old shared choice came from the music ladder: spoken kinds take the nearest of theirs.
+            "cellular.podcasts": AudioProfile("64"), "cellular.audiobooks": AudioProfile("64")
+        ])
+        #expect(try JSONDecoder().decode(DownloadSettings.self, from: JSONEncoder().encode(settings)) == settings)
+
+        try database.setCodable(LegacyDownloadSettings(wifiOnly: true, cellularProfile: .low), for: .downloadSettings)
+        let wifiOnly = await harness.manager.settings()
+        #expect(MediaKind.allCases.allSatisfy { !wifiOnly.downloadsOverCellular($0) && wifiOnly.quality(for: $0, onCellular: true) == .low })
+
+        let fresh = DownloadSettings()
+        #expect(MediaKind.allCases.allSatisfy { !fresh.downloadsOverCellular($0) }, "Wi-Fi only by default")
+    }
+
+    @Test func autoDownloadedEpisodesFollowThePodcastCellularSetting() async throws {
+        let server = FakeNeptoneServer()
+        let network = ManualNetworkMonitor(.cellular)
+        let dependencies = try #require(AppDependencies.fakeServer(server, network: network))
+        #expect(await dependencies.server?.refresh() == true)
+        await server.follow(FakeNeptoneServer.showID)
+        #expect(await dependencies.server?.refresh() == true)
+        var settings = await dependencies.downloads.settings()
+        settings.autoDownloadNewEpisodes = true
+        settings.musicOverCellular = true
+        await dependencies.downloads.updateSettings(settings)
+        let episode = MediaRef(.podcasts, FakeNeptoneServer.id(0xE9))
+        await server.putEpisode(episode.id, title: "Brand New", published: ISO8601DateFormatter().string(from: Date().addingTimeInterval(3_600)))
+        #expect(await dependencies.server?.refresh() == true)
+        func state() async -> DownloadState? { await dependencies.downloads.downloads().first { $0.ref == episode }?.state }
+        #expect(await poll { await state() == .waitingForWiFi }, "podcasts are Wi-Fi only")
+
+        settings.podcastsOverCellular = true
+        await dependencies.downloads.updateSettings(settings)
+        #expect(await poll { await state() == .completed }, "allowed on cellular, it downloads")
+    }
+
+    private func poll(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<500 {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
     @Test func streamingQualityIsChosenPerKind() async throws {
         let server = FakeNeptoneServer()
         let network = ManualNetworkMonitor(.wifi)

@@ -128,7 +128,7 @@ enum DownloadState: String, Hashable, Sendable, Codable {
     case verifying
     case completed
     case failed
-    /// Blocked by the Wi-Fi-only setting while on a cellular or expensive network.
+    /// Its kind downloads on Wi-Fi only, and the network is cellular or expensive.
     case waitingForWiFi
     /// Blocked by the storage cap or low free space.
     case waitingForStorage
@@ -206,58 +206,107 @@ struct DownloadRecord: Identifiable, Hashable, Sendable, Codable {
 }
 
 struct DownloadSettings: Hashable, Sendable, Codable {
-    var wifiOnly = true
     /// nil means no cap beyond the device's free space.
     var storageCapBytes: Int64? = 10 * 1_024 * 1_024 * 1_024
     var musicProfile: AudioQuality = .high
     var podcastProfile: AudioQuality = .standard
     var audiobookProfile: AudioQuality = .standard
-    /// Used instead of the per-kind quality when downloading over cellular.
-    var cellularProfile: AudioQuality = .low
-    /// Download new episodes of followed shows automatically (on Wi-Fi when `wifiOnly`).
+    /// Off (the default): that kind downloads on Wi-Fi only and waits for Wi-Fi on cellular.
+    var musicOverCellular = false
+    var podcastsOverCellular = false
+    var audiobooksOverCellular = false
+    /// Used instead of the kind's quality when that kind downloads over cellular.
+    var musicCellularProfile: AudioQuality = .low
+    var podcastCellularProfile: AudioQuality = .low
+    var audiobookCellularProfile: AudioQuality = .low
+    /// Download new episodes of followed shows automatically (they follow the podcast
+    /// cellular setting).
     var autoDownloadNewEpisodes = false
     /// Followed shows left out of auto-download.
     var autoDownloadExcludedShows: Set<String> = []
     /// Profiles picked from the server's ladder (`/v1/me` `transcoding.profiles`), keyed by
-    /// `music`, `podcasts`, `audiobooks` or `cellular`; they replace the fixed qualities above.
+    /// `profileKey(for:onCellular:)`; they replace the fixed qualities above.
     var profileChoices: [String: AudioProfile] = [:]
 
     func autoDownloads(show id: String) -> Bool {
         autoDownloadNewEpisodes && !autoDownloadExcludedShows.contains(id)
     }
 
-    func quality(for kind: MediaKind, onCellular: Bool) -> AudioQuality {
-        if onCellular { return cellularProfile }
-        return switch kind {
-        case .music: musicProfile
-        case .podcasts: podcastProfile
-        case .audiobooks: audiobookProfile
+    static func qualityKeyPath(for kind: MediaKind, onCellular: Bool) -> WritableKeyPath<DownloadSettings, AudioQuality> {
+        switch (kind, onCellular) {
+        case (.music, false): \.musicProfile
+        case (.podcasts, false): \.podcastProfile
+        case (.audiobooks, false): \.audiobookProfile
+        case (.music, true): \.musicCellularProfile
+        case (.podcasts, true): \.podcastCellularProfile
+        case (.audiobooks, true): \.audiobookCellularProfile
         }
     }
 
-    func profile(for kind: MediaKind, onCellular: Bool) -> AudioProfile {
-        let chosen = profileChoices[onCellular ? "cellular" : kind.rawValue]
-        // A cellular choice is one ladder for every kind: spoken kinds use the nearest of theirs.
-        if let chosen, kind != .music, chosen == .flac || (chosen.kbps ?? 0) > 64 {
-            return AudioProfile("64")
+    static func overCellularKeyPath(for kind: MediaKind) -> WritableKeyPath<DownloadSettings, Bool> {
+        switch kind {
+        case .music: \.musicOverCellular
+        case .podcasts: \.podcastsOverCellular
+        case .audiobooks: \.audiobooksOverCellular
         }
-        return chosen ?? quality(for: kind, onCellular: onCellular).profile(for: kind)
+    }
+
+    /// `music`, `podcasts`, `audiobooks`, or `cellular.<kind>` for a cellular choice.
+    static func profileKey(for kind: MediaKind, onCellular: Bool) -> String {
+        onCellular ? "cellular.\(kind.rawValue)" : kind.rawValue
+    }
+
+    func downloadsOverCellular(_ kind: MediaKind) -> Bool {
+        self[keyPath: Self.overCellularKeyPath(for: kind)]
+    }
+
+    /// Whether an item of this kind must wait for Wi-Fi on this network.
+    func waitsForWiFi(_ kind: MediaKind, on status: NetworkStatus) -> Bool {
+        status.isExpensive && !downloadsOverCellular(kind)
+    }
+
+    func quality(for kind: MediaKind, onCellular: Bool) -> AudioQuality {
+        self[keyPath: Self.qualityKeyPath(for: kind, onCellular: onCellular)]
+    }
+
+    func profile(for kind: MediaKind, onCellular: Bool) -> AudioProfile {
+        profileChoices[Self.profileKey(for: kind, onCellular: onCellular)]
+            ?? quality(for: kind, onCellular: onCellular).profile(for: kind)
     }
 
     init() {}
 
+    /// Before per-kind cellular choices: one Wi-Fi-only switch and one cellular quality (and
+    /// ladder choice under `cellular`) for every kind.
+    private enum LegacyKeys: String, CodingKey { case wifiOnly, cellularProfile }
+
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self)
         let defaults = DownloadSettings()
-        wifiOnly = try container.decodeIfPresent(Bool.self, forKey: .wifiOnly) ?? defaults.wifiOnly
         storageCapBytes = try container.decodeIfPresent(Int64.self, forKey: .storageCapBytes)
         musicProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .musicProfile) ?? defaults.musicProfile
         podcastProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .podcastProfile) ?? defaults.podcastProfile
         audiobookProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .audiobookProfile) ?? defaults.audiobookProfile
-        cellularProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .cellularProfile) ?? defaults.cellularProfile
+        let overCellular = try legacy.decodeIfPresent(Bool.self, forKey: .wifiOnly).map { !$0 } ?? false
+        musicOverCellular = try container.decodeIfPresent(Bool.self, forKey: .musicOverCellular) ?? overCellular
+        podcastsOverCellular = try container.decodeIfPresent(Bool.self, forKey: .podcastsOverCellular) ?? overCellular
+        audiobooksOverCellular = try container.decodeIfPresent(Bool.self, forKey: .audiobooksOverCellular) ?? overCellular
+        let cellular = try legacy.decodeIfPresent(AudioQuality.self, forKey: .cellularProfile) ?? defaults.musicCellularProfile
+        musicCellularProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .musicCellularProfile) ?? cellular
+        podcastCellularProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .podcastCellularProfile) ?? cellular
+        audiobookCellularProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .audiobookCellularProfile) ?? cellular
         autoDownloadNewEpisodes = try container.decodeIfPresent(Bool.self, forKey: .autoDownloadNewEpisodes) ?? false
         autoDownloadExcludedShows = try container.decodeIfPresent(Set<String>.self, forKey: .autoDownloadExcludedShows) ?? []
         profileChoices = try container.decodeIfPresent([String: AudioProfile].self, forKey: .profileChoices) ?? [:]
+        if let shared = profileChoices.removeValue(forKey: "cellular") {
+            for kind in MediaKind.allCases {
+                // The old choice came from one ladder: spoken kinds take the nearest of theirs.
+                let spokenCap = kind != .music && (shared == .flac || (shared.kbps ?? 0) > 64)
+                let key = Self.profileKey(for: kind, onCellular: true)
+                if profileChoices[key] == nil { profileChoices[key] = spokenCap ? AudioProfile("64") : shared }
+            }
+        }
     }
 
     static let storageCapChoices: [Int64?] = [

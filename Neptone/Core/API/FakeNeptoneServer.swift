@@ -471,6 +471,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         if !favourites.contains(where: { $0.kind == kind && $0.id == id }) { favourites.append((kind, id, now)) }
     }
     func isFollowing(_ showID: String) -> Bool { ensureSeeded(); return follows.contains(showID) }
+    func isRead(_ episodeID: String) -> Bool { ensureSeeded(); return episodeState[episodeID]?.read ?? false }
     func confirmedDownloads() -> [String] { ensureSeeded(); return downloads.values.filter { $0.confirmed != nil }.map(\.itemID) }
     /// Item ids (book tracks, album or playlist tracks) of every confirmed file.
     func confirmedFiles() -> Set<String> {

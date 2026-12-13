@@ -124,6 +124,34 @@ struct QueueSyncTests {
         #expect(try await dependencies.podcasts.shows().first?.isFollowed == false)
     }
 
+    private func poll(timeout: Duration = .seconds(5), _ condition: @escaping @Sendable () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return await condition()
+    }
+
+    @Test func localChangesArePushedPromptlyWithoutAWaitForTheNextRefresh() async throws {
+        await server.follow(FakeNeptoneServer.showID)
+        let (dependencies, session) = try await connect()
+        let server = try #require(dependencies.server)
+        let loop = Task { await server.run() } // refreshes once, then every 15 minutes
+        defer { loop.cancel() }
+        try await Task.sleep(for: .milliseconds(300))
+        await self.server.clearRequests()
+
+        let episode = try #require(session.library.first { $0.id == episodes[0] })
+        session.libraryModel.setPlayed(episode, true)
+        let fake = self.server
+        let id = episodes[0]
+        #expect(await poll { await fake.isRead(id) }, "pushed without a refresh")
+        session.libraryModel.setFollowing(FakeNeptoneServer.showID, false)
+        #expect(await poll { await !fake.isFollowing(FakeNeptoneServer.showID) }, "a second change after the outbox emptied")
+        #expect(!(await self.server.requests).contains("GET /v1/me"), "a push, not a full refresh")
+    }
+
     @Test func markingFinishedRemovesFromContinueListening() async throws {
         await server.setBookProgress(FakeNeptoneServer.bookID, trackID: FakeNeptoneServer.bookTrackID, positionMs: 3_000)
         let (dependencies, session) = try await connect()
