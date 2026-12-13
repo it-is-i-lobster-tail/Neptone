@@ -1,0 +1,450 @@
+import Foundation
+import GRDB
+
+/// Downloads media for offline listening and stores it encrypted at rest.
+///
+/// * The queue lives in the `download` table, so it survives relaunches; anything that was in
+///   flight when the app stopped resumes from the last complete encrypted chunk.
+/// * Bytes come from a `DownloadFetcher` (normally the same `MediaDataProvider` the player
+///   streams from) and are written with `EncryptedFileWriter` under a per-file key wrapped by
+///   the Keychain master key. Plaintext never touches the disk.
+/// * Every finished file is checked against the server's SHA-256; a mismatch deletes the file
+///   and fetches it again, up to `maxVerificationAttempts` times.
+/// * The Wi-Fi-only switch, storage cap and free-space reserve hold items in
+///   `waitingForWiFi` / `waitingForStorage` until conditions change.
+/// * Files are erased when the device is signed out or revoked, and when the server deletes
+///   or withdraws an item (`purge`).
+actor DownloadManager: DownloadsRepository {
+    static let maxConcurrent = 2
+    static let maxVerificationAttempts = 3
+    /// Free space always left for the system and other apps.
+    static let freeSpaceReserve: Int64 = 512 * 1_024 * 1_024
+
+    let database: AppDatabase
+    let directory: URL
+    private let fetcher: any DownloadFetcher
+    private let keyring: DownloadKeyring
+    private let network: any NetworkMonitoring
+    private let storage: any StorageInspecting
+    private let clock: any WallClock
+    private let syncInterval: Int64
+    private let broadcaster = Broadcaster<Void>()
+
+    private var tasks: [MediaRef: Task<Void, Never>] = [:]
+    private var networkObservation: Task<Void, Never>?
+    private var started = false
+
+    init(
+        database: AppDatabase,
+        directory: URL,
+        fetcher: any DownloadFetcher,
+        keyring: DownloadKeyring,
+        network: any NetworkMonitoring,
+        storage: (any StorageInspecting)? = nil,
+        clock: any WallClock = SystemWallClock(),
+        syncInterval: Int64 = 1_024 * 1_024
+    ) {
+        self.database = database
+        self.directory = directory
+        self.fetcher = fetcher
+        self.keyring = keyring
+        self.network = network
+        self.storage = storage ?? SystemStorageInspector(directory: directory)
+        self.clock = clock
+        self.syncInterval = syncInterval
+    }
+
+    /// Recovers the persisted queue and starts work. Safe to call more than once.
+    func start() {
+        guard !started else { return }
+        started = true
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                 attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var excluded = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? excluded.setResourceValues(values)
+
+        for var record in allRecords() where record.state == .downloading || record.state == .verifying {
+            record.state = .queued
+            save(record)
+        }
+        removeOrphanedFiles()
+        let updates = network.updates()
+        networkObservation = Task { [weak self] in
+            for await _ in updates { await self?.networkChanged() }
+        }
+        schedule()
+    }
+
+    /// Waits until no download is running (tests).
+    func waitUntilIdle() async {
+        while let task = tasks.values.first {
+            await task.value
+        }
+    }
+
+    // MARK: DownloadsRepository
+
+    func downloads() -> [DownloadRecord] { allRecords() }
+    nonisolated func updates() -> AsyncStream<Void> { broadcaster.stream() }
+
+    func enqueue(_ request: DownloadRequest) throws {
+        start()
+        if let existing = record(request.ref) {
+            guard existing.audioVersion != request.audioVersion else {
+                if existing.state == .failed || existing.state == .paused { resume(request.ref) }
+                return
+            }
+            // A new version on the server replaces the old download.
+            remove(existing)
+        }
+        let settings = settings()
+        let status = network.current()
+        let now = clock.now()
+        let record = DownloadRecord(
+            ref: request.ref, title: request.title,
+            profile: settings.profile(for: request.ref.kind, onCellular: status.isExpensive && !settings.wifiOnly),
+            state: .queued, audioVersion: request.audioVersion, expectedDigest: request.expectedDigest,
+            totalBytes: nil, receivedBytes: 0, contentType: nil, fileName: UUID().uuidString.lowercased() + ".npte",
+            attempts: 0, failureReason: nil, createdAt: now, updatedAt: now
+        )
+        save(record)
+        schedule()
+    }
+
+    func pause(_ ref: MediaRef) {
+        guard var record = record(ref), record.state != .completed else { return }
+        tasks.removeValue(forKey: ref)?.cancel()
+        record.state = .paused
+        save(record)
+        schedule()
+    }
+
+    func resume(_ ref: MediaRef) {
+        guard var record = record(ref), [.paused, .failed, .waitingForStorage, .waitingForWiFi].contains(record.state) else { return }
+        record.state = .queued
+        record.failureReason = nil
+        if record.attempts >= Self.maxVerificationAttempts { record.attempts = 0 }
+        save(record)
+        schedule()
+    }
+
+    func cancel(_ ref: MediaRef) {
+        guard let record = record(ref) else { return }
+        remove(record)
+        schedule(retryStorage: true)
+    }
+
+    func settings() -> DownloadSettings {
+        (try? database.codable(DownloadSettings.self, for: .downloadSettings)) ?? DownloadSettings()
+    }
+
+    func updateSettings(_ settings: DownloadSettings) {
+        try? database.setCodable(settings, for: .downloadSettings)
+        // Stop anything the new settings forbid; let anything they now allow continue.
+        if settings.wifiOnly && network.current().isExpensive { holdForWiFi() }
+        schedule(retryStorage: true)
+        broadcaster.send()
+    }
+
+    func offlineAvailability() -> OfflineAvailability {
+        let mark = observeClock()
+        return OfflinePolicy.availability(lastServerContact: date(for: .lastSuccessfulServerCheck), highWaterMark: mark, now: clock.now())
+    }
+
+    // MARK: Integration
+
+    /// Called after every successful exchange with the server: restarts the 30-day window.
+    ///
+    /// The contact is stamped at the clock high-water mark when the wall clock is behind it,
+    /// so a clock that was wound back can't make the window look older (and lock early) or
+    /// newer (and run long) than it is.
+    func noteServerContact() {
+        let mark = OfflinePolicy.effectiveNow(wallClock: clock.now(), highWaterMark: date(for: .clockHighWaterMark))
+        setDate(mark, for: .lastSuccessfulServerCheck)
+        setDate(mark, for: .clockHighWaterMark)
+        broadcaster.send()
+    }
+
+    /// The encrypted file for a finished download, if the offline rule allows playing it.
+    func playableFile(for ref: MediaRef) -> URL? {
+        guard let record = record(ref), record.state == .completed,
+              case .available = offlineAvailability() else { return nil }
+        let url = fileURL(record.fileName)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    func byteSource(forEncryptedFile url: URL) -> any ByteSource {
+        EncryptedFileByteSource(url: url, keyring: keyring)
+    }
+
+    /// Erases downloads for items the server deleted or this device lost access to.
+    func purge(_ refs: Set<MediaRef>) {
+        for ref in refs {
+            if let record = record(ref) { remove(record) }
+        }
+        schedule(retryStorage: true)
+    }
+
+    /// Erases every download and destroys the master key (sign-out, revocation, grant loss).
+    func eraseAll() {
+        tasks.values.forEach { $0.cancel() }
+        tasks.removeAll()
+        _ = try? database.writer.write { db in try DownloadRow.deleteAll(db) }
+        if let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) {
+            files.forEach { try? FileManager.default.removeItem(at: $0) }
+        }
+        try? keyring.destroyMasterKey()
+        broadcaster.send()
+    }
+
+    /// Erases downloads for kinds the account no longer grants.
+    func enforceGrants(_ allowed: Set<MediaKind>) {
+        purge(Set(allRecords().map(\.ref).filter { !allowed.contains($0.kind) }))
+    }
+
+    /// Keeps downloads in line with the account: everything goes on sign-out or revocation
+    /// (also handled by the account repository), and kinds whose grant was removed are erased.
+    func follow(_ account: any AccountRepository) async {
+        start()
+        let updates = account.stateUpdates()
+        apply(await account.state())
+        for await state in updates { apply(state) }
+    }
+
+    private func apply(_ state: AccountState) {
+        switch state {
+        case .signedIn(let account): enforceGrants(Set(account.grants.map(\.kind)))
+        case .signedOut, .revoked: if !allRecords().isEmpty { eraseAll() }
+        }
+    }
+
+    func fileURL(_ fileName: String) -> URL {
+        directory.appending(path: fileName)
+    }
+
+    // MARK: Scheduling
+
+    private func schedule(retryStorage: Bool = false) {
+        let status = network.current()
+        let settings = settings()
+        var records = allRecords()
+        if retryStorage {
+            for index in records.indices where records[index].state == .waitingForStorage {
+                records[index].state = .queued
+                save(records[index])
+            }
+        }
+        for var record in records where record.state == .queued || record.state == .waitingForWiFi {
+            guard tasks[record.ref] == nil else { continue }
+            guard status.isReachable else { continue }
+            if settings.wifiOnly && status.isExpensive {
+                if record.state != .waitingForWiFi {
+                    record.state = .waitingForWiFi
+                    save(record)
+                }
+                continue
+            }
+            guard tasks.count < Self.maxConcurrent else { continue }
+            if record.state != .queued {
+                record.state = .queued
+                save(record)
+            }
+            let ref = record.ref
+            tasks[ref] = Task { await self.run(ref) }
+        }
+    }
+
+    private func networkChanged() {
+        if settings().wifiOnly && network.current().isExpensive { holdForWiFi() }
+        schedule()
+    }
+
+    private func holdForWiFi() {
+        for (ref, task) in tasks {
+            task.cancel()
+            if var record = record(ref) {
+                record.state = .waitingForWiFi
+                save(record)
+            }
+        }
+        tasks.removeAll()
+    }
+
+    // MARK: Transfer
+
+    private func run(_ ref: MediaRef) async {
+        defer {
+            if !Task.isCancelled {
+                tasks[ref] = nil
+                schedule()
+            }
+        }
+        guard var record = record(ref) else { return }
+        do {
+            record.state = .downloading
+            save(record)
+
+            let info = try await fetcher.contentInfo(for: ref, profile: record.profile)
+            try Task.checkCancellation()
+            guard let current = self.record(ref) else { return }
+            record = current
+            record.totalBytes = info.length
+            record.contentType = info.contentType
+            record.expectedDigest = record.expectedDigest ?? info.digest
+
+            if let reason = storageBlock(for: record, total: info.length) {
+                record.state = .waitingForStorage
+                record.failureReason = reason
+                save(record)
+                return
+            }
+
+            let url = fileURL(record.fileName)
+            let writer: EncryptedFileWriter
+            if FileManager.default.fileExists(atPath: url.path),
+               let resumed = try? EncryptedFileWriter.resume(at: url, keyring: keyring),
+               resumed.header.contentType == info.contentType {
+                writer = resumed
+            } else {
+                writer = try EncryptedFileWriter.create(at: url, keyring: keyring, contentType: info.contentType)
+            }
+            record.receivedBytes = writer.durableLength
+            save(record)
+
+            var unsynced: Int64 = 0
+            for try await data in fetcher.bytes(for: ref, profile: record.profile, from: writer.durableLength, length: info.length) {
+                try Task.checkCancellation()
+                try writer.append(data)
+                unsynced += Int64(data.count)
+                if unsynced >= syncInterval {
+                    record.receivedBytes = try writer.synchronize()
+                    save(record)
+                    unsynced = 0
+                }
+            }
+            try Task.checkCancellation()
+            try writer.finish()
+            record.receivedBytes = info.length
+            record.state = .verifying
+            save(record)
+
+            let digest = try EncryptedFileReader(url: url, keyring: keyring).plaintextDigest()
+            try Task.checkCancellation()
+            if let expected = record.expectedDigest, expected.lowercased() != digest {
+                try? FileManager.default.removeItem(at: url)
+                record.attempts += 1
+                record.receivedBytes = 0
+                if record.attempts >= Self.maxVerificationAttempts {
+                    record.state = .failed
+                    record.failureReason = "The downloaded file didn't match the server's checksum."
+                } else {
+                    record.state = .queued
+                }
+            } else {
+                record.state = .completed
+                record.failureReason = nil
+            }
+            save(record)
+        } catch is CancellationError {
+            // pause / cancel / Wi-Fi hold already recorded the new state.
+        } catch {
+            guard !Task.isCancelled, var latest = self.record(ref) else { return }
+            if !network.current().isReachable {
+                latest.state = .queued
+            } else {
+                latest.state = .failed
+                latest.failureReason = Self.describe(error)
+            }
+            save(latest)
+        }
+    }
+
+    private func storageBlock(for record: DownloadRecord, total: Int64) -> String? {
+        let others = allRecords().filter { $0.ref != record.ref }
+            .reduce(Int64(0)) { $0 + ($1.totalBytes ?? $1.receivedBytes) }
+        if let cap = settings().storageCapBytes, others + total > cap {
+            return "Downloads have reached the storage limit."
+        }
+        if let free = storage.availableBytes(), free - (total - record.receivedBytes) < Self.freeSpaceReserve {
+            return "Not enough free space on this iPhone."
+        }
+        return nil
+    }
+
+    private static func describe(_ error: any Error) -> String {
+        switch error {
+        case MediaDataError.notConnected: "Not connected to NeptoneD."
+        case MediaDataError.outOfRange: "The server sent an incomplete file."
+        case is EncryptedFileFormat.FormatError: "The download couldn't be stored."
+        default: "The download didn't finish."
+        }
+    }
+
+    // MARK: Persistence
+
+    private func allRecords() -> [DownloadRecord] {
+        (try? database.writer.read { db in
+            try DownloadRow.order(Column("createdAt"), Column("itemID")).fetchAll(db).map(\.record)
+        }) ?? []
+    }
+
+    private func record(_ ref: MediaRef) -> DownloadRecord? {
+        try? database.writer.read { db in
+            try DownloadRow.fetchOne(db, key: ["kind": ref.kind.rawValue, "itemID": ref.id])?.record
+        }
+    }
+
+    private func save(_ record: DownloadRecord) {
+        var record = record
+        record.updatedAt = clock.now()
+        let row = DownloadRow(record)
+        _ = try? database.writer.write { db in try row.save(db) }
+        broadcaster.send()
+    }
+
+    private func remove(_ record: DownloadRecord) {
+        tasks.removeValue(forKey: record.ref)?.cancel()
+        try? FileManager.default.removeItem(at: fileURL(record.fileName))
+        _ = try? database.writer.write { db in
+            try DownloadRow.deleteOne(db, key: ["kind": record.ref.kind.rawValue, "itemID": record.ref.id])
+        }
+        broadcaster.send()
+    }
+
+    private func removeOrphanedFiles() {
+        let known = Set(allRecords().map(\.fileName))
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for file in files where !known.contains(file.lastPathComponent) {
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    /// Advances the persisted clock high-water mark and returns it.
+    private func observeClock() -> Date {
+        let now = clock.now()
+        if let mark = date(for: .clockHighWaterMark), mark >= now { return mark }
+        setDate(now, for: .clockHighWaterMark)
+        return now
+    }
+
+    private func date(for key: AppDatabase.Key) -> Date? {
+        (try? database.value(for: key)).flatMap(Double.init).map(Date.init(timeIntervalSince1970:))
+    }
+
+    private func setDate(_ date: Date, for key: AppDatabase.Key) {
+        try? database.setValue(String(date.timeIntervalSince1970), for: key)
+    }
+}
+
+/// Plays downloaded copies when they exist and the offline rule allows it, otherwise streams.
+struct DownloadAwareSourceResolver: PlayableSourceResolver {
+    let downloads: DownloadManager
+    let fallback: any PlayableSourceResolver
+
+    func source(for ref: MediaRef) async -> PlayableSource {
+        if let url = await downloads.playableFile(for: ref) { return .encryptedFile(url) }
+        return await fallback.source(for: ref)
+    }
+}

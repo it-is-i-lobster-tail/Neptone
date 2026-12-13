@@ -64,20 +64,57 @@ struct SectionTitle: View {
 }
 
 struct Artwork: View {
-    let name: String
+    private enum Source: Equatable {
+        case asset(String)
+        case content(ArtworkRef)
+    }
 
+    @Environment(\.artworkResolver) private var resolver
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var loadedImage: UIImage?
+    private let source: Source
+
+    /// Bundled interface artwork, such as Neptune's portrait.
     init(_ name: String) {
-        self.name = name
+        source = .asset(name)
+    }
+
+    /// Library artwork addressed by content hash.
+    init(_ ref: ArtworkRef) {
+        source = .content(ref)
     }
 
     var body: some View {
         GeometryReader { geometry in
-            Image(decorative: name)
-                .resizable()
-                .scaledToFill()
+            image
                 .frame(width: geometry.size.width, height: geometry.size.height)
                 .clipped()
         }
         .accessibilityHidden(true)
+        .task(id: source) {
+            guard case .content(let ref) = source, resolver.bundledAssetName(for: ref) == nil else { return }
+            loadedImage = await resolver.cachedImageData(for: ref).flatMap(UIImage.init(data:))
+        }
+    }
+
+    @ViewBuilder
+    private var image: some View {
+        switch source {
+        case .asset(let name):
+            Image(decorative: name).resizable().scaledToFill()
+        case .content(let ref):
+            if let name = resolver.bundledAssetName(for: ref) {
+                Image(decorative: name).resizable().scaledToFill()
+            } else if let loadedImage {
+                Image(uiImage: loadedImage).resizable().scaledToFill()
+            } else {
+                let theme = NeptoneTheme(colorScheme)
+                theme.surface.overlay {
+                    Image(systemName: "music.note")
+                        .font(.title2)
+                        .foregroundStyle(theme.icon)
+                }
+            }
+        }
     }
 }

@@ -1,0 +1,287 @@
+import Foundation
+import GRDB
+
+/// Moves state between the on-device store and NeptoneD through `RemoteAPI`.
+///
+/// * **Pull** applies the paged change feed (upserts, deletions) since the stored cursor. Each
+///   page and its cursor commit in one transaction. If the server says the cursor is too old,
+///   it fetches the whole catalog and replaces the cached catalog atomically.
+/// * **Push** drains the outbox in order. Every mutation carries its client-generated
+///   idempotency key, so a resend after a lost response applies once. A stale progress write
+///   (412) becomes a conflict showing both positions; it is never retried silently.
+actor SyncEngine {
+    struct PullReport: Hashable, Sendable {
+        var pages = 0
+        var upserts = 0
+        var deletions = 0
+        var didFullResync = false
+        var deletedItems: [MediaRef] = []
+    }
+
+    struct PushReport: Hashable, Sendable {
+        var sent = 0
+        var conflicts = 0
+        var failed = 0
+        /// Set when draining stopped early on a transport error; the rest stays queued.
+        var stoppedOnTransientError: String?
+    }
+
+    private let database: AppDatabase
+    private let remote: any RemoteAPI
+    private let pageSize: Int
+    private let onItemsDeleted: @Sendable ([MediaRef]) async -> Void
+    private let onServerContact: @Sendable () async -> Void
+    private let onRevoked: @Sendable () async -> Void
+
+    init(
+        database: AppDatabase,
+        remote: any RemoteAPI,
+        pageSize: Int = 200,
+        onItemsDeleted: @escaping @Sendable ([MediaRef]) async -> Void = { _ in },
+        onServerContact: @escaping @Sendable () async -> Void = {},
+        onRevoked: @escaping @Sendable () async -> Void = {}
+    ) {
+        self.database = database
+        self.remote = remote
+        self.pageSize = pageSize
+        self.onItemsDeleted = onItemsDeleted
+        self.onServerContact = onServerContact
+        self.onRevoked = onRevoked
+    }
+
+    /// Push local changes first so the pull reflects them, then pull.
+    func sync() async throws -> (push: PushReport, pull: PullReport) {
+        let push = await push()
+        let pull = try await pull()
+        return (push, pull)
+    }
+
+    // MARK: Pull
+
+    func pull() async throws -> PullReport {
+        var report = PullReport()
+        do {
+            var cursor = try database.value(for: .syncCursor)
+            while true {
+                let page = try await fetch(since: cursor)
+                let deleted = try await database.writer.write { db in
+                    try Self.apply(page, in: db)
+                }
+                report.pages += 1
+                report.upserts += page.upserts.count
+                report.deletions += page.deletions.count
+                report.deletedItems += deleted
+                cursor = page.nextCursor
+                if !page.hasMore { break }
+            }
+        } catch RemoteAPIError.cursorExpired {
+            report = try await fullResync()
+        }
+        await onServerContact()
+        if !report.deletedItems.isEmpty {
+            await onItemsDeleted(report.deletedItems)
+        }
+        return report
+    }
+
+    private func fullResync() async throws -> PullReport {
+        var pages: [ChangePage] = []
+        var cursor: String?
+        repeat {
+            let page = try await fetch(since: cursor)
+            pages.append(page)
+            cursor = page.nextCursor
+        } while pages.last?.hasMore == true
+
+        let snapshot = pages
+        let missing = try await database.writer.write { db -> [MediaRef] in
+            let before = try Self.catalogRefs(in: db)
+            for table in ["playlist", "track", "album", "artist", "episode", "show", "book"] {
+                try db.execute(sql: "DELETE FROM \(table)")
+            }
+            for page in snapshot {
+                _ = try Self.apply(page, in: db)
+            }
+            let after = try Self.catalogRefs(in: db)
+            return before.subtracting(after).sorted { $0.description < $1.description }
+        }
+        return PullReport(
+            pages: snapshot.count,
+            upserts: snapshot.reduce(0) { $0 + $1.upserts.count },
+            deletions: snapshot.reduce(0) { $0 + $1.deletions.count },
+            didFullResync: true,
+            deletedItems: missing
+        )
+    }
+
+    private func fetch(since cursor: String?) async throws -> ChangePage {
+        do {
+            return try await remote.fetchChanges(since: cursor, limit: pageSize)
+        } catch RemoteAPIError.deviceRevoked {
+            await onRevoked()
+            throw RemoteAPIError.deviceRevoked
+        }
+    }
+
+    /// Applies one page and advances the cursor. Returns playable items that were deleted.
+    private static func apply(_ page: ChangePage, in db: Database) throws -> [MediaRef] {
+        for entity in page.upserts {
+            switch entity {
+            case .artist(let value): try value.save(db)
+            case .album(let value): try value.save(db)
+            case .track(let value): try value.save(db)
+            case .playlist(let value): try value.save(db)
+            case .show(let value): try value.save(db)
+            case .episode(let value): try value.save(db)
+            case .book(let value): try value.save(db)
+            case .progress(let value): try applyServerProgress(value, in: db)
+            }
+        }
+        var deleted: [MediaRef] = []
+        for key in page.deletions {
+            let table = switch key.type {
+            case .artist: "artist"
+            case .album: "album"
+            case .track: "track"
+            case .playlist: "playlist"
+            case .show: "show"
+            case .episode: "episode"
+            case .book: "book"
+            }
+            try db.execute(sql: "DELETE FROM \(table) WHERE id = ?", arguments: [key.id])
+            if let ref = key.mediaRef { deleted.append(ref) }
+        }
+        try AppDatabase.setValue(page.nextCursor, for: .syncCursor, in: db)
+        return deleted
+    }
+
+    /// A server position replaces the local one unless this device has an unsent or
+    /// conflicted write for the item; that write's base revision decides at push time.
+    private static func applyServerProgress(_ progress: PlaybackProgress, in db: Database) throws {
+        let key = OutboxMutation.setProgress(ref: progress.ref, position: 0, isFinished: false, baseRevision: nil).coalesceKey
+        let hasLocalWrite = try OutboxEntry.filter(Column("coalesceKey") == key).fetchCount(db) > 0
+        guard !hasLocalWrite else { return }
+        try ProgressRecord(progress).save(db)
+    }
+
+    private static func catalogRefs(in db: Database) throws -> Set<MediaRef> {
+        var refs = Set<MediaRef>()
+        for (table, kind) in [("track", MediaKind.music), ("episode", .podcasts), ("book", .audiobooks)] {
+            for id in try String.fetchAll(db, sql: "SELECT id FROM \(table)") {
+                refs.insert(MediaRef(kind, id))
+            }
+        }
+        return refs
+    }
+
+    // MARK: Push
+
+    func push() async -> PushReport {
+        var report = PushReport()
+        var blockedKeys = Set<String>()
+        var lastSequence = 0
+
+        while true {
+            let next: OutboxEntry?
+            let blocked = blockedKeys
+            let after = lastSequence
+            do {
+                next = try await database.writer.write { db -> OutboxEntry? in
+                    let candidates = try OutboxEntry
+                        .filter(Column("state") == OutboxState.pending.rawValue && Column("sequence") > after)
+                        .order(Column("sequence"))
+                        .fetchAll(db)
+                    guard var entry = candidates.first(where: { $0.coalesceKey.map { !blocked.contains($0) } ?? true }) else {
+                        return nil
+                    }
+                    // Count the attempt before sending: from now on the server may have seen
+                    // this key, so its payload must never be coalesced or changed.
+                    entry.attempts += 1
+                    try entry.update(db)
+                    return entry
+                }
+            } catch {
+                report.stoppedOnTransientError = error.localizedDescription
+                return report
+            }
+            guard let entry = next else { break }
+            lastSequence = entry.sequence
+
+            do {
+                let receipt = try await remote.send(entry.mutation, idempotencyKey: entry.id)
+                try? await database.writer.write { db in try Self.acknowledge(entry, receipt: receipt, in: db) }
+                report.sent += 1
+            } catch let error as RemoteAPIError {
+                switch error {
+                case .preconditionFailed(let server):
+                    try? await database.writer.write { db in try Self.markConflicted(entry, server: server, in: db) }
+                    if let key = entry.coalesceKey { blockedKeys.insert(key) }
+                    report.conflicts += 1
+                case .transient(let message):
+                    try? await database.writer.write { db in
+                        try db.execute(sql: "UPDATE outbox SET lastError = ? WHERE id = ?", arguments: [message, entry.id])
+                    }
+                    report.stoppedOnTransientError = message
+                    return report
+                case .unauthorized:
+                    report.stoppedOnTransientError = "unauthorized"
+                    return report
+                case .deviceRevoked:
+                    await onRevoked()
+                    report.stoppedOnTransientError = "revoked"
+                    return report
+                case .notFound, .rejected, .cursorExpired:
+                    try? await database.writer.write { db in
+                        try db.execute(sql: "UPDATE outbox SET state = ?, lastError = ? WHERE id = ?",
+                                       arguments: [OutboxState.failed.rawValue, String(describing: error), entry.id])
+                    }
+                    report.failed += 1
+                }
+            } catch {
+                report.stoppedOnTransientError = error.localizedDescription
+                return report
+            }
+        }
+        if report.stoppedOnTransientError == nil {
+            await onServerContact()
+        }
+        return report
+    }
+
+    private static func acknowledge(_ entry: OutboxEntry, receipt: MutationReceipt, in db: Database) throws {
+        try entry.delete(db)
+        guard case .setProgress(let ref, _, _, let base) = entry.mutation, let revision = receipt.newRevision else { return }
+        try db.execute(sql: "UPDATE progress SET serverRevision = ? WHERE kind = ? AND itemID = ?",
+                       arguments: [revision, ref.kind.rawValue, ref.id])
+        // Later writes for the same item were based on the revision this one replaced; they
+        // build on it, so move them onto the new revision (writes are serialized per item).
+        let followers = try OutboxEntry
+            .filter(Column("coalesceKey") == entry.coalesceKey && Column("state") == OutboxState.pending.rawValue)
+            .order(Column("sequence"))
+            .fetchAll(db)
+        for var follower in followers {
+            guard case .setProgress(_, _, _, let followerBase) = follower.mutation, followerBase == base else { continue }
+            follower.mutation = follower.mutation.rebased(to: revision)
+            try follower.update(db)
+        }
+    }
+
+    private static func markConflicted(_ entry: OutboxEntry, server: ServerProgress, in db: Database) throws {
+        var conflicted = entry
+        // Fold any newer unsent writes for the same item into the conflict's local side.
+        let newer = try OutboxEntry
+            .filter(Column("coalesceKey") == entry.coalesceKey && Column("state") == OutboxState.pending.rawValue
+                    && Column("sequence") > entry.sequence)
+            .order(Column("sequence"))
+            .fetchAll(db)
+        if let latest = newer.last {
+            conflicted.mutation = latest.mutation.preservingBaseRevision(of: entry.mutation)
+        }
+        for older in newer { try older.delete(db) }
+        conflicted.state = .conflicted
+        conflicted.conflictPosition = server.position
+        conflicted.conflictIsFinished = server.isFinished
+        conflicted.conflictRevision = server.revision
+        try conflicted.update(db)
+    }
+}

@@ -28,6 +28,21 @@ enum NeptuneRoute: Hashable {
     }
 }
 
+/// Neptune's hand-picked suggestions, resolved against whatever the repositories serve.
+/// Ids that aren't in the library are skipped.
+enum NeptuneCurations {
+    static let nightSky = [MediaRef(.podcasts, "ep_star-map"), MediaRef(.podcasts, "ep_moss-and-moonlight")]
+    static let tonight = [MediaRef(.audiobooks, MockCatalog.nightOrchardID), MediaRef(.audiobooks, MockCatalog.glassGardenID)]
+    static let acoustic = [MediaRef(.music, "tr_river-road"), MediaRef(.music, "tr_blue-hour")]
+    static let mix = [MediaRef(.audiobooks, MockCatalog.glassGardenID), MediaRef(.podcasts, "ep_weather-station"), MediaRef(.music, "tr_blue-hour")]
+    static let discoverMusic = [MediaRef(.music, "tr_ember-song"), MediaRef(.music, "tr_small-hours")]
+    static let lanternRadioPlaylistID = MockCatalog.lanternRadioPlaylistID
+
+    static func resolve(_ refs: [MediaRef], in library: [MediaItem]) -> [MediaItem] {
+        refs.compactMap { ref in library.first { $0.ref == ref } }
+    }
+}
+
 struct NeptuneScreen: View {
     @Environment(\.colorScheme) private var colorScheme
 
@@ -164,6 +179,7 @@ struct NeptuneDestinationScreen: View {
 }
 
 private struct AskNeptuneContent: View {
+    @Environment(ListeningSession.self) private var session
     @Environment(\.colorScheme) private var colorScheme
     @FocusState private var isEditing: Bool
     @State private var question = ""
@@ -249,7 +265,7 @@ private struct AskNeptuneContent: View {
     }
 
     private func submit(_ question: String) {
-        answer = NeptuneAnswer(question: question)
+        answer = NeptuneAnswer(question: question, library: session.library)
         isEditing = false
     }
 }
@@ -267,8 +283,8 @@ private struct NeptuneAnswer {
     let items: [MediaItem]
     var offersMix = false
 
-    init(question: String) {
-        let exactMatches = MockLibrary.items.filter {
+    init(question: String, library: [MediaItem]) {
+        let exactMatches = library.filter {
             $0.title.localizedStandardContains(question) || $0.subtitle.localizedStandardContains(question)
         }
         let matches: ([String]) -> Bool = { terms in
@@ -284,13 +300,13 @@ private struct NeptuneAnswer {
             offersMix = true
         } else if matches(["podcast", "sky", "stars", "episode", "space"]) {
             message = "Start with How to Read a Star Map, then follow the trail into the night with Moss and Moonlight."
-            items = [MockLibrary.starMap, MockLibrary.mossAndMoonlight]
+            items = NeptuneCurations.resolve(NeptuneCurations.nightSky, in: library)
         } else if matches(["audiobook", "book", "story", "novel", "read"]) {
             message = "Try The Night Orchard for a slow-burning mystery, or The Keeper of the Glass Garden for a quiet fantasy."
-            items = [MockLibrary.nightOrchard, MockLibrary.glassGarden]
+            items = NeptuneCurations.resolve(NeptuneCurations.tonight, in: library)
         } else if matches(["music", "song", "track", "acoustic"]) {
             message = "Try River Road for acoustic folk, or settle in with Blue Hour."
-            items = [MockLibrary.riverRoad, MockLibrary.blueHour]
+            items = NeptuneCurations.resolve(NeptuneCurations.acoustic, in: library)
         } else {
             message = "I couldn’t find a match. Try another title or ask for music, a podcast, or an audiobook."
             items = []
@@ -305,7 +321,7 @@ private struct NeptuneRadioContent: View {
     private var stationTitle: String { kind == .music ? "Music Radio" : "Podcast Radio" }
 
     var body: some View {
-        let station = MockLibrary.items.filter { $0.kind == kind }
+        let station = session.library.filter { $0.kind == kind }
 
         LazyVStack(alignment: .leading, spacing: 16) {
             Picker("Radio station", selection: $kind) {
@@ -335,9 +351,11 @@ private struct NeptuneRadioContent: View {
 }
 
 private struct NeptuneMixContent: View {
-    private let recommendations = [MockLibrary.glassGarden, MockLibrary.weatherStation, MockLibrary.blueHour]
+    @Environment(ListeningSession.self) private var session
 
     var body: some View {
+        let recommendations = NeptuneCurations.resolve(NeptuneCurations.mix, in: session.library)
+
         VStack(alignment: .leading, spacing: 22) {
             NeptuneMixLink()
 
@@ -402,8 +420,7 @@ private struct LanternRadioContent: View {
 
     private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
     private var tracks: [MediaItem] {
-        let playlist = MockLibrary.lanternRadioPlaylist
-        return session.playlists.first { $0.id == playlist.id }?.items ?? playlist.items
+        session.playlists.first { $0.id == NeptuneCurations.lanternRadioPlaylistID }?.items ?? []
     }
 
     var body: some View {
@@ -438,20 +455,25 @@ private struct LanternRadioContent: View {
 }
 
 private struct DiscoverNeptuneContent: View {
+    @Environment(ListeningSession.self) private var session
+
     var body: some View {
         VStack(alignment: .leading, spacing: 20) {
-            collection("Audiobooks", items: [MockLibrary.nightOrchard, MockLibrary.glassGarden])
-            collection("Podcasts", items: [MockLibrary.starMap, MockLibrary.mossAndMoonlight])
-            collection("Music", items: [MockLibrary.emberSong, MockLibrary.smallHours])
+            collection("Audiobooks", items: NeptuneCurations.resolve(NeptuneCurations.tonight, in: session.library))
+            collection("Podcasts", items: NeptuneCurations.resolve(NeptuneCurations.nightSky, in: session.library))
+            collection("Music", items: NeptuneCurations.resolve(NeptuneCurations.discoverMusic, in: session.library))
         }
     }
 
+    @ViewBuilder
     private func collection(_ title: String, items: [MediaItem]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(title)
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionTitle(title)
 
-            ForEach(items) { item in
-                NeptuneMediaLink(item: item, collection: items)
+                ForEach(items) { item in
+                    NeptuneMediaLink(item: item, collection: items)
+                }
             }
         }
     }

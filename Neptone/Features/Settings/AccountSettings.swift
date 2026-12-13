@@ -1,0 +1,390 @@
+import SwiftUI
+import UIKit
+import VisionKit
+
+/// Signing this device in to a NeptoneD server. The server shows a QR code (or a code to
+/// copy); Neptone parses it into an `EnrollmentPayload`, shows what it's about to trust, and
+/// hands it to `EnrollmentService`.
+@MainActor
+@Observable
+final class SignInModel {
+    enum Step: Equatable {
+        case entry
+        case confirm(EnrollmentPayload)
+        case enrolling(EnrollmentPayload)
+        case done(ServerAccount)
+    }
+
+    private(set) var step: Step = .entry
+    private(set) var errorMessage: String?
+    var codeText = ""
+
+    private let enrollment: any EnrollmentService
+    private let account: any AccountRepository
+    private let deviceName: String
+    private let now: () -> Date
+
+    init(enrollment: any EnrollmentService, account: any AccountRepository,
+         deviceName: String = UIDevice.current.name, now: @escaping () -> Date = Date.init) {
+        self.enrollment = enrollment
+        self.account = account
+        self.deviceName = deviceName
+        self.now = now
+    }
+
+    /// Reads a scanned or pasted code. Returns whether it was a valid sign-in code.
+    @discardableResult
+    func read(_ text: String) -> Bool {
+        do {
+            let payload = try EnrollmentPayload.parse(text, now: now())
+            errorMessage = nil
+            step = .confirm(payload)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    func submitTypedCode() {
+        read(codeText)
+    }
+
+    func signIn() async {
+        guard case .confirm(let payload) = step else { return }
+        step = .enrolling(payload)
+        errorMessage = nil
+        do {
+            let result = try await enrollment.enroll(payload, deviceName: deviceName)
+            try await account.signIn(result)
+            step = .done(result.account)
+        } catch {
+            errorMessage = Self.describe(error)
+            step = .confirm(payload)
+        }
+    }
+
+    func startOver() {
+        step = .entry
+        errorMessage = nil
+    }
+
+    private static func describe(_ error: any Error) -> String {
+        switch error {
+        case EnrollmentError.rejected(let message): message
+        case EnrollmentError.unreachable: "Neptone couldn’t reach the server. Check that this iPhone can reach it and try again."
+        case EnrollmentError.untrustedServer: "The server’s identity didn’t match this sign-in code. Generate a new code on the server."
+        default: "Signing in didn’t work. Try again."
+        }
+    }
+}
+
+@MainActor
+@Observable
+final class AccountModel {
+    private(set) var state: AccountState = .signedOut
+    @ObservationIgnored private var observation: Task<Void, Never>?
+
+    func bind(_ repository: any AccountRepository) async {
+        guard observation == nil else { return }
+        state = await repository.state()
+        let updates = repository.stateUpdates()
+        observation = Task { [weak self] in
+            for await state in updates { self?.state = state }
+        }
+    }
+
+    isolated deinit {
+        observation?.cancel()
+    }
+}
+
+struct AccountSettingsScreen: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dependencies) private var dependencies
+    @State private var model = AccountModel()
+    @State private var showsSignIn: Bool
+    @State private var confirmsSignOut = false
+
+    init(opensSignIn: Bool = false) {
+        _showsSignIn = State(initialValue: opensSignIn)
+    }
+
+    var body: some View {
+        let theme = NeptoneTheme(colorScheme)
+
+        Form {
+            switch model.state {
+            case .signedOut:
+                signedOutSection(theme, message: "Sign in to your NeptoneD server to listen to its music, podcasts and audiobooks.")
+            case .revoked(let serverName):
+                signedOutSection(theme, message: "This iPhone was removed from \(serverName). Its downloads have been erased. Sign in again with a new code from the server.")
+            case .signedIn(let account):
+                Section("Server") {
+                    LabeledContent("Name", value: account.serverName)
+                    LabeledContent("Address", value: account.apiAddress)
+                    LabeledContent("Device", value: account.deviceID)
+                }
+                .settingsRows(theme)
+
+                Section("Libraries") {
+                    ForEach(MediaKind.allCases) { kind in
+                        LabeledContent {
+                            Text(account.grants.contains { $0.kind == kind } ? "Shared" : "Not shared")
+                                .foregroundStyle(theme.secondary)
+                        } label: {
+                            SettingsLabel(kind.title, symbol: kind.icon)
+                        }
+                    }
+                }
+                .settingsRows(theme)
+
+                Section {
+                    Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                        confirmsSignOut = true
+                    }
+                } footer: {
+                    Text("Signing out removes this server’s library and downloads from this iPhone.")
+                        .foregroundStyle(theme.secondary)
+                }
+                .settingsRows(theme)
+            }
+        }
+        .settingsForm(theme)
+        .settingsPage("NeptoneD")
+        .task { await model.bind(dependencies.account) }
+        .sheet(isPresented: $showsSignIn) {
+            SignInSheet(model: SignInModel(enrollment: dependencies.enrollment, account: dependencies.account))
+        }
+        .confirmationDialog("Sign out of this server?", isPresented: $confirmsSignOut, titleVisibility: .visible) {
+            Button("Sign Out", role: .destructive) {
+                let account = dependencies.account
+                Task { try? await account.signOut() }
+            }
+        } message: {
+            Text("The library and downloads on this iPhone will be removed.")
+        }
+    }
+
+    private func signedOutSection(_ theme: NeptoneTheme, message: String) -> some View {
+        Section {
+            Button {
+                showsSignIn = true
+            } label: {
+                SettingsLabel("Sign in to NeptoneD", symbol: "qrcode.viewfinder")
+            }
+            .accessibilityIdentifier("signInToNeptoneD")
+        } footer: {
+            Text(message)
+                .foregroundStyle(theme.secondary)
+        }
+        .settingsRows(theme)
+    }
+}
+
+struct SignInSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorScheme) private var colorScheme
+    @State var model: SignInModel
+    @State private var showsScanner = false
+
+    var body: some View {
+        let theme = NeptoneTheme(colorScheme)
+
+        NavigationStack {
+            Form {
+                switch model.step {
+                case .entry:
+                    entry(theme)
+                case .confirm(let payload), .enrolling(let payload):
+                    confirm(payload, theme: theme)
+                case .done(let account):
+                    Section {
+                        Label("Signed in to \(account.serverName)", systemImage: "checkmark.circle")
+                            .foregroundStyle(theme.foreground)
+                    }
+                    .settingsRows(theme)
+                }
+
+                if let message = model.errorMessage {
+                    Section {
+                        Label(message, systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(theme.secondary)
+                            .accessibilityIdentifier("signInError")
+                    }
+                    .settingsRows(theme)
+                }
+            }
+            .settingsForm(theme)
+            .navigationTitle("Sign in to NeptoneD")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", systemImage: "xmark") { dismiss() }
+                }
+            }
+            .sheet(isPresented: $showsScanner) {
+                SignInScanner { text in
+                    if model.read(text) { showsScanner = false }
+                }
+            }
+            .onChange(of: model.step) { _, step in
+                if case .done = step { dismiss() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func entry(_ theme: NeptoneTheme) -> some View {
+        Section {
+            Button {
+                showsScanner = true
+            } label: {
+                SettingsLabel("Scan QR Code", symbol: "qrcode.viewfinder")
+            }
+        } footer: {
+            Text("On your NeptoneD server, create a sign-in code for this iPhone, then scan the QR code it shows.")
+                .foregroundStyle(theme.secondary)
+        }
+        .settingsRows(theme)
+
+        Section {
+            TextField("Sign-In Code", text: $model.codeText, prompt: Text("neptone://enroll?…"), axis: .vertical)
+                .lineLimit(2...5)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .font(.callout.monospaced())
+                .accessibilityIdentifier("signInCode")
+            PasteButton(payloadType: String.self) { strings in
+                guard let text = strings.first else { return }
+                model.codeText = text
+                model.read(text)
+            }
+            Button("Continue") { model.submitTypedCode() }
+                .disabled(model.codeText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityIdentifier("signInContinue")
+        } header: {
+            Text("Or Paste the Code")
+        }
+        .settingsRows(theme)
+    }
+
+    @ViewBuilder
+    private func confirm(_ payload: EnrollmentPayload, theme: NeptoneTheme) -> some View {
+        let enrolling = if case .enrolling = model.step { true } else { false }
+
+        Section {
+            LabeledContent("Server", value: payload.serverName)
+            LabeledContent("Address", value: payload.apiAddress)
+            LabeledContent("Fingerprint", value: Self.shortFingerprint(payload.serverCASHA256))
+            LabeledContent("Code Expires", value: payload.expiresAt.formatted(date: .omitted, time: .shortened))
+        } header: {
+            Text("Confirm Server")
+        } footer: {
+            Text("Check that the fingerprint matches the one your server shows. Neptone will only trust a server with this fingerprint.")
+                .foregroundStyle(theme.secondary)
+        }
+        .settingsRows(theme)
+
+        Section {
+            Button {
+                Task { await model.signIn() }
+            } label: {
+                HStack {
+                    Text(enrolling ? "Signing In…" : "Sign In")
+                    if enrolling {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(enrolling)
+            .accessibilityIdentifier("signInConfirm")
+            Button("Use a Different Code") { model.startOver() }
+                .disabled(enrolling)
+        }
+        .settingsRows(theme)
+    }
+
+    /// The first 8 bytes of the fingerprint in pairs, for comparing by eye.
+    nonisolated static func shortFingerprint(_ hex: String) -> String {
+        let pairs = stride(from: 0, to: min(hex.count, 16), by: 2).map { offset -> String in
+            let start = hex.index(hex.startIndex, offsetBy: offset)
+            return String(hex[start..<hex.index(start, offsetBy: 2)]).uppercased()
+        }
+        return pairs.joined(separator: ":")
+    }
+}
+
+/// QR scanning with VisionKit's DataScanner. Falls back to a message where the camera or
+/// scanner isn't available (e.g. the simulator); pasting the code always works.
+private struct SignInScanner: View {
+    @Environment(\.dismiss) private var dismiss
+    let found: (String) -> Void
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
+                    QRScannerView(found: found)
+                        .ignoresSafeArea()
+                } else {
+                    ContentUnavailableView(
+                        "Scanning Isn’t Available",
+                        systemImage: "camera",
+                        description: Text("Allow camera access in Settings, or paste the sign-in code instead.")
+                    )
+                }
+            }
+            .navigationTitle("Scan Sign-In Code")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", systemImage: "xmark") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
+private struct QRScannerView: UIViewControllerRepresentable {
+    let found: (String) -> Void
+
+    func makeUIViewController(context: Context) -> DataScannerViewController {
+        let scanner = DataScannerViewController(
+            recognizedDataTypes: [.barcode(symbologies: [.qr])],
+            qualityLevel: .balanced,
+            isHighlightingEnabled: true
+        )
+        scanner.delegate = context.coordinator
+        try? scanner.startScanning()
+        return scanner
+    }
+
+    func updateUIViewController(_ scanner: DataScannerViewController, context: Context) {
+        context.coordinator.found = found
+    }
+
+    static func dismantleUIViewController(_ scanner: DataScannerViewController, coordinator: Coordinator) {
+        scanner.stopScanning()
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(found: found) }
+
+    final class Coordinator: NSObject, DataScannerViewControllerDelegate {
+        var found: (String) -> Void
+
+        init(found: @escaping (String) -> Void) {
+            self.found = found
+        }
+
+        func dataScanner(_ dataScanner: DataScannerViewController, didAdd addedItems: [RecognizedItem], allItems: [RecognizedItem]) {
+            for item in addedItems {
+                if case .barcode(let barcode) = item, let text = barcode.payloadStringValue {
+                    found(text)
+                    return
+                }
+            }
+        }
+    }
+}

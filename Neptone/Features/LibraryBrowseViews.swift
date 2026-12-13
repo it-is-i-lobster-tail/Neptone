@@ -216,7 +216,7 @@ private struct LibraryCollectionHeader: View {
     let title: String
     let summary: String
     let creatorItem: MediaItem?
-    let artwork: String?
+    let artwork: ArtworkRef?
     let symbol: String
     let play: (() -> Void)?
 
@@ -228,7 +228,7 @@ private struct LibraryCollectionHeader: View {
 
         layout {
             if let artwork {
-                MediaCover(name: artwork, radius: 12)
+                MediaCover(artwork: artwork, radius: 12)
                     .frame(width: 86, height: 86)
             } else {
                 Image(systemName: symbol)
@@ -389,7 +389,7 @@ struct LibraryGrid: View {
                 NavigationLink(value: link.route) {
                     VStack(alignment: .leading, spacing: 7) {
                         if let artwork = link.artwork {
-                            MediaCover(name: artwork, radius: 10)
+                            MediaCover(artwork: artwork, radius: 10)
                         }
 
                         VStack(alignment: .leading, spacing: 3) {
@@ -432,7 +432,7 @@ struct LibraryLinkRows: View {
                 HStack(spacing: 12) {
                     if !dynamicTypeSize.isAccessibilitySize {
                         if let artwork = link.artwork {
-                            MediaCover(name: artwork, radius: 7)
+                            MediaCover(artwork: artwork, radius: 7)
                                 .frame(width: 35, height: 35)
                         } else if let icon = link.icon {
                             Image(systemName: icon)
@@ -586,7 +586,7 @@ private struct LibraryMediaLabel: View {
             : AnyLayout(HStackLayout(spacing: 10))
 
         layout {
-            MediaCover(name: item.artwork, radius: 7)
+            MediaCover(artwork: item.artwork, radius: 7)
                 .frame(width: compact ? 41 : 44, height: compact ? 41 : 44)
 
             VStack(alignment: .leading, spacing: 3) {

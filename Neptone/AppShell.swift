@@ -9,7 +9,6 @@ struct AppShell: View {
     @AppStorage("showPodcasts") private var showPodcasts = true
     @AppStorage("showAudiobooks") private var showAudiobooks = true
 
-    private var clockIsRunning: Bool { session.isPlaying && scenePhase == .active }
     private var showsMiniPlayer: Bool { session.currentItem != nil || !session.queue.isEmpty }
 
     var body: some View {
@@ -24,9 +23,9 @@ struct AppShell: View {
             .onChange(of: visibleTabs, initial: true) {
                 router.selectedTab = visibleSelection
             }
-            .task(id: clockIsRunning) {
-                if clockIsRunning {
-                    await runPlaybackClock()
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active {
+                    session.checkpoint()
                 }
             }
     }
@@ -113,25 +112,6 @@ struct AppShell: View {
                         NeptuneDestinationScreen(route: route)
                     }
             }
-        }
-    }
-
-    private func runPlaybackClock() async {
-        let clock = ContinuousClock()
-        var lastTick = clock.now
-
-        while !Task.isCancelled {
-            do {
-                try await Task.sleep(for: .seconds(1))
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-
-            let now = clock.now
-            let elapsed = (now - lastTick).components
-            session.advance(by: Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
-            lastTick = now
         }
     }
 }

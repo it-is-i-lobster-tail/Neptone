@@ -20,11 +20,13 @@ struct LibraryScreen: View {
 
             LibraryScroll(compact: compactMusicLayout) {
                 if catalog.items.isEmpty {
-                    ListeningEmptyState(
-                        "No \(kind.title.lowercased()) yet",
-                        systemImage: kind.icon,
-                        message: "Saved \(kind.title.lowercased()) will appear here."
-                    )
+                    if session.hasLoadedLibrary {
+                        ListeningEmptyState(
+                            "No \(kind.title.lowercased()) yet",
+                            systemImage: kind.icon,
+                            message: "Saved \(kind.title.lowercased()) will appear here."
+                        )
+                    }
                 } else if term.isEmpty {
                     libraryContent(catalog)
                 } else {
@@ -218,7 +220,7 @@ struct MediaDetailScreen: View {
     @ViewBuilder
     private var detailContent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            MediaCover(name: item.artwork, radius: 24)
+            MediaCover(artwork: item.artwork, radius: 24)
                 .frame(maxWidth: compactLayout ? 224 : 330)
                 .frame(maxWidth: .infinity)
                 .padding(.bottom, compactLayout ? 6 : 14)
@@ -280,6 +282,9 @@ struct MediaDetailScreen: View {
                 session.play(item, queue: upcomingItems, queueKind: queueKind)
             }
         }
+        .contextMenu {
+            DownloadMenuButton(item: item)
+        }
     }
 
     private var queueButton: some View {
@@ -317,7 +322,7 @@ struct MediaRow: View {
             : AnyLayout(HStackLayout(spacing: 12))
 
         layout {
-            MediaCover(name: item.artwork, radius: 10)
+            MediaCover(artwork: item.artwork, radius: 10)
                 .frame(width: 54, height: 54)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -407,14 +412,26 @@ struct ChapterRow: View {
 }
 
 struct MediaCover: View {
-    let name: String
+    private let artwork: Artwork
     var radius: CGFloat
+
+    /// Bundled interface artwork.
+    init(name: String, radius: CGFloat) {
+        artwork = Artwork(name)
+        self.radius = radius
+    }
+
+    /// Library artwork by content hash.
+    init(artwork ref: ArtworkRef, radius: CGFloat) {
+        artwork = Artwork(ref)
+        self.radius = radius
+    }
 
     var body: some View {
         Rectangle()
             .fill(.clear)
             .aspectRatio(1, contentMode: .fit)
-            .overlay { Artwork(name) }
+            .overlay { artwork }
             .clipShape(.rect(cornerRadius: radius))
             .accessibilityHidden(true)
     }
