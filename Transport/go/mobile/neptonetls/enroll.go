@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"sync"
+	"syscall"
 	"time"
 
 	"neptone/internal/transport"
@@ -170,6 +171,10 @@ func enroll(ctx context.Context, rq enrollRequest, now func() time.Time) (*enrol
 			// The request may have reached the server and the response been lost:
 			// retrying with the same key and code is safe (200 replay).
 			return nil, fail("network", "connection lost after the handshake: "+err.Error())
+		case stage && closedByPeer(err):
+			// Closed without a TLS alert: NeptoneD drops connections over its per-source
+			// budget before the handshake. Nothing was sent; retrying later is safe.
+			return nil, fail("network", "connection closed during the handshake: "+err.Error())
 		case stage:
 			return nil, fail("tls", err.Error())
 		default:
@@ -235,4 +240,9 @@ func verifyRedeemResponse(rq enrollRequest, pub *mldsa.PublicKey, root *x509.Cer
 		return errors.New("redeem response: " + err.Error())
 	}
 	return nil
+}
+
+// closedByPeer reports a connection the server closed or reset without a TLS alert.
+func closedByPeer(err error) bool {
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
 }

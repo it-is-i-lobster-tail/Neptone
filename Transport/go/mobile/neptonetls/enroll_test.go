@@ -250,6 +250,24 @@ func TestEnrollRefusesUntrustedServers(t *testing.T) {
 		_, fl := run(t, f, rq)
 		expectKind(t, fl, "network")
 	})
+	t.Run("closed before the handshake (connection budget)", func(t *testing.T) {
+		f := newFakeEnroll(t, nil)
+		rq := f.request(k)
+		ln, _ := net.Listen("tcp", "127.0.0.1:0")
+		defer ln.Close()
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				c.Close()
+			}
+		}()
+		rq.EnrollAddress = ln.Addr().String()
+		_, fl := run(t, f, rq)
+		expectKind(t, fl, "network")
+	})
 }
 
 // Step 5: every response field is checked against the request and the pin.

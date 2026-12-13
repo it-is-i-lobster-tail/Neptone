@@ -95,6 +95,9 @@ func (p *proxy) dialTLS(ctx context.Context, network, addr string) (net.Conn, er
 		p.st.HandshakeFailures++
 		p.st.LastError = err.Error()
 		raw.Close()
+		if closedByPeer(err) {
+			return nil, &kindError{"network", err} // dropped before a TLS alert (connection budget)
+		}
 		return nil, &kindError{"tls", err}
 	}
 	cs := tc.ConnectionState()
