@@ -49,8 +49,10 @@ struct NeptoneApp: App {
                 }
         }
         .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            dependencies.server?.requestRefresh() // pull what changed while in the background
             // iOS may have torn down the transport's loopback socket while suspended.
-            guard phase == .active, let transport = dependencies.transport else { return }
+            guard let transport = dependencies.transport else { return }
             Task {
                 await transport.sceneWillEnterForeground()
                 _ = try? await transport.renewIfDue()

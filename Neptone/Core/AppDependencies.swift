@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import SwiftUI
 
 /// How the app produces sound.
@@ -190,11 +191,30 @@ struct AppDependencies: Sendable {
         let transport = transport
         await withTaskGroup(of: Void.self) { group in
             if let downloads { group.addTask { await downloads.follow(account) } }
-            if let server { group.addTask { await server.run() } }
+            if let server {
+                group.addTask { await server.run() }
+                group.addTask { await Self.refreshOnSignIn(account: account, server: server) }
+            }
             if let transport {
                 group.addTask { await Self.followTransport(transport, account: account, server: server) }
                 group.addTask { await Self.renewPeriodically(transport) }
             }
+        }
+    }
+
+    /// A new sign-in (or a re-enabled account) syncs right away instead of at the session's
+    /// next periodic refresh.
+    private static func refreshOnSignIn(account: any AccountRepository, server: ServerSession) async {
+        func isSignedIn(_ state: AccountState) -> Bool {
+            if case .signedIn = state { return true }
+            return false
+        }
+        let updates = account.stateUpdates()
+        var wasSignedIn = isSignedIn(await account.state())
+        for await state in updates {
+            let signedIn = isSignedIn(state)
+            if signedIn, !wasSignedIn { server.requestRefresh() }
+            wasSignedIn = signedIn
         }
     }
 
@@ -216,10 +236,25 @@ struct AppDependencies: Sendable {
 
     /// Renews the device certificate once it is past half its life. Checks at launch and every
     /// six hours while the app runs; `Transport` makes repeated calls cheap.
+    static let transportLog = Logger(subsystem: "com.brendonstanley.Neptone", category: "transport")
+
     private static func renewPeriodically(_ transport: Transport) async {
+        #if DEBUG
+        // End-to-end tests: `-e2eForceRenewal YES` renews once at launch (a server's shortest
+        // leaf lasts a day, so a test can't wait for the half-life).
+        var force = UserDefaults.standard.bool(forKey: "e2eForceRenewal")
+        #else
+        var force = false
+        #endif
         while !Task.isCancelled {
             if await transport.isEnrolled {
-                _ = try? await transport.renewIfDue()
+                do {
+                    let outcome = try await transport.renewIfDue(force: force)
+                    Self.transportLog.info("renewal: \(String(describing: outcome), privacy: .public)")
+                } catch {
+                    Self.transportLog.error("renewal failed: \(String(describing: error), privacy: .public)")
+                }
+                force = false
             }
             try? await Task.sleep(for: .seconds(6 * 3_600))
         }

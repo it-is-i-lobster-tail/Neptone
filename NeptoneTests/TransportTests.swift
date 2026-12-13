@@ -222,6 +222,27 @@ struct TransportRenewalTests {
         #expect(keys.count == 2)
     }
 
+    /// NeptoneD activates a renewed key on its first use and refuses the loser of two
+    /// concurrent first uses with `device_denied`. Requests made while the renewal is being
+    /// confirmed wait for it, so the app never reads that refusal as a revocation.
+    @Test func requestsDuringActivationWaitAndAreNotReadAsRevocation() async throws {
+        let transport = try await enrolled()
+        server.with { $0.stallFirstPendingUse = true }
+        let events = transport.events()
+        let renewal = Task { try await transport.renewIfDue(force: true) }
+        while !server.with({ $0.stalled }) { await Task.yield() }
+        let concurrent = Task { try await transport.send(Transport.Request("GET", "/v1/echo")) }
+        for _ in 0..<50 { await Task.yield() }
+        #expect(server.with { $0.requests.contains("GET /v1/echo") } == false)
+        server.releaseStall()
+        guard case .renewed = try await renewal.value else { Issue.record("expected renewal"); return }
+        #expect(try await concurrent.value.status == 200)
+        let current = try #require(try CredentialStore(secrets: secrets).current())
+        #expect(server.with { $0.acceptedKeys } == [current.publicKey])
+        var iterator = events.makeAsyncIterator()
+        #expect(await nextAccountEvent(&iterator) == .renewed(notAfter: current.notAfter))
+    }
+
     @Test func lostRenewalResponseReplaysTheSameKey() async throws {
         let transport = try await enrolled()
         server.with { $0.loseNextRenewalResponse = true }
