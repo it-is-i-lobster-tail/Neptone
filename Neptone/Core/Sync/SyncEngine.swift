@@ -142,6 +142,18 @@ actor SyncEngine {
                     try FavoriteRecord(kind: ref.kind, itemID: ref.id, createdAt: Date()).insert(db, onConflict: .ignore)
                 }
             }
+            if let favorites = snapshot.collectionFavorites {
+                let pending = Set(try OutboxEntry.filter(Column("coalesceKey").like("favorite:%")).fetchAll(db).compactMap(\.coalesceKey))
+                func isPending(_ favorite: CollectionFavorite) -> Bool {
+                    pending.contains(OutboxMutation.setCollectionFavorite(collection: favorite.collection, id: favorite.id, isFavorite: true).coalesceKey ?? "")
+                }
+                for record in try CollectionFavoriteRecord.fetchAll(db) where !favorites.contains(record.favorite) && !isPending(record.favorite) {
+                    try record.delete(db)
+                }
+                for favorite in favorites where !isPending(favorite) {
+                    try CollectionFavoriteRecord(collection: favorite.collection, itemID: favorite.id, createdAt: Date()).insert(db, onConflict: .ignore)
+                }
+            }
             for progress in snapshot.progress { try Self.applyServerProgress(progress, in: db) }
             return removed
         }
@@ -182,7 +194,7 @@ actor SyncEngine {
         let snapshot = pages
         let missing = try await database.writer.write { db -> [MediaRef] in
             let before = try Self.catalogRefs(in: db)
-            for table in ["playlist", "track", "album", "artist", "episode", "show", "book", "favorite"] {
+            for table in ["playlist", "track", "album", "artist", "episode", "show", "book", "favorite", "collectionFavorite"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
             for page in snapshot {
@@ -225,6 +237,15 @@ actor SyncEngine {
                 let key = OutboxMutation.setFavorite(ref: ref, isFavorite: true).coalesceKey
                 guard try OutboxEntry.filter(Column("coalesceKey") == key).fetchCount(db) == 0 else { continue }
                 try FavoriteRecord(kind: ref.kind, itemID: ref.id, createdAt: Date()).insert(db, onConflict: .ignore)
+            case .collectionFavorite(let favorite):
+                let key = OutboxMutation.setCollectionFavorite(collection: favorite.collection, id: favorite.id, isFavorite: true).coalesceKey
+                guard try OutboxEntry.filter(Column("coalesceKey") == key).fetchCount(db) == 0 else { continue }
+                try CollectionFavoriteRecord(collection: favorite.collection, itemID: favorite.id, createdAt: Date()).insert(db, onConflict: .ignore)
+            case .bookmark(let bookmark): try bookmark.save(db)
+            case .episodeQueue(let revision):
+                // An unsent local reorder keeps its own base revision (it conflicts at push time).
+                let pending = try OutboxEntry.fetchAll(db).contains { if case .replaceEpisodeQueue = $0.mutation { true } else { false } }
+                if !pending { try AppDatabase.setValue(revision, for: .episodeQueueRevision, in: db) }
             }
         }
         var deleted: [MediaRef] = []
@@ -238,8 +259,27 @@ actor SyncEngine {
                 try db.execute(sql: "DELETE FROM favorite WHERE kind = ? AND itemID = ?", arguments: [kind.rawValue, ref.id])
                 continue
             }
+            if key.type == .collectionFavorite {
+                let parts = key.id.split(separator: ":", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let collection = MusicCollection(rawValue: parts[0]) else { continue }
+                let outboxKey = OutboxMutation.setCollectionFavorite(collection: collection, id: parts[1], isFavorite: false).coalesceKey
+                guard try OutboxEntry.filter(Column("coalesceKey") == outboxKey).fetchCount(db) == 0 else { continue }
+                try db.execute(sql: "DELETE FROM collectionFavorite WHERE collection = ? AND itemID = ?", arguments: [collection.rawValue, parts[1]])
+                continue
+            }
+            if key.type == .progress {
+                let parts = key.id.split(separator: "/", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let kind = MediaKind(rawValue: parts[0]) else { continue }
+                let outboxKey = OutboxMutation.setProgress(ref: MediaRef(kind, parts[1]), position: 0, isFinished: false, baseRevision: nil).coalesceKey
+                guard try OutboxEntry.filter(Column("coalesceKey") == outboxKey).fetchCount(db) == 0 else { continue }
+                try db.execute(sql: "DELETE FROM progress WHERE kind = ? AND itemID = ?", arguments: [kind.rawValue, parts[1]])
+                continue
+            }
             let table = switch key.type {
+            case .progress: "progress"
+            case .bookmark: "bookmark"
             case .favorite: "favorite"
+            case .collectionFavorite: "collectionFavorite"
             case .artist: "artist"
             case .album: "album"
             case .track: "track"
@@ -412,7 +452,7 @@ actor SyncEngine {
             }
         case .deletePlaylist(let id):
             try db.execute(sql: "DELETE FROM playlist WHERE id = ?", arguments: [id])
-        case .addToPlaylist, .renamePlaylist, .removeFromPlaylist, .reorderPlaylist:
+        case .addToPlaylist, .renamePlaylist, .removeFromPlaylist, .reorderPlaylist, .movePlaylistEntry:
             if let playlist = receipt.playlist {
                 try playlist.save(db)
             } else if let revision = receipt.newRevision, let id = mutation.playlistID {

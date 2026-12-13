@@ -63,16 +63,28 @@ actor ServerSession {
             if let serverTime = me.serverTime { await downloads?.noteServerContact(serverTime: serverTime) }
             if let engine { _ = try await engine.sync() }
             await queueNewEpisodes()
+            await refreshPlaylistDownloads()
             lastError = nil
+            noteReachability(failure: nil)
             return true
         } catch let error as RemoteAPIError {
             lastError = error
+            if case .transient(let message) = error { noteReachability(failure: message) }
             await Self.route(error, to: account)
             return false
         } catch {
             lastError = .transient(String(describing: error))
+            noteReachability(failure: String(describing: error))
             return false
         }
+    }
+
+    /// For Settings › Sync and the library's status line: when the server was last reached.
+    private func noteReachability(failure: String?) {
+        let now = Date()
+        let previous = try? database.codable(ServerReachability.self, for: .serverReachability)
+        let next = ServerReachability(lastAttempt: now, lastSuccess: failure == nil ? now : previous?.lastSuccess, failure: failure)
+        try? database.setCodable(next, for: .serverReachability)
     }
 
     static func route(_ error: RemoteAPIError, to account: any AccountRepository) async {
@@ -84,13 +96,35 @@ actor ServerSession {
         }
     }
 
+    /// A downloaded playlist is a server snapshot: when the playlist's revision moved on,
+    /// ask for the new snapshot (see `DownloadManager.refreshPlaylist`).
+    private func refreshPlaylistDownloads() async {
+        guard let downloads else { return }
+        let grouped = Set(await downloads.downloads().compactMap { $0.group?.kind == .playlist ? $0.group : nil })
+        guard !grouped.isEmpty else { return }
+        let playlists: [(Playlist, [Track])] = (try? await database.writer.read { db in
+            try grouped.compactMap { group -> (Playlist, [Track])? in
+                guard let playlist = try Playlist.fetchOne(db, key: group.id), playlist.revision != group.revision else { return nil }
+                let tracks = try Track.fetchAll(db, keys: playlist.trackIDs)
+                let byID = Dictionary(tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                return (playlist, playlist.trackIDs.compactMap { byID[$0] })
+            }
+        }) ?? []
+        for (playlist, tracks) in playlists {
+            let requests = tracks.map { DownloadRequest(ref: $0.ref, title: $0.title, audioVersion: $0.audioVersion, expectedDigest: nil) }
+            await downloads.refreshPlaylist(playlist, tracks: requests)
+        }
+    }
+
     /// New, unplayed episodes of followed shows, when the listener turned auto-download on.
     private func queueNewEpisodes() async {
-        guard let downloads, await downloads.settings().autoDownloadNewEpisodes else { return }
+        guard let downloads else { return }
+        let settings = await downloads.settings()
+        guard settings.autoDownloadNewEpisodes else { return }
         let since = (try? database.codable(Date.self, for: .autoDownloadCheckpoint)) ?? Date().addingTimeInterval(-7 * 86_400)
         let episodes: [Episode] = (try? await database.writer.read { db in
             let followed = Set(try Show.fetchAll(db).filter(\.isFollowed).map(\.id))
-            return try Episode.fetchAll(db).filter { followed.contains($0.showID) && $0.isNew && $0.isAvailable && TimeInterval($0.publishedOrder) > since.timeIntervalSince1970 }
+            return try Episode.fetchAll(db).filter { followed.contains($0.showID) && settings.autoDownloads(show: $0.showID) && $0.isNew && $0.isAvailable && TimeInterval($0.publishedOrder) > since.timeIntervalSince1970 }
         }) ?? []
         let existing = Set(await downloads.downloads().map(\.ref))
         let requests = episodes

@@ -147,6 +147,82 @@ struct LiveStackIntegrationTests {
         #expect(await downloads.downloads().isEmpty)
     }
 
+    /// A book of two files (AAC then MP3) plays as one timeline through the real engine:
+    /// the second file is handed over without a reload, then the book downloads as one
+    /// server download with every file confirmed, and plays mid-book with the server gone.
+    @Test func multiFileBookPlaysAcrossFilesDownloadsAndResumesOffline() async throws {
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "neptone-live-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let secrets = InMemorySecretStore()
+        let database = try AppDatabase.inMemory()
+        let transport = Transport(secrets: secrets)
+        let dependencies = try AppDependencies.live(database: database, secrets: secrets, transport: transport, downloadsDirectory: scratch)
+        let background = Task { await dependencies.runBackgroundServices() }
+        defer { background.cancel() }
+        let result = try await dependencies.enrollment.enroll(try EnrollmentPayload.parse(try await Testbed.enrollment()), deviceName: "Integration Books")
+        try await dependencies.account.signIn(result)
+        let server = try #require(dependencies.server)
+        #expect(await server.refresh())
+
+        guard case .audio(let provider, let encryptedFileSource, let streams?) = dependencies.playback else {
+            Issue.record("live playback has no stream opener")
+            return
+        }
+        let engine = AVPlaybackEngine(dataProvider: provider, encryptedFileSource: encryptedFileSource,
+                                      audioSession: NoAudioSession(), streams: streams, timeInterval: 0.1)
+        engine.player.isMuted = true
+        let session = ListeningSession(dependencies: dependencies, engine: engine)
+        await session.libraryModel.start()
+        let book = try #require(session.library.first { $0.title == "Fixture Book" })
+        #expect(book.isMultiTrack && book.tracks.count == 2, "tracks: \(book.tracks.count)")
+        let second = MediaRef(.audiobooks, book.tracks[1].id)
+
+        // Play into the end of the first file and across the boundary.
+        session.play(book)
+        session.seek(to: book.tracks[1].start - 1.5)
+        let handOff = clock.now + .seconds(30)
+        while !(engine.currentItem?.ref == second && session.position > book.tracks[1].start + 0.5), clock.now < handOff {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        #expect(engine.currentItem?.ref == second, "still on \(String(describing: engine.currentItem?.ref)) at \(session.position)")
+        #expect(session.isPlaying)
+        print("integration: multi-file hand-off at book position \(String(format: "%.2f", session.position)) s")
+        session.pause()
+        engine.stop()
+
+        // Download the whole book: one server download, both files confirmed.
+        let downloads = try #require(dependencies.downloads as? DownloadManager)
+        try await downloads.enqueue(DownloadsModel.request(for: book))
+        var record = await downloads.downloads().first { $0.ref == book.ref }
+        let deadline = clock.now + .seconds(120)
+        while record?.state != .completed, record?.state != .failed, clock.now < deadline {
+            try await Task.sleep(for: .milliseconds(250))
+            record = await downloads.downloads().first { $0.ref == book.ref }
+        }
+        #expect(record?.state == .completed, "download: \(String(describing: record?.state)) \(record?.failureReason ?? "")")
+        let list = try await transport.json(ServerDownloadsList.self, .init("GET", "/v1/me/downloads"))
+        #expect(list.downloads.count == 1)
+        let downloadID = try #require(list.downloads.first?.id)
+        let confirmed = try await transport.json(ServerDownloadsList.Download.self, .init("GET", "/v1/me/downloads/\(downloadID)"))
+        #expect(confirmed.files?.count == 2 && confirmed.files?.allSatisfy { $0.confirmed_at != nil } == true, "files not all confirmed")
+
+        // Offline: resume in the second file from its downloaded copy.
+        await transport.stop()
+        session.seek(to: book.tracks[1].start + 20)
+        session.resume()
+        let offline = clock.now + .seconds(30)
+        while !(engine.status == .playing && session.position > book.tracks[1].start + 20.5), clock.now < offline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard case .encryptedFile = engine.currentItem?.source else {
+            Issue.record("expected the downloaded file, got \(String(describing: engine.currentItem?.source))")
+            return
+        }
+        #expect(engine.currentItem?.ref == second)
+        #expect(session.position > book.tracks[1].start + 20.5, "offline playback stuck at \(session.position)")
+        engine.stop()
+    }
+
     struct ServerDownloadsList: Decodable {
         struct File: Decodable { var confirmed_at: String? }
         struct Download: Decodable { var id: String; var files: [File]? }

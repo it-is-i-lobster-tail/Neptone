@@ -24,6 +24,10 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
     var accountDisabled = false
     var certificateExpired = false
     var unreachable = false
+    /// Like NeptoneD since 5da5016, the feed carries books, shows, episodes and the spoken
+    /// state kinds; false models an older server (music only), whose clients fall back to
+    /// the list routes.
+    let spokenInFeed: Bool
     /// Polls of `GET /me/downloads/{id}` before a transcoded file becomes ready.
     var transcodePolls = 1
     /// Every request, as `METHOD /v1/path?query`.
@@ -38,6 +42,9 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
 
     func advance(_ seconds: TimeInterval) { now += seconds }
     func setTranscodePolls(_ polls: Int) { transcodePolls = polls }
+    /// The server can't produce this file (its other files are fine).
+    func failDownloadFile(itemID: String) { failedFiles.insert(itemID) }
+    private var failedFiles: Set<String> = []
     func clearRequests() { requests.removeAll() }
 
     // MARK: State
@@ -55,6 +62,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         var polls = 0
         var stale = false
         var confirmed: Date?
+        var confirmedFiles: Set<String> = []
         var files: [(fileID: String, itemID: String, kind: String, mediaVersion: String)]
         var created: Date
     }
@@ -88,8 +96,9 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
     private var needsSeed: Bool
 
     /// The default catalog is added on first use (actor initialisers can't call into the actor).
-    init(seed: Bool = true) {
+    init(seed: Bool = true, spokenInFeed: Bool = true) {
         needsSeed = seed
+        self.spokenInFeed = spokenInFeed
     }
 
     private func ensureSeeded() {
@@ -106,6 +115,10 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
     static let bookID = id(0xD1)
     static let bookTrackID = id(0xD2)
     static let longBookID = id(0xD3)
+    /// Three files of 10 s; "Crossing" runs from 6 s in the first file to 4 s into the second,
+    /// "Middle" from there through the whole third file.
+    static let threeFileBookID = id(0xD6)
+    static let threeFileTrackIDs = [id(0xD7), id(0xD8), id(0xD9)]
     static let showID = id(0xE1)
     static let episodeIDs = [id(0xE2), id(0xE3)]
     static let artworkHash = String(repeating: "ab", count: 32)
@@ -123,6 +136,11 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         }
         putBook(Self.bookID, title: "Fake Book", library: "books-main", tracks: [(Self.bookTrackID, 120_000, [("Chapter One", 0, 60_000), ("Chapter Two", 60_000, 120_000)])])
         putBook(Self.longBookID, title: "Two File Book", library: "books-main", tracks: [(Self.id(0xD4), 60_000, []), (Self.id(0xD5), 60_000, [])])
+        putBook(Self.threeFileBookID, title: "Three File Book", library: "books-main", tracks: [
+            (Self.threeFileTrackIDs[0], 10_000, [("Opening", 0, 6_000), ("Crossing", 6_000, 10_000)]),
+            (Self.threeFileTrackIDs[1], 10_000, [("Middle", 4_000, 10_000)]),
+            (Self.threeFileTrackIDs[2], 10_000, []),
+        ])
         putShow(Self.showID, title: "Fake Show", library: "podcasts")
         putEpisode(Self.episodeIDs[0], title: "Episode One", published: "2026-12-01T12:00:00Z")
         putEpisode(Self.episodeIDs[1], title: "Episode Two", published: "2026-12-08T12:00:00Z")
@@ -216,22 +234,44 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
 
     private func putBook(_ id: String, title: String, library: String, tracks: [(String, Int, [(String, Int, Int)])]) {
         var trackJSON: [JSON] = []
-        for (trackID, duration, chapters) in tracks {
+        var start = 0
+        for (index, (trackID, duration, chapters)) in tracks.enumerated() {
             let bytes = Self.audioBytes(seed: trackID, count: 40_000)
             audio[trackID] = bytes
             trackJSON.append([
-                "id": trackID, "codec": "mp3", "duration_ms": duration, "media_revision": Self.sha256(bytes), "available": true,
+                "id": trackID, "index": index, "start_ms": start, "codec": "mp3", "duration_ms": duration, "media_revision": Self.sha256(bytes), "available": true,
                 "chapters": chapters.map { ["title": $0.0, "start_ms": $0.1, "end_ms": $0.2] },
             ])
+            start += duration
         }
-        let summary: JSON = ["id": id, "library_id": library, "title": title, "author": "Fake Author", "narrator": "Fake Narrator", "series": "", "available": true]
+        let summary: JSON = [
+            "id": id, "library_id": library, "title": title, "author": "Fake Author", "narrator": "Fake Narrator", "series": "", "available": true,
+            "artwork_hash": Self.artworkHash, "duration_ms": start, "track_count": tracks.count,
+        ]
         var detail = summary
         detail["tracks"] = trackJSON
         books[id] = Item(library: library, json: detail)
+        spokenChange(kind: "book", id: id, item: detail, reason: "access_granted")
+    }
+
+    /// A spoken-kind change, in the feed only when the server carries those kinds.
+    private func spokenChange(kind: String, id: String, item: JSON, reason: String = "changed") {
+        guard spokenInFeed else { return }
+        log(["op": "upsert", "kind": kind, "id": id, "reason": reason, "item": ["kind": kind, kind: item]])
+    }
+
+    private func bookProgressState(_ id: String) -> JSON? {
+        bookProgress[id].map { $0.merging(["book_id": id]) { a, _ in a } }
+    }
+
+    private func episodeProgressState(_ id: String) -> JSON? {
+        episodeProgress[id].map { $0.merging(["episode_id": id]) { a, _ in a } }
     }
 
     private func putShow(_ id: String, title: String, library: String) {
-        shows[id] = Item(library: library, json: ["id": id, "library_id": library, "title": title, "publisher": "Fake Publisher", "followed": false, "refreshed_unix": Int(now.timeIntervalSince1970)])
+        let json: JSON = ["id": id, "library_id": library, "title": title, "publisher": "Fake Publisher", "followed": false, "refreshed_unix": Int(now.timeIntervalSince1970), "artwork_hash": Self.artworkHash]
+        shows[id] = Item(library: library, json: json)
+        spokenChange(kind: "show", id: id, item: json, reason: "access_granted")
     }
 
     /// Publishes an episode of the fake show.
@@ -239,11 +279,14 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         ensureSeeded()
         let bytes = Self.audioBytes(seed: id, count: 36_000)
         audio[id] = bytes
-        episodes[id] = Item(library: "podcasts", json: [
+        let json: JSON = [
             "id": id, "show_id": Self.showID, "title": title, "notes": "", "published_at": published,
             "edition_id": String(Self.sha256(bytes).prefix(32)), "duration_ms": 30_000, "availability": "available",
             "read": false, "pin": false, "completed": false, "queued": false, "previously_published": false,
-        ])
+            "artwork_hash": NSNull(),
+        ]
+        episodes[id] = Item(library: "podcasts", json: json)
+        spokenChange(kind: "episode", id: id, item: episodeJSON(json))
     }
 
     /// Removes a library grant: everything in it disappears, with `access_revoked` tombstones
@@ -259,6 +302,17 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         }
         for (id, item) in artists where item.library == libraryID {
             log(["op": "delete", "kind": "artist", "id": id, "reason": "access_revoked"])
+        }
+        if spokenInFeed {
+            for (id, item) in books where item.library == libraryID {
+                log(["op": "delete", "kind": "book", "id": id, "reason": "access_revoked"])
+            }
+            for (id, item) in episodes where item.library == libraryID {
+                log(["op": "delete", "kind": "episode", "id": id, "reason": "access_revoked"])
+            }
+            for (id, item) in shows where item.library == libraryID {
+                log(["op": "delete", "kind": "show", "id": id, "reason": "access_revoked"])
+            }
         }
         log(["op": "delete", "kind": "library", "id": libraryID, "reason": "access_revoked"])
     }
@@ -315,8 +369,20 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         return PlaylistState(name: playlist["name"] as? String ?? "", revision: playlist["revision"] as? String ?? "", trackIDs: entries.compactMap { $0["track_id"] as? String })
     }
     func favouriteRefs() -> [String] { ensureSeeded(); return favourites.map { "\($0.kind):\($0.id)" } }
+    /// Favourites an item from another device.
+    func addFavourite(kind: String, id: String) {
+        ensureSeeded()
+        if !favourites.contains(where: { $0.kind == kind && $0.id == id }) { favourites.append((kind, id, now)) }
+    }
     func isFollowing(_ showID: String) -> Bool { ensureSeeded(); return follows.contains(showID) }
     func confirmedDownloads() -> [String] { ensureSeeded(); return downloads.values.filter { $0.confirmed != nil }.map(\.itemID) }
+    /// Item ids (book tracks, album or playlist tracks) of every confirmed file.
+    func confirmedFiles() -> Set<String> {
+        ensureSeeded()
+        return Set(downloads.values.flatMap { job in job.files.filter { job.confirmedFiles.contains($0.fileID) }.map(\.itemID) })
+    }
+    /// `kind:item` of each download request still on the server.
+    func downloadRequests() -> [String] { ensureSeeded(); return downloads.values.map { "\($0.kind):\($0.itemID)" }.sorted() }
     func downloadCount() -> Int { ensureSeeded(); return downloads.count }
     func audioBytes(_ id: String) -> Data? { ensureSeeded(); return audio[id] }
 
@@ -325,6 +391,14 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         ensureSeeded()
         guard let track = bookTracks(bookID).first(where: { $0["id"] as? String == trackID }) else { return }
         bookProgress[bookID] = ["track_id": trackID, "position_ms": positionMs, "media_revision": track["media_revision"] ?? "", "completed": false, "revision": nextRevision(), "updated_at": timestamp()]
+        if let state = bookProgressState(bookID) { spokenChange(kind: "book_progress", id: bookID, item: state) }
+    }
+
+    /// Follows a show as another device would.
+    func follow(_ showID: String) {
+        ensureSeeded()
+        follows.insert(showID)
+        if let show = shows[showID] { spokenChange(kind: "show", id: showID, item: showJSON(show.json)) }
     }
 
     /// Creates a playlist as another device would.
@@ -342,6 +416,15 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         ensureSeeded()
         guard var playlist = playlists[id] else { return }
         playlist["name"] = name
+        playlist["revision"] = nextRevision()
+        playlists[id] = playlist
+    }
+
+    /// Replaces a playlist's tracks as another device would (new revision).
+    func setPlaylistTracks(_ id: String, _ trackIDs: [String]) {
+        ensureSeeded()
+        guard var playlist = playlists[id] else { return }
+        playlist["entries"] = trackIDs.map(entry)
         playlist["revision"] = nextRevision()
         playlists[id] = playlist
     }
@@ -522,16 +605,19 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             if let read = object["read"] as? Bool { state.read = read }
             if let completed = object["completed"] as? Bool { state.completed = completed }
             episodeState[id] = state
+            if let episode = episodes[id] { spokenChange(kind: "episode", id: id, item: episodeJSON(episode.json)) }
             return Reply(status: 204)
         }
         if method == .put, let captures = Self.match(route, ["me", "follows", "*"]) {
             let id = captures[0]
             follows.insert(id)
+            if let show = shows[id] { spokenChange(kind: "show", id: id, item: showJSON(show.json)) }
             return Reply(status: 204)
         }
         if method == .delete, let captures = Self.match(route, ["me", "follows", "*"]) {
             let id = captures[0]
             follows.remove(id)
+            if let show = shows[id] { spokenChange(kind: "show", id: id, item: showJSON(show.json)) }
             return Reply(status: 204)
         }
         if method == .get, Self.match(route, ["me", "favourites"]) != nil {
@@ -594,7 +680,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             guard playlists[id] != nil else { return problemReply(404, "not_found") }
             return playlistReply(id)
         }
-        if let captures = (method == .put ? Self.match(route, ["me", "playlists", "*"]) : nil) ?? (method == .delete ? Self.match(route, ["me", "playlists", "*"]) : nil) ?? (method == .post ? Self.match(route, ["me", "playlists", "*", "items"]) : nil) ?? (method == .post ? Self.match(route, ["me", "playlists", "*", "items", "remove"]) : nil) ?? (method == .put ? Self.match(route, ["me", "playlists", "*", "items", "order"]) : nil) {
+        if let captures = (method == .put ? Self.match(route, ["me", "playlists", "*"]) : nil) ?? (method == .delete ? Self.match(route, ["me", "playlists", "*"]) : nil) ?? (method == .post ? Self.match(route, ["me", "playlists", "*", "items"]) : nil) ?? (method == .post ? Self.match(route, ["me", "playlists", "*", "items", "remove"]) : nil) ?? (method == .post ? Self.match(route, ["me", "playlists", "*", "items", "move"]) : nil) ?? (method == .put ? Self.match(route, ["me", "playlists", "*", "items", "order"]) : nil) {
             let id = captures[0]
             return editPlaylist(method, route, id: id, object, headers)
         }
@@ -652,6 +738,10 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             "grants": grants,
             "limits": ["max_request_body_bytes": 16_384, "requests_per_minute": 600, "streams_per_device": 4],
             "offline_policy": ["max_offline_days": 30],
+            "transcoding": [
+                "lossy_codec": "opus-mp4", "lossless_codec": "flac-mp4", "live_streaming": true,
+                "profiles": ["music": ["original", "flac", "320", "160", "96", "24"], "podcast": ["original", "64", "32", "24"], "audiobook": ["original", "64", "32", "24"]],
+            ],
             "role": "listener",
         ])
     }
@@ -699,7 +789,30 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         add("artist", artists)
         add("album", albums)
         add("music_track", tracks)
+        if spokenInFeed {
+            add("book", books)
+            for (id, item) in shows.sorted(by: { $0.key < $1.key }) where visible(item) {
+                result.append(["op": "upsert", "kind": "show", "id": id, "reason": "access_granted", "item": ["kind": "show", "show": showJSON(item.json)]])
+            }
+            for (id, item) in episodes.sorted(by: { $0.key < $1.key }) where visible(item) {
+                result.append(["op": "upsert", "kind": "episode", "id": id, "reason": "access_granted", "item": ["kind": "episode", "episode": episodeJSON(item.json)]])
+            }
+            for id in bookProgress.keys.sorted() {
+                guard let book = books[id], visible(book), let state = bookProgressState(id) else { continue }
+                result.append(["op": "upsert", "kind": "book_progress", "id": id, "reason": "changed", "item": ["kind": "book_progress", "book_progress": state]])
+            }
+            for id in episodeProgress.keys.sorted() {
+                guard let episode = episodes[id], visible(episode), let state = episodeProgressState(id) else { continue }
+                result.append(["op": "upsert", "kind": "episode_progress", "id": id, "reason": "changed", "item": ["kind": "episode_progress", "episode_progress": state]])
+            }
+        }
         return result
+    }
+
+    private func showJSON(_ base: JSON) -> JSON {
+        var json = base
+        json["followed"] = follows.contains(json["id"] as? String ?? "")
+        return json
     }
 
     private func episodeJSON(_ base: JSON) -> JSON {
@@ -714,12 +827,12 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         var bookItems: [JSON] = []
         for (id, progress) in bookProgress.sorted(by: { $0.key < $1.key }) {
             guard let book = books[id], visible(book) else { continue }
-            bookItems.append(["book_id": id, "available": true, "chapter": "", "position": progress.filter { $0.key != "updated_at" }])
+            bookItems.append(["book_id": id, "title": book.json["title"] ?? "", "available": true, "chapter": "", "position": progress.filter { $0.key != "updated_at" }])
         }
         var episodeItems: [JSON] = []
         for (id, progress) in episodeProgress.sorted(by: { $0.key < $1.key }) {
             guard let episode = episodes[id], visible(episode) else { continue }
-            episodeItems.append(["episode_id": id, "show_id": Self.showID, "available": true, "position": progress.filter { $0.key != "updated_at" }])
+            episodeItems.append(["episode_id": id, "show_id": Self.showID, "title": episode.json["title"] ?? "", "available": true, "position": progress.filter { $0.key != "updated_at" }])
         }
         return json(["books": bookItems, "episodes": episodeItems])
     }
@@ -739,6 +852,12 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
     private func search(_ q: String) -> Reply {
         let needle = q.lowercased()
         var results: [JSON] = []
+        for item in artists.values.filter(visible) where (item.json["name"] as? String ?? "").lowercased().contains(needle) {
+            results.append(["kind": "artist", "artist": item.json])
+        }
+        for item in albums.values.filter(visible) where (item.json["title"] as? String ?? "").lowercased().contains(needle) {
+            results.append(["kind": "album", "album": item.json])
+        }
         for item in tracks.values.filter(visible) where (item.json["title"] as? String ?? "").lowercased().contains(needle) {
             results.append(["kind": "music_track", "track": item.json])
         }
@@ -787,6 +906,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         let revision = nextRevision()
         let saved: JSON = ["track_id": trackID, "position_ms": position, "media_revision": track["media_revision"] ?? "", "completed": object["completed"] as? Bool ?? false, "revision": revision]
         bookProgress[id] = saved.merging(["updated_at": timestamp()]) { a, _ in a }
+        if let state = bookProgressState(id) { spokenChange(kind: "book_progress", id: id, item: state) }
         return json(saved, etag: revision)
     }
 
@@ -798,6 +918,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         let revision = nextRevision()
         let saved: JSON = ["edition_id": edition, "position_ms": position, "completed": object["completed"] as? Bool ?? false, "revision": revision]
         episodeProgress[id] = saved.merging(["updated_at": timestamp()]) { a, _ in a }
+        if let state = episodeProgressState(id) { spokenChange(kind: "episode_progress", id: id, item: state) }
         return json(saved, etag: revision)
     }
 
@@ -848,6 +969,16 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             } else {
                 entries += added
             }
+        case (.post, 5) where route.last == "move":
+            let moving = object["entry_id"] as? String ?? ""
+            let anchor = (object["before"] ?? object["after"]) as? String ?? ""
+            guard (object["before"] == nil) != (object["after"] == nil), moving != anchor,
+                  let from = entries.firstIndex(where: { $0["entry_id"] as? String == moving }),
+                  entries.contains(where: { $0["entry_id"] as? String == anchor })
+            else { return problemReply(409, "playlist_entry_missing") }
+            let moved = entries.remove(at: from)
+            let to = entries.firstIndex { $0["entry_id"] as? String == anchor }!
+            entries.insert(moved, at: object["before"] != nil ? to : to + 1)
         case (.post, 5):
             let remove = Set(object["entry_ids"] as? [String] ?? [])
             entries.removeAll { remove.contains($0["entry_id"] as? String ?? "") }
@@ -898,7 +1029,8 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         guard let item = episodes[id], visible(item) else { return problemReply(404, "not_found") }
         let url = "/v1/episodes/\(id)/audio"
         return encoded(Schemas.EpisodeRepresentations(
-            episodeId: id, editionId: item.json["edition_id"] as? String ?? "",
+            episodeId: id, editionId: .init(value1: item.json["edition_id"] as? String ?? ""),
+            mediaRevision: .init(value1: Self.sha256(Data((item.json["edition_id"] as? String ?? id).utf8))),
             representations: ["original", "64", "32"].map { representation($0, id, url: url, spoken: true) }
         ))
     }
@@ -936,6 +1068,16 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             case "book":
                 guard let book = books[id], visible(book) else { return problemReply(404, "not_found") }
                 files = bookTracks(id).map { (nextID(), $0["id"] as? String ?? "", "book_track", $0["media_revision"] as? String ?? "") }
+            case "album":
+                let members = tracks.filter { visible($0.value) && (($0.value.json["album"] as? JSON)?["id"] as? String) == id }
+                    .sorted { ($0.value.json["track_number"] as? Int ?? 0) < ($1.value.json["track_number"] as? Int ?? 0) }
+                guard !members.isEmpty else { return problemReply(404, "not_found") }
+                files = members.map { (nextID(), $0.key, "music_track", $0.value.json["audio_version"] as? String ?? "") }
+            case "playlist":
+                // A snapshot of the playlist as it is now.
+                guard let playlist = playlists[id] else { return problemReply(404, "not_found") }
+                let trackIDs = (playlist["entries"] as? [JSON] ?? []).compactMap { $0["track_id"] as? String }
+                files = trackIDs.compactMap { trackID in tracks[trackID].map { (nextID(), trackID, "music_track", $0.json["audio_version"] as? String ?? "") } }
             default:
                 return problemReply(422, "unsupported_kind")
             }
@@ -962,17 +1104,19 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         let state = fileState(job)
         let files = job.files.enumerated().map { index, file -> Schemas.DownloadFile in
             let bytes = audio[file.itemID] ?? Data()
-            let ready = state == .ready
+            let failed = failedFiles.contains(file.itemID)
+            let ready = state == .ready && !failed
             return Schemas.DownloadFile(
                 fileId: file.fileID,
                 kind: Schemas.DownloadFile.KindPayload(rawValue: file.kind) ?? .musicTrack,
                 itemId: file.itemID, mediaVersion: file.mediaVersion, ordinal: index,
                 profile: Schemas.Profile(rawValue: job.profile) ?? .original,
-                codec: "mp3", container: "mp3", mimeType: "audio/mpeg", bitrateKbps: 128, state: state,
+                codec: "mp3", container: "mp3", mimeType: "audio/mpeg", bitrateKbps: 128, state: failed ? .failed : state,
                 estimatedBytes: Int64(bytes.count), bytes: ready ? Int64(bytes.count) : nil,
                 sha256: ready ? Self.sha256(bytes) : nil,
                 url: "/v1/me/downloads/\(job.id)/files/\(file.fileID)",
-                confirmedAt: job.confirmed
+                confirmedAt: job.confirmedFiles.contains(file.fileID) ? job.confirmed : nil,
+                failureCode: failed ? "transcode_failed" : nil
             )
         }
         return Schemas.Download(
@@ -1011,6 +1155,9 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             else { return problemReply(409, "sha256_mismatch") }
         }
         job.confirmed = now
+        for confirmation in confirmations {
+            if let fileID = confirmation["file_id"] as? String { job.confirmedFiles.insert(fileID) }
+        }
         job.revision = nextRevision()
         downloads[id] = job
         return encoded(download(job), etag: job.revision)

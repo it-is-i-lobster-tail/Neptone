@@ -102,6 +102,11 @@ final class AVPlaybackEngine: PlaybackEngine {
         currentIsLive = false
         loadGeneration += 1
 
+        if case .unavailable(let reason) = item.source {
+            currentAVItem = nil
+            fail(item.ref, reason)
+            return
+        }
         if case .remote(let ref, let profile) = item.source, let streams {
             currentAVItem = nil
             setStatus(.loading)
@@ -267,6 +272,8 @@ final class AVPlaybackEngine: PlaybackEngine {
             let loader = ResourceLoader(source: encryptedFileSource(url))
             avItem = AVPlayerItem(asset: loader.makeAsset(identifier: url.lastPathComponent))
             loaders[ObjectIdentifier(avItem)] = loader
+        case .unavailable:
+            return nil
         }
         observe(avItem, for: item)
         return avItem

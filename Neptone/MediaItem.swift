@@ -23,6 +23,15 @@ enum MediaKind: String, CaseIterable, Identifiable {
         }
     }
 
+    /// "song", "episode", "book".
+    var itemNoun: String {
+        switch self {
+        case .music: "song"
+        case .podcasts: "episode"
+        case .audiobooks: "book"
+        }
+    }
+
     /// Spoken audio gets pitch-corrected speed control, skip intervals and chapter navigation.
     var isSpokenAudio: Bool { self != .music }
 }
@@ -47,8 +56,25 @@ struct MediaItem: Identifiable, Hashable {
     var releaseOrder: Int = 0
     var isNew: Bool = false
     var audioVersion: AudioVersion = ""
+    /// A book's files, in order, on the book's timeline. A book with more than one plays as
+    /// a sequence of tracks with one continuous position.
+    var tracks: [BookTrack] = []
+    /// Music only: the server ids behind `collectionTitle` and `creator`.
+    var albumID: String?
+    var artistID: String?
 
     var ref: MediaRef { MediaRef(kind, id) }
+
+    /// Plays (and downloads) as several files.
+    var isMultiTrack: Bool { kind == .audiobooks && tracks.count > 1 }
+
+    /// The track holding a book position, and the offset into it.
+    func trackPosition(at position: TimeInterval) -> (index: Int, offset: TimeInterval)? {
+        guard isMultiTrack else { return nil }
+        let index = tracks.lastIndex { $0.start <= position + 0.000_5 } ?? 0
+        let track = tracks[index]
+        return (index, min(max(0, position - track.start), track.duration))
+    }
 }
 
 extension MediaItem {
@@ -66,7 +92,9 @@ extension MediaItem {
             collectionTitle: track.albumTitle,
             number: track.trackNumber,
             releaseOrder: track.releaseOrder,
-            audioVersion: track.audioVersion
+            audioVersion: track.audioVersion,
+            albumID: track.albumID,
+            artistID: track.artistID
         )
     }
 
@@ -103,7 +131,8 @@ extension MediaItem {
             number: book.series?.position ?? 0,
             releaseOrder: book.releaseOrder,
             isNew: book.isNew,
-            audioVersion: book.audioVersion
+            audioVersion: book.audioVersion,
+            tracks: book.tracks
         )
     }
 }
@@ -112,6 +141,8 @@ struct MusicPlaylist: Identifiable, Hashable {
     let id: String
     let title: String
     var items: [MediaItem]
+    /// The server revision: a playlist download is a snapshot of one revision.
+    var revision: Revision? = nil
 }
 
 func formatTime(_ value: TimeInterval) -> String {

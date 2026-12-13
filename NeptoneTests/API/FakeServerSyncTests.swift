@@ -52,7 +52,7 @@ struct FakeServerSyncTests {
             (try Track.fetchCount(db), try Album.fetchCount(db), try Artist.fetchCount(db), try Book.fetchCount(db), try Show.fetchCount(db), try Episode.fetchCount(db))
         }
         #expect(counts.0 == 3 && counts.1 == 1 && counts.2 == 1)
-        #expect(counts.3 == 2 && counts.4 == 1 && counts.5 == 2)
+        #expect(counts.3 == 3 && counts.4 == 1 && counts.5 == 2)
         let book = try #require(try await rig.read { db in try Book.fetchOne(db, key: FakeNeptoneServer.bookID) })
         #expect(book.chapters.map(\.title) == ["Chapter One", "Chapter Two"])
         #expect(book.tracks.map(\.id) == [FakeNeptoneServer.bookTrackID])
@@ -91,7 +91,7 @@ struct FakeServerSyncTests {
         #expect(!rig.log.contains { $0.hasPrefix("deleted") })
         let (title, books) = try await rig.read { db in (try Track.fetchOne(db, key: FakeNeptoneServer.trackIDs[1])?.title, try Book.fetchCount(db)) }
         #expect(title == "After Expiry")
-        #expect(books == 2)
+        #expect(books == 3)
     }
 
     @Test func revokedGrantsRemoveItemsAndReportThem() async throws {

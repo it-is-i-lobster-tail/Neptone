@@ -159,12 +159,33 @@ struct StoreListeningStateRepository: ListeningStateRepository {
         }
     }
 
+    func collectionFavorites() async throws -> Set<CollectionFavorite> {
+        try await database.writer.read { db in Set(try CollectionFavoriteRecord.fetchAll(db).map(\.favorite)) }
+    }
+
+    func setFavorite(_ favorite: CollectionFavorite, _ isFavorite: Bool) async throws {
+        let now = clock.now()
+        try await database.writer.write { db in
+            if isFavorite {
+                try CollectionFavoriteRecord(collection: favorite.collection, itemID: favorite.id, createdAt: now).save(db)
+            } else {
+                _ = try CollectionFavoriteRecord.deleteOne(db, key: ["collection": favorite.collection.rawValue, "itemID": favorite.id])
+            }
+            try OutboxEntry.enqueue(.setCollectionFavorite(collection: favorite.collection, id: favorite.id, isFavorite: isFavorite), in: db, now: now)
+        }
+    }
+
     func progressConflicts() async throws -> [ProgressConflict] {
         try await database.writer.read { db in
             try OutboxEntry.filter(Column("state") == OutboxState.conflicted.rawValue)
                 .order(Column("sequence"))
                 .fetchAll(db)
                 .compactMap(ProgressConflict.init)
+                .map { conflict in
+                    var conflict = conflict
+                    conflict.localUpdatedAt = try ProgressRecord.fetchOne(db, key: ["kind": conflict.ref.kind.rawValue, "itemID": conflict.ref.id])?.updatedAt
+                    return conflict
+                }
         }
     }
 
@@ -199,7 +220,7 @@ struct StoreListeningStateRepository: ListeningStateRepository {
     }
 
     func changes() -> AsyncStream<Void> {
-        database.changes(tracking: ["progress", "favorite", "outbox"])
+        database.changes(tracking: ["progress", "favorite", "collectionFavorite", "outbox"])
     }
 }
 

@@ -44,6 +44,9 @@ protocol ListeningStateRepository: Sendable {
     func saveQueue(_ refs: [MediaRef]) async throws
     func favorites() async throws -> Set<MediaRef>
     func setFavorite(_ ref: MediaRef, _ isFavorite: Bool) async throws
+    /// Favourite albums and artists (kept locally and synced like item favourites).
+    func collectionFavorites() async throws -> Set<CollectionFavorite>
+    func setFavorite(_ favorite: CollectionFavorite, _ isFavorite: Bool) async throws
     /// Server conflicts awaiting the listener's choice.
     func progressConflicts() async throws -> [ProgressConflict]
     func resolveConflict(_ conflict: ProgressConflict, keeping choice: ProgressConflict.Choice) async throws
@@ -61,6 +64,8 @@ struct ProgressConflict: Hashable, Sendable, Identifiable {
     var serverIsFinished: Bool
     var serverRevision: Revision
     var outboxID: UUID
+    /// When this device saved its position.
+    var localUpdatedAt: Date?
 
     var id: MediaRef { ref }
 }
@@ -91,4 +96,14 @@ protocol DownloadsRepository: Sendable {
     func settings() async -> DownloadSettings
     func updateSettings(_ settings: DownloadSettings) async
     func offlineAvailability() async -> OfflineAvailability
+    /// Several items at once (an album or playlist).
+    func enqueue(_ requests: [DownloadRequest]) async
+    /// Erases every download (Settings → Storage → Remove All Downloads).
+    func removeAll() async
+}
+
+extension DownloadsRepository {
+    func enqueue(_ requests: [DownloadRequest]) async {
+        for request in requests { try? await enqueue(request) }
+    }
 }

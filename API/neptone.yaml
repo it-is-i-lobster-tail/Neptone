@@ -87,8 +87,13 @@ paths:
         Served to listener and operator principals. `certificate` describes the
         certificate presented on this connection; `renew_after` is half-way
         through its lifetime. `features` lists the enabled modules (`audiobook`,
-        `podcast`, `music`, `enrollment`) plus `certificate_renewal` when an
-        issuing intermediate is loaded and the caller is a listener.
+        `podcast`, `music`, `downloads`, `enrollment`) plus `certificate_renewal`
+        when an issuing intermediate is loaded and the caller is a listener,
+        `transcoding` when the server can transcode, and `live_transcoding`
+        when uncached profiles and `?t=` stream while encoding. `transcoding`
+        reports the configured codecs and the profile ladder of each media
+        kind (null when only originals are served); each item's
+        `.../representations` stays authoritative for what it offers.
       x-neptone-status: implemented
       responses:
         '200':
@@ -169,7 +174,7 @@ paths:
         bookmarks of each kind.
       x-neptone-status: implemented
       parameters:
-        - {$ref: '#/components/parameters/IdempotencyKeyPlanned'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
         required: true
         content:
@@ -187,11 +192,11 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
           description: Media changed, edition unavailable or bookmark limit reached
-          x-neptone-error-codes: [media_revision_changed, episode_edition_unavailable, bookmark_limit]
+          x-neptone-error-codes: [media_revision_changed, episode_edition_unavailable, bookmark_limit, idempotency_in_progress]
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
-        '422': {$ref: '#/components/responses/IdempotencyKeyReusedPlanned'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
   /me/bookmarks/{id}:
@@ -203,14 +208,15 @@ paths:
       summary: Delete an audiobook or episode bookmark
       x-neptone-status: implemented
       parameters:
-        - {$ref: '#/components/parameters/IdempotencyKeyPlanned'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
       responses:
         '204': {description: Deleted}
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/ForbiddenWrite'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '422': {$ref: '#/components/responses/IdempotencyKeyReusedPlanned'}
+        '409': {$ref: '#/components/responses/IdempotencyInProgress'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
   /me/favourites:
@@ -519,7 +525,8 @@ paths:
         can see. Responses are immutable: `Cache-Control: private,
         max-age=31536000, immutable` and a strong `ETag` of
         `"<hash>-<size>"`. The server stores JPEG renditions at fixed sizes
-        only (no original).
+        only (no original). Renditions are always sent whole: `Range` and
+        `If-Range` are ignored (never `206` or `416`).
       x-neptone-status: implemented
       parameters:
         - {name: size, in: query, description: Longest edge in pixels (default 1200). Never upscaled., schema: {type: integer, enum: [96, 300, 600, 1200], default: 1200}}
@@ -593,7 +600,8 @@ paths:
       operationId: listBookRepresentations
       tags: [audiobooks]
       summary: List the original and transcoded representations of every track of a book
-      x-neptone-status: planned
+      description: Unavailable tracks are left out. `totals` sums, per profile, exact bytes of ready representations and estimates of the rest.
+      x-neptone-status: implemented
       responses:
         '200':
           description: Per-track representations and per-profile totals
@@ -604,6 +612,12 @@ paths:
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: The media is unavailable or changed on disk while it was analysed
+          x-neptone-error-codes: [media_unavailable, media_revision_changed]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
   /tracks/{id}/audio:
@@ -617,10 +631,15 @@ paths:
         Without `profile` (or with `profile=original`) the verified original
         file is served with `Accept-Ranges: bytes`, a known length and a strong
         `ETag` equal to the quoted SHA-256 (`media_revision`). One byte range
-        per request. See the conventions document for transcoded profiles.
+        per request.
+        `?profile=` selects a transcoded representation and `?t=` starts a live
+        transcode at a time offset; see "Transcoded profiles" in the
+        conventions document for the cached/streaming responses, headers and
+        trailer.
       x-neptone-status: implemented
       parameters:
-        - {$ref: '#/components/parameters/ProfilePlanned'}
+        - {$ref: '#/components/parameters/Profile'}
+        - {$ref: '#/components/parameters/StartTime'}
         - {$ref: '#/components/parameters/Range'}
         - {$ref: '#/components/parameters/IfRange'}
         - {$ref: '#/components/parameters/IfNoneMatch'}
@@ -629,13 +648,15 @@ paths:
         '200': {$ref: '#/components/responses/AudioFull'}
         '206': {$ref: '#/components/responses/AudioPartial'}
         '304': {$ref: '#/components/responses/AudioNotModified'}
-        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '400': {$ref: '#/components/responses/AudioInvalidRequest'}
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Media unavailable or changed on disk, or (planned) profile not offered / not ready
+          description: Media unavailable or changed on disk, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
           x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready]
+          headers:
+            Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -649,7 +670,8 @@ paths:
       summary: Audiobook track headers without a body
       x-neptone-status: implemented
       parameters:
-        - {$ref: '#/components/parameters/ProfilePlanned'}
+        - {$ref: '#/components/parameters/Profile'}
+        - {$ref: '#/components/parameters/StartTime'}
         - {$ref: '#/components/parameters/Range'}
         - {$ref: '#/components/parameters/IfRange'}
         - {$ref: '#/components/parameters/IfNoneMatch'}
@@ -658,13 +680,15 @@ paths:
         '200': {$ref: '#/components/responses/AudioFullHead'}
         '206': {$ref: '#/components/responses/AudioPartialHead'}
         '304': {$ref: '#/components/responses/AudioNotModified'}
-        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '400': {$ref: '#/components/responses/AudioInvalidRequest'}
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Media unavailable or changed on disk, or (planned) profile not offered / not ready
+          description: Media unavailable or changed on disk, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
           x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready]
+          headers:
+            Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -707,7 +731,7 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/IfMatchRevision'}
         - {$ref: '#/components/parameters/IfNoneMatchCreate'}
-        - {$ref: '#/components/parameters/IdempotencyKeyPlanned'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
         required: true
         content:
@@ -727,12 +751,12 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
           description: The track is unavailable or its media revision changed
-          x-neptone-error-codes: [media_revision_changed]
+          x-neptone-error-codes: [media_revision_changed, idempotency_in_progress]
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
         '412': {$ref: '#/components/responses/StaleRevision'}
-        '422': {$ref: '#/components/responses/IdempotencyKeyReusedPlanned'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
         '428': {$ref: '#/components/responses/PreconditionRequired'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -831,7 +855,10 @@ paths:
       operationId: listEpisodeRepresentations
       tags: [podcasts]
       summary: List the original and transcoded representations of an episode's current edition
-      x-neptone-status: planned
+      description: |
+        Ladder order, best first; `original` is always first and ready. A
+        source the encoder cannot read offers `original` only.
+      x-neptone-status: implemented
       responses:
         '200':
           description: Representations
@@ -843,8 +870,8 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: The episode has no available audio
-          x-neptone-error-codes: [episode_audio_unavailable]
+          description: The episode has no available audio, or it changed while it was analysed
+          x-neptone-error-codes: [episode_audio_unavailable, media_revision_changed]
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -860,11 +887,17 @@ paths:
       description: |
         Pass `edition` (from saved progress) to refuse silently switching to a
         different edition: a mismatch returns `409 edition_confirmation_required`.
-        `X-Neptone-Edition` names the edition served.
+        `X-Neptone-Edition` names the edition served (also on transcoded
+        profiles, which derive from it).
+        `?profile=` selects a transcoded representation and `?t=` starts a live
+        transcode at a time offset; see "Transcoded profiles" in the
+        conventions document for the cached/streaming responses, headers and
+        trailer.
       x-neptone-status: implemented
       parameters:
         - {$ref: '#/components/parameters/EditionQuery'}
-        - {$ref: '#/components/parameters/ProfilePlanned'}
+        - {$ref: '#/components/parameters/Profile'}
+        - {$ref: '#/components/parameters/StartTime'}
         - {$ref: '#/components/parameters/Range'}
         - {$ref: '#/components/parameters/IfRange'}
         - {$ref: '#/components/parameters/IfNoneMatch'}
@@ -873,13 +906,15 @@ paths:
         '200': {$ref: '#/components/responses/EpisodeAudioFull'}
         '206': {$ref: '#/components/responses/EpisodeAudioPartial'}
         '304': {$ref: '#/components/responses/AudioNotModified'}
-        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '400': {$ref: '#/components/responses/AudioInvalidRequest'}
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Audio unavailable, edition changed, or (planned) profile not offered / not ready
-          x-neptone-error-codes: [episode_audio_unavailable, edition_confirmation_required, profile_unavailable, representation_not_ready]
+          description: Audio unavailable, edition changed, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
+          x-neptone-error-codes: [episode_audio_unavailable, edition_confirmation_required, media_revision_changed, profile_unavailable, representation_not_ready]
+          headers:
+            Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -894,7 +929,8 @@ paths:
       x-neptone-status: implemented
       parameters:
         - {$ref: '#/components/parameters/EditionQuery'}
-        - {$ref: '#/components/parameters/ProfilePlanned'}
+        - {$ref: '#/components/parameters/Profile'}
+        - {$ref: '#/components/parameters/StartTime'}
         - {$ref: '#/components/parameters/Range'}
         - {$ref: '#/components/parameters/IfRange'}
         - {$ref: '#/components/parameters/IfNoneMatch'}
@@ -903,13 +939,15 @@ paths:
         '200': {$ref: '#/components/responses/EpisodeAudioFullHead'}
         '206': {$ref: '#/components/responses/EpisodeAudioPartialHead'}
         '304': {$ref: '#/components/responses/AudioNotModified'}
-        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '400': {$ref: '#/components/responses/AudioInvalidRequest'}
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Audio unavailable, edition changed, or (planned) profile not offered / not ready
-          x-neptone-error-codes: [episode_audio_unavailable, edition_confirmation_required, profile_unavailable, representation_not_ready]
+          description: Audio unavailable, edition changed, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
+          x-neptone-error-codes: [episode_audio_unavailable, edition_confirmation_required, media_revision_changed, profile_unavailable, representation_not_ready]
+          headers:
+            Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -926,14 +964,15 @@ paths:
       summary: Follow a show (idempotent; the inbox starts after the latest current episode)
       x-neptone-status: implemented
       parameters:
-        - {$ref: '#/components/parameters/IdempotencyKeyPlanned'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
       responses:
         '204': {description: Follow exists}
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/ForbiddenWrite'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '422': {$ref: '#/components/responses/IdempotencyKeyReusedPlanned'}
+        '409': {$ref: '#/components/responses/IdempotencyInProgress'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
     delete:
@@ -942,14 +981,15 @@ paths:
       summary: Unfollow a show (idempotent; progress, pins and bookmarks remain)
       x-neptone-status: implemented
       parameters:
-        - {$ref: '#/components/parameters/IdempotencyKeyPlanned'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
       responses:
         '204': {description: Follow absent}
         '400': {$ref: '#/components/responses/InvalidRequest'}
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/ForbiddenWrite'}
         '404': {$ref: '#/components/responses/NotFound'}
-        '422': {$ref: '#/components/responses/IdempotencyKeyReusedPlanned'}
+        '409': {$ref: '#/components/responses/IdempotencyInProgress'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
   /me/inbox:
@@ -988,7 +1028,7 @@ paths:
       description: Setting `completed` also sets the completed flag on saved progress (and bumps its revision). At most 100 pinned episodes.
       x-neptone-status: implemented
       parameters:
-        - {$ref: '#/components/parameters/IdempotencyKeyPlanned'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
         required: true
         content:
@@ -1002,11 +1042,11 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
           description: Pin limit reached
-          x-neptone-error-codes: [pin_limit]
+          x-neptone-error-codes: [pin_limit, idempotency_in_progress]
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
-        '422': {$ref: '#/components/responses/IdempotencyKeyReusedPlanned'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
   /me/episodes/{id}/progress:
@@ -1043,7 +1083,7 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/IfMatchRevision'}
         - {$ref: '#/components/parameters/IfNoneMatchCreate'}
-        - {$ref: '#/components/parameters/IdempotencyKeyPlanned'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
         required: true
         content:
@@ -1063,12 +1103,12 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
           description: The edition is not current/available, or an edition change needs confirmation
-          x-neptone-error-codes: [episode_edition_unavailable, edition_confirmation_required]
+          x-neptone-error-codes: [episode_edition_unavailable, edition_confirmation_required, idempotency_in_progress]
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
         '412': {$ref: '#/components/responses/StaleRevision'}
-        '422': {$ref: '#/components/responses/IdempotencyKeyReusedPlanned'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
         '428': {$ref: '#/components/responses/PreconditionRequired'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -1099,7 +1139,7 @@ paths:
       parameters:
         - {$ref: '#/components/parameters/IfMatchRevision'}
         - {$ref: '#/components/parameters/IfNoneMatchCreate'}
-        - {$ref: '#/components/parameters/IdempotencyKeyPlanned'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
         required: true
         content:
@@ -1117,8 +1157,9 @@ paths:
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/ForbiddenWrite'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/IdempotencyInProgress'}
         '412': {$ref: '#/components/responses/StaleRevision'}
-        '422': {$ref: '#/components/responses/IdempotencyKeyReusedPlanned'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
         '428': {$ref: '#/components/responses/PreconditionRequired'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -1336,7 +1377,10 @@ paths:
       operationId: listMusicTrackRepresentations
       tags: [music]
       summary: List the original and transcoded representations of a music track
-      x-neptone-status: planned
+      description: |
+        Ladder order, best first; `original` is always first and ready. A
+        source the encoder cannot read offers `original` only.
+      x-neptone-status: implemented
       responses:
         '200':
           description: Representations
@@ -1347,6 +1391,12 @@ paths:
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: The media is unavailable or changed on disk while it was analysed
+          x-neptone-error-codes: [media_unavailable, media_revision_changed]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
   /music/tracks/{id}/audio:
@@ -1356,9 +1406,16 @@ paths:
       operationId: getMusicTrackAudio
       tags: [music]
       summary: Stream a music track in the original or a transcoded profile
+      description: |
+        `version` is checked before any profile is served.
+        `?profile=` selects a transcoded representation and `?t=` starts a live
+        transcode at a time offset; see "Transcoded profiles" in the
+        conventions document for the cached/streaming responses, headers and
+        trailer.
       x-neptone-status: implemented
       parameters:
         - {$ref: '#/components/parameters/Profile'}
+        - {$ref: '#/components/parameters/StartTime'}
         - {name: version, in: query, description: Expected `audio_version`; a mismatch returns `409 media_revision_changed` instead of different audio., schema: {$ref: '#/components/schemas/Sha256'}}
         - {$ref: '#/components/parameters/Range'}
         - {$ref: '#/components/parameters/IfRange'}
@@ -1368,12 +1425,12 @@ paths:
         '200': {$ref: '#/components/responses/MusicAudioFull'}
         '206': {$ref: '#/components/responses/MusicAudioPartial'}
         '304': {$ref: '#/components/responses/AudioNotModified'}
-        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '400': {$ref: '#/components/responses/AudioInvalidRequest'}
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Media unavailable or changed, profile not offered, or a mid-file range on a representation still being transcoded
+          description: Media unavailable or changed, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
           x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready]
           headers:
             Retry-After: {$ref: '#/components/headers/RetryAfter'}
@@ -1391,6 +1448,7 @@ paths:
       x-neptone-status: implemented
       parameters:
         - {$ref: '#/components/parameters/Profile'}
+        - {$ref: '#/components/parameters/StartTime'}
         - {name: version, in: query, schema: {$ref: '#/components/schemas/Sha256'}}
         - {$ref: '#/components/parameters/Range'}
         - {$ref: '#/components/parameters/IfRange'}
@@ -1400,13 +1458,15 @@ paths:
         '200': {$ref: '#/components/responses/AudioFullHead'}
         '206': {$ref: '#/components/responses/AudioPartialHead'}
         '304': {$ref: '#/components/responses/AudioNotModified'}
-        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '400': {$ref: '#/components/responses/AudioInvalidRequest'}
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Media unavailable or changed, profile not offered, or representation not ready
+          description: Media unavailable or changed, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
           x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready]
+          headers:
+            Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -1599,6 +1659,38 @@ paths:
         '428': {$ref: '#/components/responses/PreconditionRequired'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /me/playlists/{id}/items/move:
+    parameters:
+      - {$ref: '#/components/parameters/IdPath'}
+    post:
+      operationId: movePlaylistItem
+      tags: [music]
+      summary: Move one entry before or after another
+      description: >-
+        Reorders without sending the whole order: the entry moves to just
+        before or just after the anchor entry. Exactly one of `before` and
+        `after` is given, naming another entry of the same playlist.
+      x-neptone-status: implemented
+      parameters:
+        - {$ref: '#/components/parameters/IfMatchRevisionRequired'}
+        - {$ref: '#/components/parameters/IdempotencyKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlaylistItemMove'}
+      responses:
+        '200': {$ref: '#/components/responses/PlaylistChanged'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/DeviceRequired'}
+        '403': {$ref: '#/components/responses/ForbiddenWrite'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/PlaylistConflict'}
+        '412': {$ref: '#/components/responses/StaleRevision'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+        '428': {$ref: '#/components/responses/PreconditionRequired'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /me/playlists/{id}/items/order:
     parameters:
       - {$ref: '#/components/parameters/IdPath'}
@@ -1684,7 +1776,7 @@ paths:
       operationId: listDownloads
       tags: [downloads]
       summary: List downloads for the calling device (or all of the account's devices)
-      x-neptone-status: planned
+      x-neptone-status: implemented
       parameters:
         - {name: device, in: query, schema: {type: string, enum: [self, all], default: self}}
         - {name: state, in: query, schema: {$ref: '#/components/schemas/DownloadState'}}
@@ -1706,14 +1798,22 @@ paths:
       tags: [downloads]
       summary: Request offline downloads; each item expands to per-file entries
       description: |
-        One download is created per requested item for the calling device. An
-        existing non-failed download of the same item and profile on this device
-        is returned instead of a duplicate (its state may be any). Files of a
-        `playlist` download follow later playlist edits (added entries are
-        queued, removed ones become `stale`). A profile that the source cannot
-        offer (for example `flac` from a lossy source) is replaced per file by
-        the closest offered profile not above it; `files[].profile` carries the truth.
-      x-neptone-status: planned
+        One download is created per requested item for the calling device, in
+        request order. An existing download of the same item and profile on
+        this device that is neither `failed` nor `stale` is returned instead
+        of a duplicate. `album` downloads hold the album's available tracks in
+        disc/number order; `playlist` downloads are a **snapshot** of the
+        caller's playlist at request time (available, granted tracks; a track
+        listed twice is held once): later playlist edits do not change the
+        download, so the app re-requests (after deleting the old download)
+        when the playlist changes. A profile that a file cannot offer (for
+        example `flac` from a lossy source, or `320` from a 128 kbps MP3) is
+        replaced per file by the closest offered profile below it, down to
+        `original`; `files[].profile`, `codec` and `container` carry the
+        truth. Transcodes start at once; follow progress with
+        `GET /me/downloads/{id}` (long poll). Idempotent replay as in the
+        conventions document: 2xx and most 4xx responses are stored.
+      x-neptone-status: implemented
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
@@ -1732,8 +1832,14 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenWrite'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Device download quota reached
-          x-neptone-error-codes: [download_limit, idempotency_in_progress]
+          description: Device download quota reached (500 per device), an item's media is unavailable, or an idempotent replay is in flight
+          x-neptone-error-codes: [download_limit, idempotency_in_progress, media_unavailable, media_revision_changed, episode_audio_unavailable]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '413':
+          description: An item expands to more than 1000 files
+          x-neptone-error-codes: [download_too_large]
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -1750,8 +1856,12 @@ paths:
       description: |
         Long poll: send `If-None-Match` with the last `ETag` and `wait` > 0.
         The server answers `200` as soon as the download's revision changes, or
-        `304` when `wait` seconds pass without a change.
-      x-neptone-status: planned
+        `304` when `wait` seconds pass without a change. A matching
+        `If-None-Match` without `wait` is `304` at once. Reading a download
+        reconciles it first: a changed source, a removed grant or a removed
+        item turns the affected files `stale` with `failure_code`
+        `media_revision_changed`, `access_revoked` or `item_removed`.
+      x-neptone-status: implemented
       parameters:
         - {name: wait, in: query, description: Seconds to hold the request open for a change (needs `If-None-Match`), schema: {type: integer, minimum: 0, maximum: 30, default: 0}}
         - {$ref: '#/components/parameters/IfNoneMatch'}
@@ -1778,7 +1888,7 @@ paths:
       tags: [downloads]
       summary: Delete a download and release its server-side holding
       description: The device should delete its local files. Deleting an absent download returns `404`; a replay with the same `Idempotency-Key` returns `204`.
-      x-neptone-status: planned
+      x-neptone-status: implemented
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
       responses:
@@ -1798,7 +1908,8 @@ paths:
       operationId: confirmDownload
       tags: [downloads]
       summary: Report which files the device now holds (verified by SHA-256)
-      x-neptone-status: planned
+      description: Every listed file must be ready and match its `sha256`. Confirming releases the server's cache pin on the file; unknown file ids are `404`.
+      x-neptone-status: implemented
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
@@ -1835,7 +1946,14 @@ paths:
       operationId: getDownloadFile
       tags: [downloads]
       summary: Fetch a ready download file (ranged, known length, strong ETag = SHA-256)
-      x-neptone-status: planned
+      description: |
+        Always a complete file: `Accept-Ranges: bytes`, `Content-Length`,
+        `ETag` = quoted `sha256`, `If-Range`, plus `X-Neptone-Profile`,
+        `X-Neptone-Representation-State: cached` and
+        `X-Neptone-Media-Revision`. A ready file whose cache entry was evicted
+        before the device confirmed it is rebuilt: the request answers
+        `409 download_not_ready` and the download goes back to `transcoding`.
+      x-neptone-status: implemented
       parameters:
         - {$ref: '#/components/parameters/Range'}
         - {$ref: '#/components/parameters/IfRange'}
@@ -1850,8 +1968,10 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: The file is not ready, failed, or stale
-          x-neptone-error-codes: [download_not_ready, media_revision_changed]
+          description: The file is not ready (`download_not_ready`, with `Retry-After`), or stale or unavailable
+          x-neptone-error-codes: [download_not_ready, media_revision_changed, media_unavailable, episode_audio_unavailable]
+          headers:
+            Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -1863,7 +1983,7 @@ paths:
       operationId: headDownloadFile
       tags: [downloads]
       summary: Download file headers without a body
-      x-neptone-status: planned
+      x-neptone-status: implemented
       parameters:
         - {$ref: '#/components/parameters/Range'}
         - {$ref: '#/components/parameters/IfRange'}
@@ -1878,8 +1998,10 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: The file is not ready, failed, or stale
-          x-neptone-error-codes: [download_not_ready, media_revision_changed]
+          description: The file is not ready (`download_not_ready`, with `Retry-After`), or stale or unavailable
+          x-neptone-error-codes: [download_not_ready, media_revision_changed, media_unavailable, episode_audio_unavailable]
+          headers:
+            Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -2128,8 +2250,12 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenOperatorWrite'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Would disable the last enabled operator account
-          x-neptone-error-codes: [last_operator]
+          description: |
+            `self_lockout`: the caller would disable its own account.
+            `last_operator`: no other enabled operator account with an active,
+            non-console operator device would remain (the admin console does
+            not count: it cannot recover a locked-out server).
+          x-neptone-error-codes: [last_operator, self_lockout]
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -2227,8 +2353,11 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenOperatorWrite'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Would revoke the last active operator device
-          x-neptone-error-codes: [last_operator]
+          description: |
+            `self_lockout`: the caller would revoke the device it is
+            authenticating with. `last_operator`: the target is the last
+            active, non-console operator device of an enabled account.
+          x-neptone-error-codes: [last_operator, self_lockout]
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -2425,7 +2554,8 @@ paths:
       operationId: getTranscodes
       tags: [admin]
       summary: Transcode workers, queue, cache use and recent failures
-      x-neptone-status: planned
+      description: Jobs are running ones first, then queued (oldest first), then the last 500 finished (newest first). `next_cursor` is an opaque offset.
+      x-neptone-status: implemented
       parameters:
         - {name: state, in: query, schema: {$ref: '#/components/schemas/TranscodeJobState'}}
         - {$ref: '#/components/parameters/Cursor'}
@@ -2446,7 +2576,7 @@ paths:
       operationId: listAdminDownloads
       tags: [admin]
       summary: Downloads across all accounts and devices
-      x-neptone-status: planned
+      x-neptone-status: implemented
       parameters:
         - {name: account, in: query, schema: {$ref: '#/components/schemas/AccountId'}}
         - {name: device, in: query, schema: {$ref: '#/components/schemas/OpaqueId'}}
@@ -2469,9 +2599,17 @@ paths:
       operationId: listAudit
       tags: [admin]
       summary: Search the audit log, newest first
-      x-neptone-status: planned
+      description: |
+        Entries are ordered by time, then id, newest first. `q` matches a
+        case-insensitive substring of `actor`, `operation` or `target`, or
+        equals `console_session`. Case-insensitivity is Unicode simple
+        lower-casing (not full case folding, no normalisation). Control
+        characters are refused. Unknown, repeated or malformed parameters
+        (including malformed percent-escapes) and a cursor not issued by this
+        route are `400 invalid_request`.
+      x-neptone-status: implemented
       parameters:
-        - {name: q, in: query, description: 'Substring match on actor, operation or target', schema: {type: string, maxLength: 200}}
+        - {name: q, in: query, description: 'Substring match on actor, operation or target, or an exact console session tag', schema: {type: string, maxLength: 200}}
         - {$ref: '#/components/parameters/Cursor'}
         - {$ref: '#/components/parameters/Limit'}
       responses:
@@ -2618,6 +2756,8 @@ paths:
       tags: [admin]
       summary: Make an available edition current without changing saved positions
       x-neptone-status: implemented
+      parameters:
+        - {$ref: '#/components/parameters/IdempotencyKey'}
       requestBody:
         required: true
         content:
@@ -2633,6 +2773,8 @@ paths:
         '401': {$ref: '#/components/responses/DeviceRequired'}
         '403': {$ref: '#/components/responses/ForbiddenOperatorWrite'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/IdempotencyInProgress'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
 components:
@@ -2697,12 +2839,16 @@ components:
       in: query
       description: Representation to serve; `original` when omitted. Must be one of the item's offered profiles.
       schema: {$ref: '#/components/schemas/Profile'}
-    ProfilePlanned:
-      name: profile
+    StartTime:
+      name: t
       in: query
-      description: 'Planned: representation to serve; `original` when omitted. The current server ignores this parameter and always serves the original, so check `X-Neptone-Profile` (absent means original).'
-      x-neptone-status: planned
-      schema: {$ref: '#/components/schemas/Profile'}
+      description: |
+        Start a live transcode at this source time in seconds (up to three
+        decimals). Only with a transcoded `profile`: with `original` (or a
+        passthrough) → `400 t_requires_transcode`; at or past the duration →
+        `400 start_out_of_range`. The response is always a live stream;
+        `X-Neptone-Start-Time` gives the actual start.
+      schema: {type: string, pattern: '^[0-9]{1,6}(\.[0-9]{1,3})?$', example: '1830.5'}
     EditionQuery:
       name: edition
       in: query
@@ -2754,12 +2900,6 @@ components:
         returns `422 idempotency_key_reused`; a concurrent duplicate returns
         `409 idempotency_in_progress`. See docs/api-conventions.md.
       schema: {$ref: '#/components/schemas/Uuid'}
-    IdempotencyKeyPlanned:
-      name: Idempotency-Key
-      in: header
-      description: 'Planned for this implemented operation: the current server ignores the header (it is accepted but not yet stored).'
-      x-neptone-status: planned
-      schema: {$ref: '#/components/schemas/Uuid'}
   headers:
     ETag:
       description: Strong validator
@@ -2799,13 +2939,26 @@ components:
       description: '`audio_version` of the music track served'
       schema: {$ref: '#/components/schemas/Sha256'}
     ServedProfile:
-      description: 'Planned: profile actually served. Absent from servers that predate transcoding, which always serve `original`.'
-      x-neptone-status: planned
+      description: Profile actually served. Absent from servers that predate transcoding, which always serve `original`.
       schema: {$ref: '#/components/schemas/Profile'}
     RepresentationState:
-      description: 'Planned: `cached` (a complete file: ranges, length, ETag) or `streaming` (a live transcode: chunked, no ETag, no ranges)'
-      x-neptone-status: planned
+      description: '`cached` (a complete file: ranges, length, ETag) or `streaming` (a live transcode: chunked, no ETag, no ranges, `Cache-Control: no-store`)'
       schema: {type: string, enum: [cached, streaming]}
+    RepresentationReady:
+      description: 'Live streams only: `true` when a complete cached file of this profile exists, so the client may switch to it with ranges'
+      schema: {type: string, enum: ['true', 'false']}
+    StartTimeServed:
+      description: 'Live streams only: source time in seconds (three decimals) of output position 0'
+      schema: {type: string, pattern: '^[0-9]+\.[0-9]{3}$'}
+    SourceDurationMs:
+      description: 'Transcoded profiles: duration of the source in milliseconds'
+      schema: {type: integer, format: int64, minimum: 0}
+    MediaRevisionServed:
+      description: 'Transcoded profiles and download files: SHA-256 of the source the bytes derive from'
+      schema: {$ref: '#/components/schemas/Sha256'}
+    TrailerFinal:
+      description: 'Live streams only: announces the trailer `X-Neptone-Representation-Final: ready|pending` (whether the complete file was cached when the stream ended)'
+      schema: {type: string, enum: [X-Neptone-Representation-Final]}
     RetryAfter:
       description: Seconds to wait before retrying
       schema: {type: integer, minimum: 0}
@@ -2823,6 +2976,12 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Problem'}
           example: {code: invalid_request, request_id: 6f1c2a9e0b3d4c5e8a7f9b1d2c3e4f50}
+    AudioInvalidRequest:
+      description: Malformed request, `t` without a transcoded profile (`t_requires_transcode`), or `t` at or past the duration (`start_out_of_range`)
+      x-neptone-error-codes: [invalid_request, t_requires_transcode, start_out_of_range]
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Problem'}
     DeviceRequired:
       description: No verified client certificate
       x-neptone-error-codes: [device_required]
@@ -2886,7 +3045,7 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Problem'}
     StreamLimited:
-      description: Request rate, concurrent stream (4 per device, 64 total) or (planned) concurrent transcode limit reached
+      description: Request rate, concurrent stream (4 per device, 64 total) or transcoder limit (no live slot, the account's queue is full, or the transcoder is restarting; `transcode_limit`) reached
       x-neptone-error-codes: [request_limit, stream_limit, transcode_limit]
       headers:
         Retry-After: {$ref: '#/components/headers/RetryAfter'}
@@ -2905,13 +3064,6 @@ components:
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Problem'}
-    IdempotencyKeyReusedPlanned:
-      description: 'Planned: the `Idempotency-Key` was already used for a different request'
-      x-neptone-status: planned
-      x-neptone-error-codes: [idempotency_key_reused]
-      content:
-        application/json:
-          schema: {$ref: '#/components/schemas/Problem'}
     IdempotencyInProgress:
       description: A request with the same `Idempotency-Key` is still being processed
       x-neptone-error-codes: [idempotency_in_progress]
@@ -2921,8 +3073,8 @@ components:
         application/json:
           schema: {$ref: '#/components/schemas/Problem'}
     PlaylistConflict:
-      description: Limit reached, the order does not match the current entries, or an idempotent replay is in flight
-      x-neptone-error-codes: [playlist_item_limit, playlist_order_mismatch, idempotency_in_progress]
+      description: Limit reached, the order does not match the current entries, a moved or anchor entry is not in the playlist, or an idempotent replay is in flight
+      x-neptone-error-codes: [playlist_item_limit, playlist_order_mismatch, playlist_entry_missing, idempotency_in_progress]
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Problem'}
@@ -2935,9 +3087,10 @@ components:
           schema: {$ref: '#/components/schemas/Playlist'}
     RangeNotSatisfiable:
       description: |
-        Multiple ranges (`single_range_only`), or a malformed range or one
-        starting beyond the end of a non-empty file (`range_not_satisfiable`,
-        with `Content-Range: bytes */length`).
+        Multiple ranges (`single_range_only`), or a malformed range, one
+        starting beyond the end of a non-empty file, or a zero-length suffix
+        (`bytes=-0`) (`range_not_satisfiable`, with
+        `Content-Range: bytes */length`).
       x-neptone-error-codes: [single_range_only, range_not_satisfiable]
       headers:
         Content-Range: {$ref: '#/components/headers/ContentRange'}
@@ -2962,17 +3115,26 @@ components:
         Content-Length: {$ref: '#/components/headers/ContentLength'}
         X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
         X-Neptone-Representation-State: {$ref: '#/components/headers/RepresentationState'}
+        X-Neptone-Representation-Ready: {$ref: '#/components/headers/RepresentationReady'}
+        X-Neptone-Start-Time: {$ref: '#/components/headers/StartTimeServed'}
+        X-Neptone-Duration-MS: {$ref: '#/components/headers/SourceDurationMs'}
+        X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
+        Trailer: {$ref: '#/components/headers/TrailerFinal'}
       content:
         audio/mpeg: {schema: {type: string, format: binary}}
         audio/mp4: {schema: {type: string, format: binary}}
         audio/ogg: {schema: {type: string, format: binary}}
         audio/flac: {schema: {type: string, format: binary}}
+        audio/x-caf: {schema: {type: string, format: binary}}
     AudioPartial:
       description: The requested byte range of a complete representation
       headers:
         ETag: {$ref: '#/components/headers/MediaETag'}
         Content-Range: {$ref: '#/components/headers/ContentRangeRequired'}
         Content-Length: {$ref: '#/components/headers/ContentLength'}
+        X-Neptone-Representation-State: {$ref: '#/components/headers/RepresentationState'}
+        X-Neptone-Duration-MS: {$ref: '#/components/headers/SourceDurationMs'}
+        X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
         Accept-Ranges: {$ref: '#/components/headers/AcceptRanges'}
         X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
       content:
@@ -2980,6 +3142,7 @@ components:
         audio/mp4: {schema: {type: string, format: binary}}
         audio/ogg: {schema: {type: string, format: binary}}
         audio/flac: {schema: {type: string, format: binary}}
+        audio/x-caf: {schema: {type: string, format: binary}}
     AudioFullHead:
       description: Headers of the complete representation
       headers:
@@ -2988,12 +3151,21 @@ components:
         Content-Length: {$ref: '#/components/headers/ContentLength'}
         X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
         X-Neptone-Representation-State: {$ref: '#/components/headers/RepresentationState'}
+        X-Neptone-Representation-Ready: {$ref: '#/components/headers/RepresentationReady'}
+        X-Neptone-Start-Time: {$ref: '#/components/headers/StartTimeServed'}
+        X-Neptone-Duration-MS: {$ref: '#/components/headers/SourceDurationMs'}
+        X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
+        Trailer: {$ref: '#/components/headers/TrailerFinal'}
     AudioPartialHead:
       description: Headers of the requested byte range
       headers:
         ETag: {$ref: '#/components/headers/MediaETag'}
         Content-Range: {$ref: '#/components/headers/ContentRangeRequired'}
         Content-Length: {$ref: '#/components/headers/ContentLength'}
+        X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
+        X-Neptone-Representation-State: {$ref: '#/components/headers/RepresentationState'}
+        X-Neptone-Duration-MS: {$ref: '#/components/headers/SourceDurationMs'}
+        X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
     EpisodeAudioFull:
       description: Complete representation of the current edition
       headers:
@@ -3003,10 +3175,16 @@ components:
         Content-Length: {$ref: '#/components/headers/ContentLength'}
         X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
         X-Neptone-Representation-State: {$ref: '#/components/headers/RepresentationState'}
+        X-Neptone-Representation-Ready: {$ref: '#/components/headers/RepresentationReady'}
+        X-Neptone-Start-Time: {$ref: '#/components/headers/StartTimeServed'}
+        X-Neptone-Duration-MS: {$ref: '#/components/headers/SourceDurationMs'}
+        X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
+        Trailer: {$ref: '#/components/headers/TrailerFinal'}
       content:
         audio/mpeg: {schema: {type: string, format: binary}}
         audio/mp4: {schema: {type: string, format: binary}}
         audio/ogg: {schema: {type: string, format: binary}}
+        audio/x-caf: {schema: {type: string, format: binary}}
     EpisodeAudioPartial:
       description: The requested byte range of the current edition
       headers:
@@ -3014,11 +3192,15 @@ components:
         X-Neptone-Edition: {$ref: '#/components/headers/Edition'}
         Content-Range: {$ref: '#/components/headers/ContentRangeRequired'}
         Content-Length: {$ref: '#/components/headers/ContentLength'}
+        X-Neptone-Representation-State: {$ref: '#/components/headers/RepresentationState'}
+        X-Neptone-Duration-MS: {$ref: '#/components/headers/SourceDurationMs'}
+        X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
         X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
       content:
         audio/mpeg: {schema: {type: string, format: binary}}
         audio/mp4: {schema: {type: string, format: binary}}
         audio/ogg: {schema: {type: string, format: binary}}
+        audio/x-caf: {schema: {type: string, format: binary}}
     EpisodeAudioFullHead:
       description: Headers of the complete current edition
       headers:
@@ -3026,6 +3208,13 @@ components:
         X-Neptone-Edition: {$ref: '#/components/headers/Edition'}
         Accept-Ranges: {$ref: '#/components/headers/AcceptRanges'}
         Content-Length: {$ref: '#/components/headers/ContentLength'}
+        X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
+        X-Neptone-Representation-State: {$ref: '#/components/headers/RepresentationState'}
+        X-Neptone-Representation-Ready: {$ref: '#/components/headers/RepresentationReady'}
+        X-Neptone-Start-Time: {$ref: '#/components/headers/StartTimeServed'}
+        X-Neptone-Duration-MS: {$ref: '#/components/headers/SourceDurationMs'}
+        X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
+        Trailer: {$ref: '#/components/headers/TrailerFinal'}
     EpisodeAudioPartialHead:
       description: Headers of the requested byte range of the current edition
       headers:
@@ -3040,18 +3229,28 @@ components:
         Content-Length: {$ref: '#/components/headers/ContentLength'}
         X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
         X-Neptone-Representation-State: {$ref: '#/components/headers/RepresentationState'}
+        X-Neptone-Representation-Ready: {$ref: '#/components/headers/RepresentationReady'}
+        X-Neptone-Start-Time: {$ref: '#/components/headers/StartTimeServed'}
+        X-Neptone-Duration-MS: {$ref: '#/components/headers/SourceDurationMs'}
+        X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
+        Trailer: {$ref: '#/components/headers/TrailerFinal'}
         X-Neptone-Audio-Version: {$ref: '#/components/headers/AudioVersion'}
       content:
         audio/mpeg: {schema: {type: string, format: binary}}
         audio/mp4: {schema: {type: string, format: binary}}
         audio/ogg: {schema: {type: string, format: binary}}
         audio/flac: {schema: {type: string, format: binary}}
+        audio/wav: {schema: {type: string, format: binary}}
+        audio/x-caf: {schema: {type: string, format: binary}}
     MusicAudioPartial:
       description: The requested byte range of a cached representation
       headers:
         ETag: {$ref: '#/components/headers/MediaETag'}
         Content-Range: {$ref: '#/components/headers/ContentRangeRequired'}
         Content-Length: {$ref: '#/components/headers/ContentLength'}
+        X-Neptone-Representation-State: {$ref: '#/components/headers/RepresentationState'}
+        X-Neptone-Duration-MS: {$ref: '#/components/headers/SourceDurationMs'}
+        X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
         X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
         X-Neptone-Audio-Version: {$ref: '#/components/headers/AudioVersion'}
       content:
@@ -3059,28 +3258,42 @@ components:
         audio/mp4: {schema: {type: string, format: binary}}
         audio/ogg: {schema: {type: string, format: binary}}
         audio/flac: {schema: {type: string, format: binary}}
+        audio/wav: {schema: {type: string, format: binary}}
+        audio/x-caf: {schema: {type: string, format: binary}}
     FileFull:
       description: Complete download file
       headers:
         ETag: {$ref: '#/components/headers/MediaETag'}
         Accept-Ranges: {$ref: '#/components/headers/AcceptRanges'}
         Content-Length: {$ref: '#/components/headers/ContentLength'}
+        X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
+        X-Neptone-Representation-State: {$ref: '#/components/headers/RepresentationState'}
+        X-Neptone-Duration-MS: {$ref: '#/components/headers/SourceDurationMs'}
+        X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
       content:
         audio/mpeg: {schema: {type: string, format: binary}}
         audio/mp4: {schema: {type: string, format: binary}}
         audio/ogg: {schema: {type: string, format: binary}}
         audio/flac: {schema: {type: string, format: binary}}
+        audio/wav: {schema: {type: string, format: binary}}
+        audio/x-caf: {schema: {type: string, format: binary}}
     FilePartial:
       description: Requested byte range of a download file
       headers:
         ETag: {$ref: '#/components/headers/MediaETag'}
         Content-Range: {$ref: '#/components/headers/ContentRangeRequired'}
         Content-Length: {$ref: '#/components/headers/ContentLength'}
+        X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
+        X-Neptone-Representation-State: {$ref: '#/components/headers/RepresentationState'}
+        X-Neptone-Duration-MS: {$ref: '#/components/headers/SourceDurationMs'}
+        X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
       content:
         audio/mpeg: {schema: {type: string, format: binary}}
         audio/mp4: {schema: {type: string, format: binary}}
         audio/ogg: {schema: {type: string, format: binary}}
         audio/flac: {schema: {type: string, format: binary}}
+        audio/wav: {schema: {type: string, format: binary}}
+        audio/x-caf: {schema: {type: string, format: binary}}
   schemas:
     # ----------------------------------------------------------- primitives
     OpaqueId:
@@ -3156,10 +3369,13 @@ components:
       type: string
       description: |
         Representation profile. `original` is the source file. Music:
-        `flac` (only from a lossless source that is not already FLAC), `320`,
-        `160`, `96`, `24` kbps.
-        Spoken word (audiobooks, podcasts): `64`, `32`, `24` kbps. A lossy
-        source is never transcoded to a bitrate at or above its own.
+        `flac` (from any lossless source: FLAC in MP4 by default, a lossless
+        stream copy for FLAC sources; with the native `flac` row a FLAC source
+        is served as itself), `320`, `160`, `96`, `24` kbps. Spoken word
+        (audiobooks, podcasts): `64`, `32`, `24` kbps. A lossy source is never
+        offered a lossy profile above 90% of its own bitrate. Lossy profiles
+        are Opus in MP4 by default (AAC in MP4, Ogg Opus or Opus in CAF by
+        server configuration).
       enum: [original, flac, '320', '160', '96', '64', '32', '24']
     Codec:
       type: string
@@ -3173,7 +3389,14 @@ components:
       enum: [artist, album, music_track, genre, book, show, episode, playlist]
     SyncKind:
       type: string
-      enum: [library, artist, album, music_track, genre, book, show, episode, playlist, favourite]
+      description: |
+        Catalog kinds (`library`, `artist`, `album`, `music_track`, `genre`,
+        `book`, `show`, `episode`, `playlist`) and the caller's own state:
+        `favourite`, `book_progress` (id = book id), `book_bookmark` (id =
+        bookmark id), `episode_progress` (id = episode id), `episode_bookmark`
+        (id = bookmark id) and `episode_queue` (id `queue`). Decode as an open
+        string: unknown kinds may be added and should be skipped.
+      enum: [library, artist, album, music_track, genre, book, show, episode, playlist, favourite, book_progress, book_bookmark, episode_progress, episode_bookmark, episode_queue]
     FavouriteKind:
       type: string
       enum: [artist, album, music_track, book, episode]
@@ -3221,6 +3444,7 @@ components:
         - account_role_mismatch
         - device_already_registered
         - last_operator
+        - self_lockout
         - episode_audio_unavailable
         - edition_confirmation_required
         - episode_edition_unavailable
@@ -3229,10 +3453,14 @@ components:
         - cursor_expired
         - profile_unavailable
         - representation_not_ready
+        - t_requires_transcode
+        - start_out_of_range
+        - download_too_large
         - favourite_limit
         - playlist_limit
         - playlist_item_limit
         - playlist_order_mismatch
+        - playlist_entry_missing
         - play_too_old
         - download_limit
         - download_not_ready
@@ -3271,7 +3499,7 @@ components:
         audit_id: {$ref: '#/components/schemas/OpaqueId'}
     Me:
       type: object
-      required: [account, device, role, grants, certificate, limits, features, offline_policy]
+      required: [account, device, role, grants, certificate, limits, features, offline_policy, transcoding]
       properties:
         account: {$ref: '#/components/schemas/MeAccount'}
         device: {$ref: '#/components/schemas/MeDevice'}
@@ -3281,9 +3509,26 @@ components:
         limits: {$ref: '#/components/schemas/MeLimits'}
         features:
           type: array
-          description: 'Enabled modules (`audiobook`, `podcast`, `music`, `enrollment`) plus `certificate_renewal`; ignore unknown values'
+          description: 'Enabled modules (`audiobook`, `podcast`, `music`, `downloads`, `enrollment`) plus `certificate_renewal`, `transcoding` and `live_transcoding`; ignore unknown values'
           items: {type: string}
         offline_policy: {$ref: '#/components/schemas/OfflinePolicy'}
+        transcoding: {$ref: '#/components/schemas/MeTranscoding'}
+    MeTranscoding:
+      type: object
+      nullable: true
+      description: The server's transcoding capabilities; null when only originals are served
+      required: [lossy_codec, lossless_codec, live_streaming, profiles]
+      properties:
+        lossy_codec: {type: string, description: 'Lossy representations: `opus-mp4` (Opus in MP4, default), `aac` (AAC-LC in MP4), `opus-ogg` or `opus-caf`', example: opus-mp4}
+        lossless_codec: {type: string, description: '`flac-mp4` (FLAC in MP4, default) or `flac` (native FLAC)', example: flac-mp4}
+        live_streaming: {type: boolean, description: Uncached profiles and `?t=` stream live while encoding}
+        profiles:
+          type: object
+          description: Profile ladder per media kind, best first
+          properties:
+            audiobook: {type: array, items: {$ref: '#/components/schemas/Profile'}}
+            podcast: {type: array, items: {$ref: '#/components/schemas/Profile'}}
+            music: {type: array, items: {$ref: '#/components/schemas/Profile'}}
     MeAccount:
       type: object
       required: [id, display_name, role]
@@ -3424,6 +3669,100 @@ components:
       properties:
         kind: {type: string, enum: [playlist]}
         playlist: {$ref: '#/components/schemas/PlaylistSummary'}
+    SyncItem:
+      description: 'The object of a sync upsert, discriminated by `kind`; a catalog item or one of the caller''s spoken-word state objects'
+      oneOf:
+        - {$ref: '#/components/schemas/ArtistItem'}
+        - {$ref: '#/components/schemas/AlbumItem'}
+        - {$ref: '#/components/schemas/MusicTrackItem'}
+        - {$ref: '#/components/schemas/GenreItem'}
+        - {$ref: '#/components/schemas/BookItem'}
+        - {$ref: '#/components/schemas/ShowItem'}
+        - {$ref: '#/components/schemas/EpisodeItem'}
+        - {$ref: '#/components/schemas/PlaylistItem'}
+        - {$ref: '#/components/schemas/BookProgressItem'}
+        - {$ref: '#/components/schemas/BookBookmarkItem'}
+        - {$ref: '#/components/schemas/EpisodeProgressItem'}
+        - {$ref: '#/components/schemas/EpisodeBookmarkItem'}
+        - {$ref: '#/components/schemas/EpisodeQueueItem'}
+      discriminator:
+        propertyName: kind
+        mapping:
+          artist: '#/components/schemas/ArtistItem'
+          album: '#/components/schemas/AlbumItem'
+          music_track: '#/components/schemas/MusicTrackItem'
+          genre: '#/components/schemas/GenreItem'
+          book: '#/components/schemas/BookItem'
+          show: '#/components/schemas/ShowItem'
+          episode: '#/components/schemas/EpisodeItem'
+          playlist: '#/components/schemas/PlaylistItem'
+          book_progress: '#/components/schemas/BookProgressItem'
+          book_bookmark: '#/components/schemas/BookBookmarkItem'
+          episode_progress: '#/components/schemas/EpisodeProgressItem'
+          episode_bookmark: '#/components/schemas/EpisodeBookmarkItem'
+          episode_queue: '#/components/schemas/EpisodeQueueItem'
+    BookProgressItem:
+      type: object
+      required: [kind, book_progress]
+      properties:
+        kind: {type: string, enum: [book_progress]}
+        book_progress: {$ref: '#/components/schemas/BookProgressState'}
+    BookBookmarkItem:
+      type: object
+      required: [kind, book_bookmark]
+      properties:
+        kind: {type: string, enum: [book_bookmark]}
+        book_bookmark: {$ref: '#/components/schemas/BookBookmark'}
+    EpisodeProgressItem:
+      type: object
+      required: [kind, episode_progress]
+      properties:
+        kind: {type: string, enum: [episode_progress]}
+        episode_progress: {$ref: '#/components/schemas/EpisodeProgressState'}
+    EpisodeBookmarkItem:
+      type: object
+      required: [kind, episode_bookmark]
+      properties:
+        kind: {type: string, enum: [episode_bookmark]}
+        episode_bookmark: {$ref: '#/components/schemas/EpisodeBookmark'}
+    EpisodeQueueItem:
+      type: object
+      required: [kind, episode_queue]
+      properties:
+        kind: {type: string, enum: [episode_queue]}
+        episode_queue: {$ref: '#/components/schemas/EpisodeQueueState'}
+    BookProgressState:
+      type: object
+      description: Saved position in a book (as `GET /me/progress/{id}`), with the book and the time of the write
+      required: [book_id, track_id, position_ms, media_revision, completed, revision, updated_at]
+      properties:
+        book_id: {$ref: '#/components/schemas/OpaqueId'}
+        track_id: {$ref: '#/components/schemas/OpaqueId'}
+        position_ms: {type: integer, format: int64, minimum: 0}
+        media_revision: {$ref: '#/components/schemas/Sha256'}
+        completed: {type: boolean}
+        revision: {$ref: '#/components/schemas/Revision'}
+        updated_at: {$ref: '#/components/schemas/Timestamp'}
+    EpisodeProgressState:
+      type: object
+      description: Saved position in an episode (as `GET /me/episodes/{id}/progress`), with the episode and the time of the write
+      required: [episode_id, edition_id, position_ms, completed, revision, updated_at]
+      properties:
+        episode_id: {$ref: '#/components/schemas/OpaqueId'}
+        edition_id: {$ref: '#/components/schemas/OpaqueId'}
+        position_ms: {type: integer, format: int64, minimum: 0}
+        completed: {type: boolean}
+        revision: {$ref: '#/components/schemas/Revision'}
+        updated_at: {$ref: '#/components/schemas/Timestamp'}
+    EpisodeQueueState:
+      type: object
+      description: The episode queue (as `GET /me/queue`) with its revision; `updated_at` is the time of the last write
+      required: [episode_ids, revision, updated_at]
+      properties:
+        episode_ids: {type: array, uniqueItems: true, maxItems: 100, items: {$ref: '#/components/schemas/OpaqueId'}}
+        next_playable_id: {$ref: '#/components/schemas/OpaqueId'}
+        revision: {$ref: '#/components/schemas/Revision'}
+        updated_at: {$ref: '#/components/schemas/Timestamp'}
     SearchResults:
       type: object
       required: [results, next_cursor]
@@ -3446,15 +3785,19 @@ components:
       type: object
       description: |
         `upsert` carries the full current object in exactly one of `item`
-        (catalog kinds and playlists), `library` or `favourite`. `delete`
-        carries only `kind` and `id` (for `favourite`, `id` is `<kind>:<id>`).
+        (catalog kinds, playlists and the spoken-word state kinds), `library`
+        or `favourite`. `item` is the `{kind, <member>: object}` wrapper whose
+        `kind` equals the change's `kind`. `delete` carries only `kind` and
+        `id` (for `favourite`, `id` is `<kind>:<id>`); `reason` is `deleted`
+        when the item is gone (a removed book, a deleted bookmark) and
+        `access_revoked` when its library is no longer granted.
       required: [op, kind, id]
       properties:
         op: {type: string, enum: [upsert, delete]}
         kind: {$ref: '#/components/schemas/SyncKind'}
         id: {type: string, maxLength: 128}
         reason: {type: string, enum: [changed, deleted, access_granted, access_revoked]}
-        item: {$ref: '#/components/schemas/CatalogItem'}
+        item: {$ref: '#/components/schemas/SyncItem'}
         library: {$ref: '#/components/schemas/LibraryGrant'}
         favourite: {$ref: '#/components/schemas/Favourite'}
     Favourite:
@@ -3527,18 +3870,19 @@ components:
       properties:
         profile: {$ref: '#/components/schemas/Profile'}
         codec: {$ref: '#/components/schemas/Codec'}
-        container: {type: string, description: 'Known values: `mp3`, `m4a`, `ogg`, `flac`', example: ogg}
-        mime_type: {type: string, example: audio/ogg}
+        container: {type: string, description: 'Known values: `mp3`, `m4a` (MP4/M4A/M4B), `ogg`, `flac`, `wav`, `caf`', example: m4a}
+        mime_type: {type: string, example: 'audio/mp4; codecs=opus'}
         bitrate_kbps: {type: integer, minimum: 0, description: Target (lossy) or average (lossless/original) bitrate}
         sample_rate_hz: {type: integer, minimum: 0, example: 48000}
         bit_depth: {type: integer, nullable: true, description: Lossless only}
-        channels: {type: integer, minimum: 1, example: 2}
+        channels: {type: integer, minimum: 0, example: 2, description: '0 (like `sample_rate_hz` and `bitrate_kbps`) when the server could not analyse the source; only `original` is offered then'}
         lossless: {type: boolean}
         estimated_bytes: {type: integer, format: int64, minimum: 0}
         bytes: {type: integer, format: int64, nullable: true, description: Exact size once ready}
         sha256: {type: string, nullable: true, pattern: '^[0-9a-f]{64}$', description: Exact digest once ready; equals the unquoted ETag}
         ready: {type: boolean, description: 'True when a complete file exists (original, or a cached transcode)'}
         url: {type: string, description: 'Audio path relative to the server root, including `?profile=`', example: /v1/music/tracks/3b7e9a1c5d2f4e6a8b0c1d2e3f405162/audio?profile=160}
+        note: {type: string, description: 'Diagnostic remark (for example a raised encoder floor or a downmix); absent when there is none'}
     TrackRepresentations:
       type: object
       required: [track_id, audio_version, representations]
@@ -3546,6 +3890,8 @@ components:
         track_id: {$ref: '#/components/schemas/OpaqueId'}
         audio_version: {$ref: '#/components/schemas/Sha256'}
         representations: {type: array, items: {$ref: '#/components/schemas/Representation'}}
+        duration_ms: {type: integer, format: int64, minimum: 0}
+        live_streaming: {type: boolean, description: Uncached profiles and `?t=` stream live while encoding}
     BookRepresentations:
       type: object
       required: [book_id, tracks, totals]
@@ -3553,12 +3899,14 @@ components:
         book_id: {$ref: '#/components/schemas/OpaqueId'}
         tracks: {type: array, items: {$ref: '#/components/schemas/BookTrackRepresentations'}}
         totals: {type: array, items: {$ref: '#/components/schemas/ProfileTotal'}}
+        live_streaming: {type: boolean, description: Uncached profiles and `?t=` stream live while encoding}
     BookTrackRepresentations:
       type: object
       required: [track_id, media_revision, representations]
       properties:
         track_id: {$ref: '#/components/schemas/OpaqueId'}
         media_revision: {$ref: '#/components/schemas/Sha256'}
+        duration_ms: {type: integer, format: int64, minimum: 0}
         representations: {type: array, items: {$ref: '#/components/schemas/Representation'}}
     ProfileTotal:
       type: object
@@ -3570,15 +3918,18 @@ components:
         total_tracks: {type: integer, minimum: 0}
     EpisodeRepresentations:
       type: object
-      required: [episode_id, edition_id, representations]
+      required: [episode_id, edition_id, media_revision, representations]
       properties:
         episode_id: {$ref: '#/components/schemas/OpaqueId'}
-        edition_id: {$ref: '#/components/schemas/OpaqueId'}
+        edition_id: {allOf: [{$ref: '#/components/schemas/OpaqueId'}], description: 'The current edition (as `Episode.edition_id`, progress and bookmarks; `?edition=` and `X-Neptone-Edition` on audio)'}
+        media_revision: {allOf: [{$ref: '#/components/schemas/Sha256'}], description: 'SHA-256 of the edition''s audio, which is what `X-Neptone-Media-Revision` carries'}
         representations: {type: array, items: {$ref: '#/components/schemas/Representation'}}
+        duration_ms: {type: integer, format: int64, minimum: 0}
+        live_streaming: {type: boolean, description: Uncached profiles and `?t=` stream live while encoding}
     # ------------------------------------------------------------ audiobooks
     Book:
       type: object
-      required: [id, library_id, title, author, narrator, series, available]
+      required: [id, library_id, title, author, narrator, series, available, artwork_hash, duration_ms, track_count]
       properties:
         id: {$ref: '#/components/schemas/OpaqueId'}
         library_id: {$ref: '#/components/schemas/LibraryId'}
@@ -3587,10 +3938,17 @@ components:
         narrator: {type: string}
         series: {type: string}
         available: {type: boolean, description: False after an approved removal}
-      example: {id: 9f2c4e1a7b3d5f60a1b2c3d4e5f60718, library_id: family, title: Été, author: Author, narrator: '', series: '', available: true}
+        artwork_hash: {type: string, nullable: true, pattern: '^[0-9a-f]{64}$', description: 'Cover for `GET /artwork/{hash}` (embedded picture or folder image); null when none'}
+        duration_ms: {type: integer, format: int64, minimum: 0, description: Sum of the available tracks' durations (the book played as one sequence)}
+        track_count: {type: integer, minimum: 0, description: Number of available tracks}
+        tracks:
+          type: array
+          description: 'Present only on `GET /sync` upserts: the available tracks in play order, each with `index` and `start_ms` (see docs/audiobooks.md)'
+          items: {$ref: '#/components/schemas/BookTrack'}
+      example: {id: 9f2c4e1a7b3d5f60a1b2c3d4e5f60718, library_id: family, title: Été, author: Author, narrator: '', series: '', available: true, artwork_hash: null, duration_ms: 3600000, track_count: 2}
     BookDetail:
       type: object
-      required: [id, library_id, title, author, narrator, series, available]
+      required: [id, library_id, title, author, narrator, series, available, artwork_hash, duration_ms, track_count]
       properties:
         id: {$ref: '#/components/schemas/OpaqueId'}
         library_id: {$ref: '#/components/schemas/LibraryId'}
@@ -3599,12 +3957,17 @@ components:
         narrator: {type: string}
         series: {type: string}
         available: {type: boolean}
-        tracks: {type: array, description: Omitted when the book has no tracks, items: {$ref: '#/components/schemas/BookTrack'}}
+        artwork_hash: {type: string, nullable: true, pattern: '^[0-9a-f]{64}$'}
+        duration_ms: {type: integer, format: int64, minimum: 0, description: Sum of the available tracks' durations}
+        track_count: {type: integer, minimum: 0, description: Number of available tracks}
+        tracks: {type: array, description: 'Available tracks first, in play order (each with `index` and `start_ms`), then unavailable ones; omitted when the book has no tracks', items: {$ref: '#/components/schemas/BookTrack'}}
     BookTrack:
       type: object
       required: [id, codec, duration_ms, media_revision, available, chapters]
       properties:
         id: {$ref: '#/components/schemas/OpaqueId'}
+        index: {type: integer, minimum: 0, description: 'Play position among the book''s available tracks (0-based); absent on unavailable tracks'}
+        start_ms: {type: integer, format: int64, minimum: 0, description: 'Offset of the track''s start within the book (sum of the earlier available tracks); absent on unavailable tracks. Chapter times are relative to the track: add `start_ms` for a book-wide timeline.'}
         codec: {type: string, enum: [mp3, aac]}
         duration_ms: {type: integer, format: int64, minimum: 1}
         media_revision: {$ref: '#/components/schemas/Sha256'}
@@ -3733,7 +4096,7 @@ components:
         next_cursor: {$ref: '#/components/schemas/LegacyNextCursor'}
     Show:
       type: object
-      required: [id, library_id, title, publisher, followed, refreshed_unix]
+      required: [id, library_id, title, publisher, followed, refreshed_unix, artwork_hash]
       properties:
         id: {$ref: '#/components/schemas/OpaqueId'}
         library_id: {$ref: '#/components/schemas/LibraryId'}
@@ -3741,6 +4104,7 @@ components:
         publisher: {type: string}
         followed: {type: boolean}
         refreshed_unix: {type: integer, format: int64, minimum: 0, description: Unix seconds of the last committed source refresh; 0 when never}
+        artwork_hash: {type: string, nullable: true, pattern: '^[0-9a-f]{64}$', description: 'Show cover for `GET /artwork/{hash}` (fetched by a public-mode collector); null when none'}
         catch_up: {type: array, maxItems: 10, items: {$ref: '#/components/schemas/Episode'}}
     EpisodesPage:
       type: object
@@ -3750,7 +4114,7 @@ components:
         next_cursor: {$ref: '#/components/schemas/LegacyNextCursor'}
     Episode:
       type: object
-      required: [id, show_id, title, notes, published_at, duration_ms, availability, read, pin, completed, queued, previously_published]
+      required: [id, show_id, title, notes, published_at, duration_ms, availability, read, pin, completed, queued, previously_published, artwork_hash]
       properties:
         id: {$ref: '#/components/schemas/OpaqueId'}
         show_id: {$ref: '#/components/schemas/OpaqueId'}
@@ -3769,6 +4133,7 @@ components:
         completed: {type: boolean}
         queued: {type: boolean}
         previously_published: {type: boolean, description: Published before the caller followed the show}
+        artwork_hash: {type: string, nullable: true, pattern: '^[0-9a-f]{64}$', description: 'The episode''s own image when the feed names one, else the show cover; null when neither'}
     EpisodeStatePatch:
       type: object
       additionalProperties: false
@@ -4031,6 +4396,14 @@ components:
       required: [entry_ids]
       properties:
         entry_ids: {type: array, minItems: 1, maxItems: 500, uniqueItems: true, items: {$ref: '#/components/schemas/OpaqueId'}}
+    PlaylistItemMove:
+      type: object
+      additionalProperties: false
+      required: [entry_id]
+      properties:
+        entry_id: {$ref: '#/components/schemas/OpaqueId'}
+        before: {$ref: '#/components/schemas/OpaqueId'}
+        after: {$ref: '#/components/schemas/OpaqueId'}
     PlaylistOrder:
       type: object
       additionalProperties: false
@@ -4115,7 +4488,7 @@ components:
         files_ready: {type: integer, minimum: 0}
         estimated_bytes: {type: integer, format: int64, minimum: 0}
         bytes: {type: integer, format: int64, nullable: true, description: Exact total once ready}
-        failure_code: {type: string, nullable: true}
+        failure_code: {type: string, nullable: true, description: 'Why a file is `failed` (`transcode_failed`, `transcode_queue_full`, `disk_full`, `source_unsupported`, ...) or `stale` (`media_revision_changed`, `access_revoked`, `item_removed`, `media_unavailable`, `episode_audio_unavailable`); the first such file for a download. Treat unknown values as opaque.'}
         created_at: {$ref: '#/components/schemas/Timestamp'}
         updated_at: {$ref: '#/components/schemas/Timestamp'}
         offline_until: {type: string, format: date-time, nullable: true, description: Last moment this device may play the files offline (rolls forward on each successful contact)}
@@ -4134,7 +4507,7 @@ components:
         files_ready: {type: integer, minimum: 0}
         estimated_bytes: {type: integer, format: int64, minimum: 0}
         bytes: {type: integer, format: int64, nullable: true}
-        failure_code: {type: string, nullable: true}
+        failure_code: {type: string, nullable: true, description: 'Why a file is `failed` (`transcode_failed`, `transcode_queue_full`, `disk_full`, `source_unsupported`, ...) or `stale` (`media_revision_changed`, `access_revoked`, `item_removed`, `media_unavailable`, `episode_audio_unavailable`); the first such file for a download. Treat unknown values as opaque.'}
         created_at: {$ref: '#/components/schemas/Timestamp'}
         updated_at: {$ref: '#/components/schemas/Timestamp'}
         offline_until: {type: string, format: date-time, nullable: true}
@@ -4146,7 +4519,8 @@ components:
         file_id: {$ref: '#/components/schemas/OpaqueId'}
         kind: {type: string, enum: [music_track, book_track, episode]}
         item_id: {$ref: '#/components/schemas/OpaqueId'}
-        media_version: {type: string, description: '`audio_version` (music), `media_revision` (book track) or `edition_id` (episode) of the source'}
+        media_version: {type: string, description: 'SHA-256 of the source audio (`audio_version` for music, `media_revision` for a book track, the edition audio for an episode)'}
+        edition_id: {allOf: [{$ref: '#/components/schemas/OpaqueId'}], description: 'Episode files only: the edition the file was made from (compare with `Episode.edition_id`)'}
         ordinal: {type: integer, minimum: 0, description: Play order within the download}
         profile: {$ref: '#/components/schemas/Profile'}
         codec: {$ref: '#/components/schemas/Codec'}
@@ -4159,7 +4533,7 @@ components:
         sha256: {type: string, nullable: true, pattern: '^[0-9a-f]{64}$'}
         url: {type: string, example: /v1/me/downloads/9f2c4e1a7b3d5f60a1b2c3d4e5f60718/files/3b7e9a1c5d2f4e6a8b0c1d2e3f405162}
         confirmed_at: {type: string, format: date-time, nullable: true}
-        failure_code: {type: string, nullable: true}
+        failure_code: {type: string, nullable: true, description: 'Why a file is `failed` (`transcode_failed`, `transcode_queue_full`, `disk_full`, `source_unsupported`, ...) or `stale` (`media_revision_changed`, `access_revoked`, `item_removed`, `media_unavailable`, `episode_audio_unavailable`); the first such file for a download. Treat unknown values as opaque.'}
     DownloadsPage:
       type: object
       required: [downloads, next_cursor]
@@ -4280,7 +4654,7 @@ components:
         One scanned root. A library lists its primary root first, then each
         additional root (a music root of an audiobook library, see
         `library_roots` in the server configuration).
-      required: [library_id, media_kind, root, last_generation, accepted_at_ns, files, file_errors, failure_code]
+      required: [library_id, media_kind, root, last_generation, accepted_at_ns, files, file_errors, file_error_codes, overflow_files, failure_code]
       properties:
         library_id: {$ref: '#/components/schemas/LibraryId'}
         media_kind: {type: string, enum: ['', audiobook, music], description: Media kind of the root; empty for a podcast-only library without a scanned root}
@@ -4289,6 +4663,22 @@ components:
         accepted_at_ns: {type: integer, format: int64, minimum: 0, description: Unix nanoseconds of acceptance; 0 when never}
         files: {type: integer, minimum: 0}
         file_errors: {type: integer, minimum: 0}
+        file_error_codes:
+          type: object
+          description: >-
+            File reports of the accepted manifest by code (music roots; empty
+            for other kinds): unsupported_codec, malformed_media,
+            media_changed, invalid_path (a path that is not valid UTF-8 or is
+            too long; shown with U+FFFD replacements), special_file (a
+            symlink, FIFO, socket or device, skipped without opening).
+          additionalProperties: {type: integer, minimum: 1}
+        overflow_files:
+          type: integer
+          minimum: 0
+          description: >-
+            Music files left out because the manifest reached 250,000 entries
+            or 256 MiB. Files missing from an overflowing manifest are not
+            removed from the catalog.
         failure_code:
           type: string
           description: Failure of the most recent attempt after the last accepted one; empty when none
@@ -4359,7 +4749,7 @@ components:
         display_name: {type: string, minLength: 1, maxLength: 100}
     AdminDevice:
       type: object
-      required: [id, uri, account_id, role, active, source, not_after, last_seen, created, renewal_pending]
+      required: [id, uri, account_id, role, active, source, not_after, last_seen, created, renewal_pending, holdings]
       properties:
         id: {$ref: '#/components/schemas/OpaqueId'}
         uri: {$ref: '#/components/schemas/ClientUri'}
@@ -4371,6 +4761,16 @@ components:
         last_seen: {type: integer, format: int64, nullable: true, description: Unix seconds of the last authenticated request}
         created: {type: integer, format: int64, description: 'Unix seconds; 0 when unknown'}
         renewal_pending: {type: boolean, description: A renewed key is issued but not yet used}
+        holdings: {$ref: '#/components/schemas/DeviceHoldings'}
+    DeviceHoldings:
+      type: object
+      nullable: true
+      description: The device's offline downloads (null when downloads are not served)
+      required: [downloads, confirmed_files, confirmed_bytes]
+      properties:
+        downloads: {type: integer, minimum: 0, description: Download records of the device in any state}
+        confirmed_files: {type: integer, minimum: 0, description: Files the device confirmed storing}
+        confirmed_bytes: {type: integer, format: int64, minimum: 0}
     AdminDeviceList:
       type: object
       required: [devices]
@@ -4538,7 +4938,7 @@ components:
       enum: [queued, running, done, failed, cancelled]
     AdminTranscodes:
       type: object
-      required: [workers, running, queued, cache, jobs, next_cursor]
+      required: [workers, running, queued, cache, jobs, next_cursor, encoder, live_streams, uncached_original_only]
       properties:
         workers: {type: integer, minimum: 0}
         running: {type: integer, minimum: 0}
@@ -4546,14 +4946,35 @@ components:
         cache: {$ref: '#/components/schemas/TranscodeCache'}
         jobs: {type: array, items: {$ref: '#/components/schemas/TranscodeJob'}}
         next_cursor: {$ref: '#/components/schemas/NextCursor'}
+        encoder: {$ref: '#/components/schemas/TranscodeEncoder'}
+        live_streams: {$ref: '#/components/schemas/TranscodeLive'}
+        uncached_original_only: {type: boolean, description: Uncached profiles answer `409 representation_not_ready` instead of streaming live}
+    TranscodeEncoder:
+      type: object
+      required: [codec, lossless, version, available, error]
+      properties:
+        codec: {type: string, description: 'Configured lossy row: `opus-mp4`, `aac`, `opus-ogg` or `opus-caf`'}
+        lossless: {type: string, description: 'Configured lossless row: `flac-mp4` or `flac`'}
+        version: {type: string, description: ffmpeg version line; empty when unavailable}
+        available: {type: boolean, description: False when the server runs in original-only mode}
+        error: {type: string, description: Why the encoder is unavailable; empty otherwise}
+    TranscodeLive:
+      type: object
+      required: [active, limit]
+      properties:
+        active: {type: integer, minimum: 0}
+        limit: {type: integer, minimum: 0}
     TranscodeCache:
       type: object
-      required: [used_bytes, limit_bytes, entries, pinned_bytes]
+      required: [used_bytes, limit_bytes, entries, pinned_bytes, free_bytes, evictions, reconciled]
       properties:
         used_bytes: {type: integer, format: int64}
         limit_bytes: {type: integer, format: int64}
         entries: {type: integer, format: int64}
         pinned_bytes: {type: integer, format: int64, description: Held for unconfirmed or active downloads (not evictable)}
+        free_bytes: {type: integer, format: int64, description: Free space on the cache filesystem}
+        evictions: {type: integer, format: int64, description: Entries evicted since start}
+        reconciled: {type: integer, format: int64, description: Orphaned or damaged entries removed by the startup reconcile}
     TranscodeJob:
       type: object
       required: [id, kind, item_id, source_version, profile, reason, state, requested_at, started_at, finished_at, output_bytes, failure_code]
@@ -4595,13 +5016,20 @@ components:
         next_cursor: {$ref: '#/components/schemas/NextCursor'}
     AuditEntry:
       type: object
-      required: [id, actor, operation, target, created_at]
+      required: [id, actor, operation, target, created_at, console_session]
       properties:
         id: {$ref: '#/components/schemas/OpaqueId'}
         actor: {type: string, description: 'Account id, or `offline` for CLI recovery actions'}
         operation: {type: string, example: replace-grants}
         target: {type: string}
         created_at: {$ref: '#/components/schemas/Timestamp'}
+        console_session:
+          type: string
+          pattern: '^([0-9a-f]{16})?$'
+          description: |
+            Admin-console browser-session tag of the request that wrote the
+            entry (`X-Neptone-Console-Session`, accepted only from a
+            `urn:neptone:console:` identity); empty for every other caller.
     AuditPage:
       type: object
       required: [entries, next_cursor]
