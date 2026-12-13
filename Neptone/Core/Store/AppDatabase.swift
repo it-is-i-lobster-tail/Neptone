@@ -318,6 +318,8 @@ extension AppDatabase {
         case account
         /// `disabled` or `reenroll` while the account can't be used; nil when active.
         case accountStatus
+        /// Episodes published after this are auto-download candidates.
+        case autoDownloadCheckpoint
         case downloadSettings
         /// `HomeSnapshot` (JSON) from `GET /v1/me/home`.
         case home

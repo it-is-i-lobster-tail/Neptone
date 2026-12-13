@@ -1,0 +1,84 @@
+import Foundation
+
+/// Picks the profile to stream from the listener's quality settings, the current network and
+/// the representations the server offers (`…/representations`). Uncached transcodes are
+/// served live by the server and cached ones by byte range; the transport handles both, so
+/// only the profile is chosen here. Falls back to the original file when the server can't
+/// say what it offers.
+actor StreamingProfileSelector {
+    private let api: NeptoneAPI
+    private let database: AppDatabase
+    private let network: any NetworkMonitoring
+    private let lifetime: TimeInterval
+    private var offered: [MediaRef: (profiles: [AudioProfile], fetched: Date)] = [:]
+
+    init(http: any AuthenticatedHTTP, database: AppDatabase, network: any NetworkMonitoring, lifetime: TimeInterval = 600) {
+        api = NeptoneAPI(http: http)
+        self.database = database
+        self.network = network
+        self.lifetime = lifetime
+    }
+
+    func quality() -> PlaybackQuality {
+        (try? database.codable(PlaybackQuality.self, for: .playbackQuality)) ?? PlaybackQuality()
+    }
+
+    func setQuality(_ quality: PlaybackQuality) {
+        try? database.setCodable(quality, for: .playbackQuality)
+    }
+
+    /// The playable ref (a book becomes its first track: the server streams book tracks) and
+    /// the profile to ask for.
+    func choose(for ref: MediaRef) async -> (ref: MediaRef, profile: AudioProfile) {
+        let target = await streamRef(for: ref)
+        let quality = quality().quality(onCellular: network.current().isExpensive)
+        guard quality != .original else { return (target, .original) }
+        let profiles = await offeredProfiles(for: target, bookID: ref.kind == .audiobooks ? ref.id : nil)
+        guard !profiles.isEmpty else { return (target, .original) }
+        return (target, quality.resolve(for: ref.kind, offered: profiles))
+    }
+
+    private func streamRef(for ref: MediaRef) async -> MediaRef {
+        guard ref.kind == .audiobooks else { return ref }
+        let book = try? await database.writer.read { db in try Book.fetchOne(db, key: ref.id) }
+        guard let track = book?.tracks.first else { return ref }
+        return MediaRef(.audiobooks, track.id)
+    }
+
+    private func offeredProfiles(for ref: MediaRef, bookID: String?) async -> [AudioProfile] {
+        if let cached = offered[ref], Date().timeIntervalSince(cached.fetched) < lifetime { return cached.profiles }
+        let profiles = (try? await fetch(ref, bookID: bookID)) ?? []
+        offered[ref] = (profiles, Date())
+        return profiles
+    }
+
+    private func fetch(_ ref: MediaRef, bookID: String?) async throws -> [AudioProfile] {
+        let representations: [Schemas.Representation]
+        switch ref.kind {
+        case .music:
+            let (output, _) = try await api.call { client in try await client.listMusicTrackRepresentations(path: .init(id: ref.id)) }
+            guard case .ok(let ok) = output else { return [] }
+            representations = try ok.body.json.representations
+        case .podcasts:
+            let (output, _) = try await api.call { client in try await client.listEpisodeRepresentations(path: .init(id: ref.id)) }
+            guard case .ok(let ok) = output else { return [] }
+            representations = try ok.body.json.representations
+        case .audiobooks:
+            guard let bookID else { return [] }
+            let (output, _) = try await api.call { client in try await client.listBookRepresentations(path: .init(id: bookID)) }
+            guard case .ok(let ok) = output else { return [] }
+            representations = try ok.body.json.tracks.first { $0.trackId == ref.id }?.representations ?? []
+        }
+        return representations.map { AudioProfile($0.profile.rawValue) }
+    }
+}
+
+/// Streams at the selected profile.
+struct QualitySourceResolver: PlayableSourceResolver {
+    let selector: StreamingProfileSelector
+
+    func source(for ref: MediaRef) async -> PlayableSource {
+        let choice = await selector.choose(for: ref)
+        return .remote(choice.ref, profile: choice.profile)
+    }
+}

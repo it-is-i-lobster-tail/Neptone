@@ -77,6 +77,8 @@ struct NeptoneAPI: Sendable {
         }
     }
 
+    static func newIdempotencyKey() -> String { UUID().uuidString.lowercased() }
+
     static func failure(_ capture: ResponseCapture) -> RemoteAPIError {
         error(for: capture.problem)
     }
@@ -252,7 +254,7 @@ struct LiveRemoteAPI: RemoteAPI {
         let summaries = try await pages { cursor -> ([Schemas.Book]?, String) in
             let (output, capture) = try await api.call { client in try await client.listBooks(query: .init(cursor: cursor, limit: 100)) }
             switch output {
-            case .ok(let ok): let page = try ok.body.json; return (page.books, page.nextCursor ?? "")
+            case .ok(let ok): let page = try ok.body.json; return (page.books, page.nextCursor)
             default:
                 if capture.status == 404 { return (nil, "") }
                 throw NeptoneAPI.failure(capture)
@@ -322,7 +324,7 @@ struct LiveRemoteAPI: RemoteAPI {
         let shows = try await pages { cursor -> ([Schemas.Show]?, String) in
             let (output, capture) = try await api.call { client in try await client.listShows(query: .init(cursor: cursor, limit: 100)) }
             switch output {
-            case .ok(let ok): let page = try ok.body.json; return (page.shows, page.nextCursor ?? "")
+            case .ok(let ok): let page = try ok.body.json; return (page.shows, page.nextCursor)
             default:
                 if capture.status == 404 { return (nil, "") }
                 throw NeptoneAPI.failure(capture)
@@ -336,7 +338,7 @@ struct LiveRemoteAPI: RemoteAPI {
                     try await client.listShowEpisodes(path: .init(id: show.id), query: .init(cursor: cursor, limit: 100))
                 }
                 switch output {
-                case .ok(let ok): let page = try ok.body.json; return (page.episodes, page.nextCursor ?? "")
+                case .ok(let ok): let page = try ok.body.json; return (page.episodes, page.nextCursor)
                 case .notFound: return ([], "")
                 default: throw NeptoneAPI.failure(capture)
                 }

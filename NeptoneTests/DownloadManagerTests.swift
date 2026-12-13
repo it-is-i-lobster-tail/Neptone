@@ -19,7 +19,7 @@ struct DownloadManagerTests {
         #expect(record.receivedBytes == 200_000)
         #expect(record.totalBytes == 200_000)
         #expect(record.expectedDigest == ContentDigest.sha256(data))
-        #expect(record.profile == .standard, "podcasts default to the standard profile on Wi-Fi")
+        #expect(record.profile == AudioProfile("32"), "podcasts default to the standard quality (32 kbps) on Wi-Fi")
         #expect(try await harness.decrypted(episode) == data)
         let raw = try Data(contentsOf: await harness.manager.fileURL(record.fileName))
         #expect(raw.range(of: data.prefix(64)) == nil, "nothing is stored in plaintext")
@@ -138,8 +138,8 @@ struct DownloadManagerTests {
         await harness.manager.updateSettings(settings)
         try await harness.manager.enqueue(DownloadFixtures.request(song))
         #expect(await harness.wait { $0.first?.state == .completed })
-        #expect(await harness.record(song)?.profile == .low)
-        #expect(harness.fetcher.profiles == [.low])
+        #expect(await harness.record(song)?.profile == AudioProfile("96"))
+        #expect(harness.fetcher.profiles == [AudioProfile("96")])
     }
 
     @Test func switchingToCellularPausesActiveTransfers() async throws {

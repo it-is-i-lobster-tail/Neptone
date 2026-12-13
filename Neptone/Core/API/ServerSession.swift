@@ -1,0 +1,98 @@
+import Foundation
+
+/// Keeps the store in step with the server while the app runs: refreshes the account from
+/// `/v1/me`, pushes and pulls through `SyncEngine`, and queues new episodes of followed shows
+/// when auto-download is on. Account problems (revoked, disabled, expired certificate) go to
+/// the account repository, which the UI follows.
+actor ServerSession {
+    private let accountAPI: AccountAPI
+    private let database: AppDatabase
+    private let account: any AccountRepository
+    private let downloads: DownloadManager?
+    private let interval: Duration
+    private let engine: SyncEngine?
+    private var wake: AsyncStream<Void>.Continuation?
+    private(set) var lastError: RemoteAPIError?
+
+    init(http: any AuthenticatedHTTP, database: AppDatabase, account: any AccountRepository, downloads: DownloadManager?, engine: SyncEngine?, interval: Duration = .seconds(900)) {
+        accountAPI = AccountAPI(http: http)
+        self.engine = engine
+        self.database = database
+        self.account = account
+        self.downloads = downloads
+        self.interval = interval
+    }
+
+    /// Asks the running loop for a refresh now (foreground, pull-to-refresh, local edits).
+    nonisolated func requestRefresh() {
+        Task { await self.signal() }
+    }
+
+    private func signal() { wake?.yield() }
+
+    /// Refreshes on start, on request, and every `interval` until cancelled.
+    func run() async {
+        let (stream, continuation) = AsyncStream.makeStream(of: Void.self, bufferingPolicy: .bufferingNewest(1))
+        wake = continuation
+        let interval = interval
+        let ticker = Task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: interval)
+                continuation.yield()
+            }
+        }
+        defer { ticker.cancel() }
+        await refresh()
+        for await _ in stream {
+            if Task.isCancelled { break }
+            await refresh()
+        }
+    }
+
+    /// One full round: account, then sync, then auto-downloads.
+    @discardableResult
+    func refresh() async -> Bool {
+        guard case .signedIn = await account.state() else { return false }
+        do {
+            let me = try await accountAPI.me()
+            await account.update(from: me.account)
+            if let serverTime = me.serverTime { await downloads?.noteServerContact(serverTime: serverTime) }
+            if let engine { _ = try await engine.sync() }
+            await queueNewEpisodes()
+            lastError = nil
+            return true
+        } catch let error as RemoteAPIError {
+            lastError = error
+            await Self.route(error, to: account)
+            return false
+        } catch {
+            lastError = .transient(String(describing: error))
+            return false
+        }
+    }
+
+    static func route(_ error: RemoteAPIError, to account: any AccountRepository) async {
+        switch error {
+        case .deviceRevoked: await account.markRevoked()
+        case .accountDisabled: await account.markDisabled()
+        case .reenrollRequired: await account.markNeedsReenrollment()
+        default: break
+        }
+    }
+
+    /// New, unplayed episodes of followed shows, when the listener turned auto-download on.
+    private func queueNewEpisodes() async {
+        guard let downloads, await downloads.settings().autoDownloadNewEpisodes else { return }
+        let since = (try? database.codable(Date.self, for: .autoDownloadCheckpoint)) ?? Date().addingTimeInterval(-7 * 86_400)
+        let episodes: [Episode] = (try? await database.writer.read { db in
+            let followed = Set(try Show.fetchAll(db).filter(\.isFollowed).map(\.id))
+            return try Episode.fetchAll(db).filter { followed.contains($0.showID) && $0.isNew && $0.isAvailable && TimeInterval($0.publishedOrder) > since.timeIntervalSince1970 }
+        }) ?? []
+        let existing = Set(await downloads.downloads().map(\.ref))
+        let requests = episodes
+            .filter { !existing.contains(MediaRef(.podcasts, $0.id)) }
+            .map { DownloadRequest(ref: MediaRef(.podcasts, $0.id), title: $0.title, audioVersion: $0.audioVersion, expectedDigest: nil) }
+        await downloads.enqueue(requests)
+        try? database.setCodable(Date(), for: .autoDownloadCheckpoint)
+    }
+}
