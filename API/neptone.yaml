@@ -395,9 +395,10 @@ paths:
         key cannot call this before activation, because its first request
         activates it. Concurrent renewals: exactly one is issued, and the rest
         get `409 renewal_pending` (or `200` with the same chain for the same
-        key). A key equal to the current key, any bound or pending key, the
-        server leaf, a root or the issuing intermediate gets `409
-        key_not_fresh`. Every request, replay, refusal and activation is
+        key). A key equal to the current key, any bound or pending key, any
+        key a device was bound to before or held as a pending key (the key
+        history), the server leaf, a root or the issuing intermediate gets
+        `409 key_not_fresh`. Every request, replay, refusal and activation is
         audited. An expired certificate cannot renew: the device must be
         enrolled again.
       x-neptone-status: implemented
@@ -3341,7 +3342,9 @@ components:
     Cursor:
       type: string
       description: Opaque pagination or sync cursor; never parse or construct one
-      pattern: '^[A-Za-z0-9_-]{1,512}$'
+      pattern: '^[A-Za-z0-9_-]+$'
+      minLength: 1
+      maxLength: 2048
       example: c2VxPTEyMzQ1
     Uuid:
       type: string
@@ -3567,7 +3570,11 @@ components:
       required: [library_id, media_kinds]
       properties:
         library_id: {$ref: '#/components/schemas/LibraryId'}
-        media_kinds: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/MediaKind'}}
+        media_kinds:
+          type: array
+          uniqueItems: true
+          description: Every kind the library serves, the same list as the catalog's Library.media - the primary root's kind, the kind of each additional root, and podcast when a podcast source targets the library.
+          items: {$ref: '#/components/schemas/MediaKind'}
     MeLimits:
       type: object
       required: [requests_per_minute, streams_per_device, max_request_body_bytes]
@@ -4676,11 +4683,15 @@ components:
         file_error_codes:
           type: object
           description: >-
-            File reports of the accepted manifest by code (music roots; empty
-            for other kinds): unsupported_codec, malformed_media,
+            File reports of the accepted manifest by code (music and
+            audiobook roots): unsupported_codec, malformed_media,
             media_changed, invalid_path (a path that is not valid UTF-8 or is
             too long; shown with U+FFFD replacements), special_file (a
-            symlink, FIFO, socket or device, skipped without opening).
+            symlink, FIFO, socket or device, skipped without opening),
+            unreadable_directory (a sub-folder that could not be listed; it
+            is skipped, the rest of the root is scanned, and every file
+            known under it keeps its catalog record, so it is never treated
+            as removed).
           additionalProperties: {type: integer, minimum: 1}
         overflow_files:
           type: integer
