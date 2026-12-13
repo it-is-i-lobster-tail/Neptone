@@ -106,7 +106,10 @@ final class SettingsUITests: NeptoneUITestCase {
         tab("Settings")
         waitFor(button("Downloads")).tap()
         waitFor(app.switches.firstMatch)
+        // Below Quality, Podcasts and Storage.
+        for _ in 0..<4 where !app.staticTexts["Nothing downloaded yet."].isHittable { app.swipeUp() }
         XCTAssertTrue(app.staticTexts["Nothing downloaded yet."].exists)
+        XCTAssertFalse(app.buttons["storage.removeAll"].isEnabled, "nothing to remove")
         app.navigationBars.buttons.firstMatch.tap()
 
         waitFor(button("FAQ")).tap()
