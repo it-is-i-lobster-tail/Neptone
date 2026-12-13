@@ -131,8 +131,8 @@ struct EncryptedFileTests {
     @Test func masterKeyIsCreatedOnceAndReused() throws {
         let secrets = InMemorySecretStore()
         let keyring = DownloadKeyring(secrets: secrets)
-        let first = try keyring.masterKey().withUnsafeBytes { Data($0) }
-        let second = try keyring.masterKey().withUnsafeBytes { Data($0) }
+        let first = try keyring.masterKey(createIfMissing: true).withUnsafeBytes { Data($0) }
+        let second = try keyring.masterKey(createIfMissing: true).withUnsafeBytes { Data($0) }
         #expect(first == second)
         #expect(first.count == 32)
         #expect(try secrets.data(for: DownloadKeyring.masterKeyAccount) == first)

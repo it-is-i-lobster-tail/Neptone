@@ -30,6 +30,11 @@ actor FakeRemoteAPI: RemoteAPI {
     private(set) var appliedMutations: [OutboxMutation] = []
     private(set) var fetchCursors: [String?] = []
     var revoked = false
+    /// The server's clock, stamped on every response (nil simulates a transport that doesn't
+    /// supply one).
+    var serverClock: Date? = Date(timeIntervalSince1970: 1_800_000_000)
+
+    func setServerClock(_ date: Date?) { serverClock = date }
 
     // MARK: Server-side changes
 
@@ -92,7 +97,7 @@ actor FakeRemoteAPI: RemoteAPI {
             let hasMore = end < entities.count
             return ChangePage(upserts: slice, deletions: [],
                               nextCursor: hasMore ? "snap:\(end):\(snapshotSequence)" : "seq:\(snapshotSequence)",
-                              hasMore: hasMore)
+                              hasMore: hasMore, serverTime: serverClock)
         }
 
         guard let from = Int(cursor!.dropFirst(4)) else { throw RemoteAPIError.rejected(status: 400, code: "bad_cursor") }
@@ -104,7 +109,8 @@ actor FakeRemoteAPI: RemoteAPI {
             upserts: slice.compactMap(\.entity),
             deletions: slice.compactMap(\.deletion),
             nextCursor: "seq:\(last)",
-            hasMore: pending.count > slice.count
+            hasMore: pending.count > slice.count,
+            serverTime: serverClock
         )
     }
 
@@ -117,7 +123,9 @@ actor FakeRemoteAPI: RemoteAPI {
         if let (earlier, receipt) = processed[idempotencyKey] {
             guard earlier == mutation else { throw RemoteAPIError.rejected(status: 422, code: "idempotency_key_reused") }
             if failure == .lostResponse { throw RemoteAPIError.transient("response lost") }
-            return receipt
+            var replay = receipt
+            replay.serverTime = serverClock
+            return replay
         }
 
         let receipt: MutationReceipt
@@ -141,7 +149,9 @@ actor FakeRemoteAPI: RemoteAPI {
         processed[idempotencyKey] = (mutation, receipt)
         appliedMutations.append(mutation)
         if failure == .lostResponse { throw RemoteAPIError.transient("response lost") }
-        return receipt
+        var stamped = receipt
+        stamped.serverTime = serverClock
+        return stamped
     }
 
     private static func key(for entity: CatalogEntity) -> String {

@@ -80,6 +80,29 @@ enum PlaybackRate {
     static func clamp(_ rate: Float) -> Float {
         min(max(rate, range.lowerBound), range.upperBound)
     }
+
+    /// "1×", "1.25×", "0.5×".
+    static func title(_ rate: Float) -> String {
+        rate.formatted(.number.precision(.fractionLength(0...2))) + "×"
+    }
+}
+
+/// When to stop playing on its own.
+enum SleepTimer: Hashable, Sendable {
+    /// After this many minutes of listening (paused time doesn't count).
+    case minutes(Int)
+    case endOfChapter
+    case endOfItem
+
+    static let minuteChoices = [5, 15, 30, 45, 60]
+
+    var title: String {
+        switch self {
+        case .minutes(let minutes): "\(minutes) Minutes"
+        case .endOfChapter: "End of Chapter"
+        case .endOfItem: "End of Episode"
+        }
+    }
 }
 
 /// Supplies the source for a catalog item: a verified download when one may be played,

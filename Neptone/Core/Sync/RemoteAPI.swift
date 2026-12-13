@@ -10,6 +10,10 @@ struct ChangePage: Hashable, Sendable {
     /// Opaque; pass back unchanged to continue from here.
     var nextCursor: String
     var hasMore: Bool
+    /// The server's clock for this response (HTTP `Date` or a body timestamp). Required for
+    /// the exchange to count as server contact for the 30-day offline rule: without it the
+    /// device can't prove the server was reached at a particular time, so it fails closed.
+    var serverTime: Date? = nil
 }
 
 enum CatalogEntity: Hashable, Sendable {
@@ -53,6 +57,8 @@ struct ServerProgress: Hashable, Sendable {
 struct MutationReceipt: Hashable, Sendable {
     /// New revision of the written record (progress, playlist), if it has one.
     var newRevision: Int?
+    /// The server's clock for this response; see `ChangePage.serverTime`.
+    var serverTime: Date? = nil
 }
 
 enum RemoteAPIError: Error, Hashable, Sendable {

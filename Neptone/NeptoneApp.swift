@@ -6,6 +6,7 @@ struct NeptoneApp: App {
     @State private var session: ListeningSession
     @AppStorage("appearance") private var appearance: AppAppearance = .system
     private let dependencies: AppDependencies
+    @State private var startupIssueDismissed = false
 
     init() {
         let arguments = ProcessInfo.processInfo.arguments
@@ -40,6 +41,11 @@ struct NeptoneApp: App {
                     await session.libraryModel.start()
                 }
                 .task { await dependencies.runBackgroundServices() }
+                .alert("Library Unavailable", isPresented: .constant(dependencies.startupIssue != nil && !startupIssueDismissed)) {
+                    Button("OK") { startupIssueDismissed = true }
+                } message: {
+                    Text(dependencies.startupIssue ?? "")
+                }
         }
     }
 
@@ -53,22 +59,34 @@ struct NeptoneApp: App {
 }
 
 extension AppDependencies {
-    /// `-useMockData` runs on the demo catalog; otherwise the app uses the on-device store.
-    /// `--empty-library` and `--neptune-unavailable` shape the demo for screenshots and tests.
+    /// Debug builds: `-useMockData` runs on the demo catalog (`--empty-library` and
+    /// `--neptune-unavailable` shape it for screenshots and tests), and `--isolated-store` runs
+    /// the real app on an empty throwaway store (a fresh install, for UI tests).
+    /// Release builds ignore all of these and always use the on-device store.
     static func forLaunch(arguments: [String]) -> AppDependencies {
+        #if DEBUG
         let neptuneUnavailable = arguments.contains("--neptune-unavailable")
-        guard !arguments.contains("-useMockData") else {
+        if arguments.contains("-useMockData") {
             return .mock(emptyLibrary: arguments.contains("--empty-library"), neptuneUnavailable: neptuneUnavailable)
         }
+        if arguments.contains("--isolated-store"), var isolated = AppDependencies.isolated() {
+            isolated.neptuneUnavailable = neptuneUnavailable
+            return isolated
+        }
+        #else
+        let neptuneUnavailable = false
+        #endif
         do {
             var live = try AppDependencies.live()
             live.neptuneUnavailable = neptuneUnavailable
             return live
         } catch {
-            // The store couldn't open (e.g. disk full). Run on an empty in-memory store rather
-            // than crash; nothing is lost because nothing could be written.
-            assertionFailure("Opening the store failed: \(error)")
-            return (try? AppDependencies.live(database: AppDatabase.inMemory())) ?? .mock(emptyLibrary: true)
+            // The store couldn't open (a newer version's database, disk full…). Run on an
+            // empty store that touches neither the database file nor the Keychain, and say so.
+            var fallback = AppDependencies.isolated()!
+            fallback.startupIssue = (error as? LocalizedError)?.errorDescription
+                ?? "Neptone couldn’t open your library. Nothing has been changed; try restarting Neptone."
+            return fallback
         }
     }
 }

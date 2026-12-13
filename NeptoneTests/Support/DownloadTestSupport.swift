@@ -21,12 +21,14 @@ final class FakeDownloadFetcher: DownloadFetcher {
     }
 
     let content: [MediaRef: Data]
+    let contentType: String
     let chunk: Int
     let delay: Duration
     private let state = Mutex(State())
 
-    init(content: [MediaRef: Data], chunk: Int = 16 * 1_024, delay: Duration = .zero) {
+    init(content: [MediaRef: Data], chunk: Int = 16 * 1_024, delay: Duration = .zero, contentType: String = "public.mpeg-4-audio") {
         self.content = content
+        self.contentType = contentType
         self.chunk = chunk
         self.delay = delay
     }
@@ -41,7 +43,7 @@ final class FakeDownloadFetcher: DownloadFetcher {
             $0.contentInfoCalls += 1
             $0.profiles.append(profile)
         }
-        return MediaContentInfo(length: Int64(data.count), contentType: "public.mpeg-4-audio", digest: ContentDigest.sha256(data))
+        return MediaContentInfo(length: Int64(data.count), contentType: contentType, digest: ContentDigest.sha256(data))
     }
 
     func bytes(for ref: MediaRef, profile: AudioProfile, from offset: Int64, length: Int64) -> AsyncThrowingStream<Data, any Error> {
@@ -113,6 +115,7 @@ struct DownloadHarness {
     let secrets = InMemorySecretStore()
     let network: ManualNetworkMonitor
     let clock = ManualWallClock()
+    let monotonic = ManualMonotonicClock()
     let fetcher: FakeDownloadFetcher
     let manager: DownloadManager
 
@@ -129,8 +132,13 @@ struct DownloadHarness {
         manager = DownloadManager(
             database: self.database, directory: self.directory, fetcher: self.fetcher,
             keyring: DownloadKeyring(secrets: store), network: self.network,
-            storage: FixedStorageInspector(bytes: storage), clock: clock, syncInterval: 16 * 1_024
+            storage: FixedStorageInspector(bytes: storage), clock: clock, monotonic: monotonic, syncInterval: 16 * 1_024
         )
+    }
+
+    /// A successful server exchange at the server's `time` (defaults to the device clock).
+    func contact(at time: Date? = nil) async {
+        await manager.noteServerContact(serverTime: time ?? clock.now())
     }
 
     func record(_ ref: MediaRef) async -> DownloadRecord? {

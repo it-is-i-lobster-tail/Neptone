@@ -1,3 +1,7 @@
+#if DEBUG
+// Demo-catalog repositories for previews, tests and `-useMockData`. Not compiled into release
+// builds, so a shipped app can never show fake data.
+
 import Foundation
 
 // In-memory repositories over `MockCatalog`. State lives for the life of the process, which
@@ -188,3 +192,4 @@ actor MockDownloadsRepository: DownloadsRepository {
 
     func offlineAvailability() -> OfflineAvailability { .available(daysRemaining: 30) }
 }
+#endif

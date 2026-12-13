@@ -144,3 +144,86 @@ struct AVPlaybackEngineTests {
         #expect(newDevice == nil)
     }
 }
+
+/// A big synthetic WAV (PCM sine) written at test time, so no large fixture is committed.
+enum LargeAudioFixture {
+    static func makeWAV(megabytes: Int) throws -> URL {
+        let url = FileManager.default.temporaryDirectory.appending(path: "stress-\(megabytes)mb.wav")
+        let sampleRate = 22_050
+        let bytesPerSample = 2
+        let dataSize = megabytes * 1_024 * 1_024 / bytesPerSample * bytesPerSample
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size == dataSize + 44 { return url }
+
+        var header = Data()
+        func append<T: FixedWidthInteger>(_ value: T) { withUnsafeBytes(of: value.littleEndian) { header.append(contentsOf: $0) } }
+        header.append(contentsOf: Array("RIFF".utf8)); append(UInt32(36 + dataSize))
+        header.append(contentsOf: Array("WAVEfmt ".utf8)); append(UInt32(16)); append(UInt16(1)); append(UInt16(1))
+        append(UInt32(sampleRate)); append(UInt32(sampleRate * bytesPerSample)); append(UInt16(bytesPerSample)); append(UInt16(16))
+        header.append(contentsOf: Array("data".utf8)); append(UInt32(dataSize))
+
+        // One second of a 440 Hz tone, repeated.
+        var second = Data(capacity: sampleRate * bytesPerSample)
+        for n in 0..<sampleRate {
+            let sample = Int16(sin(2 * .pi * 440 * Double(n) / Double(sampleRate)) * 8_000)
+            withUnsafeBytes(of: sample.littleEndian) { second.append(contentsOf: $0) }
+        }
+        FileManager.default.createFile(atPath: url.path, contents: header)
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        var written = 0
+        while written < dataSize {
+            let piece = second.prefix(dataSize - written)
+            try handle.write(contentsOf: piece)
+            written += piece.count
+        }
+        return url
+    }
+}
+
+@Suite("Resource loader stress")
+@MainActor
+struct ResourceLoaderStressTests {
+    @Test func largeFileWithOverlappingAndCancelledRequests() async throws {
+        let url = try LargeAudioFixture.makeWAV(megabytes: 50)
+        let fileSize = Int64(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0)
+        #expect(fileSize >= 50 * 1_024 * 1_024)
+        let ref = MediaRef(.audiobooks, "bk_stress")
+        let provider = FakeMediaDataProvider(files: [ref: url])
+        let loader = ResourceLoader(source: ProviderByteSource(provider: provider, ref: ref, profile: .original), sliceSize: 128 * 1_024)
+        let asset = loader.makeAsset(identifier: "stress")
+        let duration = try await asset.load(.duration).seconds
+        #expect(duration > 1_000)
+
+        let item = AVPlayerItem(asset: asset)
+        let player = AVPlayer(playerItem: item)
+        player.isMuted = true
+        player.play()
+        #expect(await waitUntil { player.currentTime().seconds > 0.1 })
+
+        // Jump around faster than requests can finish: AVFoundation cancels and overlaps them.
+        var generator = SeededGenerator(seed: 42)
+        for _ in 0..<40 {
+            let target = Double.random(in: 0..<(duration - 30), using: &generator)
+            item.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+            try await Task.sleep(for: .milliseconds(Int.random(in: 5...60, using: &generator)))
+        }
+        let finalTarget = duration - 20
+        _ = await item.seek(to: CMTime(seconds: finalTarget, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        #expect(await waitUntil(timeout: .seconds(20)) { player.currentTime().seconds >= finalTarget + 0.3 })
+
+        let reads = provider.recordedReads
+        #expect(!reads.isEmpty)
+        #expect(reads.allSatisfy { $0.lowerBound >= 0 && $0.upperBound <= fileSize && $0.count <= 128 * 1_024 })
+        #expect(reads.contains { $0.lowerBound > fileSize / 2 }, "served ranges deep in the file")
+        let afterPlay = loader.diagnostics()
+        #expect(afterPlay.received > 10)
+
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        #expect(await waitUntil(timeout: .seconds(10)) { loader.diagnostics().active == 0 }, "no request left running")
+        let final = loader.diagnostics()
+        #expect(final.completed + final.cancelled == final.received, "every request completed or was cancelled: \(final)")
+        print("Loader stress: \(final.received) requests, \(final.cancelled) cancelled, \(reads.count) reads")
+    }
+}
