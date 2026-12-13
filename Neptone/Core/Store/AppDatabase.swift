@@ -316,6 +316,8 @@ extension AppDatabase {
         /// mark used by the 30-day offline rule.
         case offlineClock
         case account
+        /// `disabled` or `reenroll` while the account can't be used; nil when active.
+        case accountStatus
         case downloadSettings
         /// `HomeSnapshot` (JSON) from `GET /v1/me/home`.
         case home

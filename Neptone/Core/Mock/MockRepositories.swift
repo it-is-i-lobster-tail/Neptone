@@ -154,6 +154,23 @@ actor MockAccountRepository: AccountRepository {
         current = .revoked(serverName: current.account?.serverName ?? "NeptoneD")
         broadcaster.send(current)
     }
+
+    func markDisabled() {
+        guard let account = current.account else { return }
+        current = .disabled(account)
+        broadcaster.send(current)
+    }
+
+    func markNeedsReenrollment() {
+        guard let account = current.account else { return }
+        current = .needsReenrollment(account)
+        broadcaster.send(current)
+    }
+
+    func update(from me: ServerAccount) {
+        current = .signedIn(me)
+        broadcaster.send(current)
+    }
 }
 
 actor MockDownloadsRepository: DownloadsRepository {

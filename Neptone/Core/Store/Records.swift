@@ -5,7 +5,13 @@ import GRDB
 // become JSON columns.
 
 extension MediaKind: DatabaseValueConvertible {}
-extension AudioProfile: DatabaseValueConvertible {}
+extension AudioProfile: DatabaseValueConvertible {
+    var databaseValue: DatabaseValue { rawValue.databaseValue }
+
+    static func fromDatabaseValue(_ dbValue: DatabaseValue) -> AudioProfile? {
+        String.fromDatabaseValue(dbValue).map { AudioProfile($0) }
+    }
+}
 extension DownloadState: DatabaseValueConvertible {}
 
 extension Artist: FetchableRecord, PersistableRecord { static let databaseTableName = "artist" }

@@ -81,7 +81,7 @@ actor SyncEngine {
         } catch RemoteAPIError.cursorExpired {
             report = try await fullResync()
         }
-        try await pullProgress()
+        report.deletedItems += try await pullAccountState()
         await reportContact()
         if !report.deletedItems.isEmpty {
             await onItemsDeleted(report.deletedItems)
@@ -89,20 +89,66 @@ actor SyncEngine {
         return report
     }
 
-    /// Server positions arrive separately from the change feed.
-    private func pullProgress() async throws {
-        let snapshot: ProgressSnapshot
+    /// Positions and lists outside the change feed, reconciled table by table.
+    private func pullAccountState() async throws -> [MediaRef] {
+        let snapshot: AccountSnapshot
         do {
-            snapshot = try await remote.fetchProgress()
+            snapshot = try await remote.fetchAccountState()
         } catch let error as RemoteAPIError {
             try await handleAccountError(error)
             throw error
         }
         latestServerTime = Self.later(latestServerTime, snapshot.serverTime)
-        guard !snapshot.progress.isEmpty else { return }
-        try await database.writer.write { db in
+        return try await database.writer.write { db -> [MediaRef] in
+            var removed: [MediaRef] = []
+            if let books = snapshot.books {
+                removed += try Self.replace(Book.self, with: books, kind: .audiobooks, in: db)
+            }
+            if let shows = snapshot.shows {
+                _ = try Self.replace(Show.self, with: shows, kind: nil, in: db)
+            }
+            if let episodes = snapshot.episodes {
+                removed += try Self.replace(Episode.self, with: episodes, kind: .podcasts, in: db)
+            }
+            if let playlists = snapshot.playlists {
+                // Playlists with queued local edits keep their local form until those are sent.
+                let pending = Set(try OutboxEntry.filter(Column("state") != OutboxState.failed.rawValue).fetchAll(db).compactMap(\.mutation.playlistID))
+                let incoming = Set(playlists.map(\.id))
+                for local in try Playlist.fetchAll(db) where !incoming.contains(local.id) && !pending.contains(local.id) {
+                    try local.delete(db)
+                }
+                for playlist in playlists where !pending.contains(playlist.id) { try playlist.save(db) }
+            }
+            if let favorites = snapshot.favorites {
+                let pending = Set(try OutboxEntry.filter(Column("coalesceKey").like("favorite:%")).fetchAll(db).compactMap(\.coalesceKey))
+                func isPending(_ ref: MediaRef) -> Bool {
+                    pending.contains(OutboxMutation.setFavorite(ref: ref, isFavorite: true).coalesceKey ?? "")
+                }
+                for record in try FavoriteRecord.fetchAll(db) {
+                    let ref = MediaRef(record.kind, record.itemID)
+                    if !favorites.contains(ref), !isPending(ref) { try record.delete(db) }
+                }
+                for ref in favorites where !isPending(ref) {
+                    try FavoriteRecord(kind: ref.kind, itemID: ref.id, createdAt: Date()).insert(db, onConflict: .ignore)
+                }
+            }
             for progress in snapshot.progress { try Self.applyServerProgress(progress, in: db) }
+            return removed
         }
+    }
+
+    /// Makes a table equal to `rows`; returns playable items that disappeared.
+    private static func replace<Row: FetchableRecord & PersistableRecord & Identifiable>(
+        _ type: Row.Type, with rows: [Row], kind: MediaKind?, in db: Database
+    ) throws -> [MediaRef] where Row.ID == String {
+        let incoming = Set(rows.map(\.id))
+        var removed: [MediaRef] = []
+        for id in try String.fetchAll(db, sql: "SELECT id FROM \(Row.databaseTableName)") where !incoming.contains(id) {
+            try db.execute(sql: "DELETE FROM \(Row.databaseTableName) WHERE id = ?", arguments: [id])
+            if let kind { removed.append(MediaRef(kind, id)) }
+        }
+        for row in rows { try row.save(db) }
+        return removed
     }
 
     private func handleAccountError(_ error: RemoteAPIError) async throws {

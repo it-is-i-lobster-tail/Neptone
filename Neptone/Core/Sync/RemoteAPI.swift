@@ -59,9 +59,17 @@ struct ServerProgress: Hashable, Sendable {
     var revision: Revision
 }
 
-/// Server positions for this account (continue listening), applied after the catalog.
-struct ProgressSnapshot: Hashable, Sendable {
-    var progress: [PlaybackProgress]
+/// What the change feed doesn't carry (NeptoneD's `/v1/sync` currently emits music catalog
+/// changes only): positions, and complete current lists for playlists, favourites,
+/// audiobooks and podcasts. A nil list means "not provided" (kind not configured on the
+/// server, or the feed already covers it); a provided list replaces the local table.
+struct AccountSnapshot: Hashable, Sendable {
+    var progress: [PlaybackProgress] = []
+    var playlists: [Playlist]?
+    var favorites: Set<MediaRef>?
+    var books: [Book]?
+    var shows: [Show]?
+    var episodes: [Episode]?
     var serverTime: Date?
 }
 
@@ -117,10 +125,10 @@ protocol RemoteAPI: Sendable {
     /// Sends one mutation. The server deduplicates on `idempotencyKey` and rejects a reused key
     /// carrying a different payload.
     func send(_ mutation: OutboxMutation, idempotencyKey: UUID) async throws -> MutationReceipt
-    /// Positions saved on the server. The change feed doesn't carry listening state.
-    func fetchProgress() async throws -> ProgressSnapshot
+    /// Positions and the lists the change feed doesn't carry; see `AccountSnapshot`.
+    func fetchAccountState() async throws -> AccountSnapshot
 }
 
 extension RemoteAPI {
-    func fetchProgress() async throws -> ProgressSnapshot { ProgressSnapshot(progress: [], serverTime: nil) }
+    func fetchAccountState() async throws -> AccountSnapshot { AccountSnapshot() }
 }

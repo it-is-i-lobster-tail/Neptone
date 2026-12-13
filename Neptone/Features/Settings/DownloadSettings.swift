@@ -152,9 +152,9 @@ struct DownloadSettingsScreen: View {
         .task { await model.bind(dependencies.downloads) }
     }
 
-    private func profilePicker(_ title: String, symbol: String, keyPath: WritableKeyPath<DownloadSettings, AudioProfile>) -> some View {
+    private func profilePicker(_ title: String, symbol: String, keyPath: WritableKeyPath<DownloadSettings, AudioQuality>) -> some View {
         Picker(selection: Binding(get: { model.settings[keyPath: keyPath] }, set: { value in model.update { $0[keyPath: keyPath] = value } })) {
-            ForEach(AudioProfile.allCases) { profile in
+            ForEach(AudioQuality.allCases) { profile in
                 Text(profile.title).tag(profile)
             }
         } label: {
