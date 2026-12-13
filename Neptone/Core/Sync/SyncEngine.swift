@@ -63,10 +63,13 @@ actor SyncEngine {
 
     func pull() async throws -> PullReport {
         var report = PullReport()
+        var baseline: Set<MediaRef>?
         do {
             var cursor = try database.value(for: .syncCursor)
+            let resuming = cursor != nil
             while true {
                 let page = try await fetch(since: cursor)
+                if resuming, report.pages == 0, page.isFullSnapshot { throw RemoteAPIError.cursorExpired }
                 latestServerTime = Self.later(latestServerTime, page.serverTime)
                 let deleted = try await database.writer.write { db in
                     try Self.apply(page, in: db)
@@ -79,9 +82,16 @@ actor SyncEngine {
                 if !page.hasMore { break }
             }
         } catch RemoteAPIError.cursorExpired {
+            baseline = try await database.writer.read { db in try Self.catalogRefs(in: db) }
             report = try await fullResync()
         }
         report.deletedItems += try await pullAccountState()
+        // After a resync, only what's still missing once every list is back counts as deleted
+        // (books and episodes come from list routes, not the feed).
+        if let baseline {
+            let after = try await database.writer.read { db in try Self.catalogRefs(in: db) }
+            report.deletedItems = baseline.subtracting(after).sorted { $0.description < $1.description }
+        }
         await reportContact()
         if !report.deletedItems.isEmpty {
             await onItemsDeleted(report.deletedItems)

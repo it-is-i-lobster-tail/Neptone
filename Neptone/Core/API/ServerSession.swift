@@ -52,7 +52,11 @@ actor ServerSession {
     /// One full round: account, then sync, then auto-downloads.
     @discardableResult
     func refresh() async -> Bool {
-        guard case .signedIn = await account.state() else { return false }
+        // A disabled account keeps asking, so re-enabling it on the server takes effect.
+        switch await account.state() {
+        case .signedIn, .disabled: break
+        default: return false
+        }
         do {
             let me = try await accountAPI.me()
             await account.update(from: me.account)

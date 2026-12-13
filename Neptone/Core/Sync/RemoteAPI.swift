@@ -15,6 +15,9 @@ struct ChangePage: Hashable, Sendable {
     /// the exchange to count as server contact for the 30-day offline rule: without it the
     /// device can't prove the server was reached at a particular time, so it fails closed.
     var serverTime: Date? = nil
+    /// The server answered a cursor with a complete snapshot (grants changed): local rows it
+    /// doesn't list must go, so the engine restarts as a full resync.
+    var isFullSnapshot = false
 }
 
 enum CatalogEntity: Hashable, Sendable {

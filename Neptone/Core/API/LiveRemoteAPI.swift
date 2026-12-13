@@ -158,7 +158,7 @@ struct LiveRemoteAPI: RemoteAPI {
                 }
             }
         }
-        return ChangePage(upserts: upserts, deletions: deletions, nextCursor: page.nextCursor, hasMore: page.hasMore, serverTime: capture.serverDate)
+        return ChangePage(upserts: upserts, deletions: deletions, nextCursor: page.nextCursor, hasMore: page.hasMore, serverTime: capture.serverDate, isFullSnapshot: page.fullSnapshot)
     }
 
     private func showTitle(_ id: Show.ID, known: [Show.ID: String]) async -> String {

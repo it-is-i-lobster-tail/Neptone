@@ -76,7 +76,7 @@ actor ServerDownloadFetcher: DownloadFetcher {
         return MediaContentInfo(
             length: job.bytes,
             contentType: Self.contentType(job.mimeType),
-            digest: job.sha256,
+            digest: "sha256:" + job.sha256,
             isByteRangeAccessSupported: true
         )
     }
@@ -104,8 +104,9 @@ actor ServerDownloadFetcher: DownloadFetcher {
     }
 
     func confirm(_ ref: MediaRef, profile: AudioProfile, digest: String) async {
-        guard let job = jobs[ref], job.sha256 == digest else { return }
-        let body = Schemas.DownloadConfirmation(files: [.init(fileId: job.fileID, sha256: digest)])
+        // Domain digests are `sha256:<hex>`; the server wants the bare hex.
+        guard let job = jobs[ref], digest.lowercased() == "sha256:" + job.sha256 else { return }
+        let body = Schemas.DownloadConfirmation(files: [.init(fileId: job.fileID, sha256: job.sha256)])
         _ = try? await api.call { client in
             try await client.confirmDownload(path: .init(id: job.downloadID), headers: .init(idempotencyKey: NeptoneAPI.newIdempotencyKey()), body: .json(body))
         }

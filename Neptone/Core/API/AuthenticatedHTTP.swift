@@ -131,6 +131,7 @@ struct NeptoneClientTransport: ClientTransport {
         request.path = prefix + (request.path ?? "")
         request.scheme = nil
         request.authority = nil
+        request.headerFields = Self.unescaped(request.headerFields)
         let result = try await http.send(request, body: body)
 
         var responseBody = result.body
@@ -141,6 +142,18 @@ struct NeptoneClientTransport: ClientTransport {
         }
         ResponseCapture.current?.record(result.response, serverDate: result.serverDate, errorBody: errorBody)
         return (result.response, responseBody)
+    }
+
+    /// The generator writes header parameters URI-encoded (`*` as `%2A`, the quotes of an
+    /// entity tag as `%22`), which HTTP doesn't want: `If-None-Match: %2A` is not a wildcard.
+    /// No header this API sends contains a literal `%`, so decoding is lossless.
+    static func unescaped(_ fields: HTTPFields) -> HTTPFields {
+        var result = HTTPFields()
+        for field in fields {
+            let value = field.value.contains("%") ? (field.value.removingPercentEncoding ?? field.value) : field.value
+            result.append(HTTPField(name: field.name, value: value))
+        }
+        return result
     }
 }
 
