@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# Runs the app's transport and enrollment against a real, disposable NeptoneD on loopback
-# ports 28440-28449, from the iOS Simulator.
+# Runs the app against a real, disposable NeptoneD on loopback ports 28440-28449, from the
+# iOS Simulator: the transport and enrollment suites, the app's whole live stack (enroll ->
+# /v1/me -> sync -> stream the original and a transcoded profile -> download with confirm ->
+# offline playback -> revoke), and the sign-in screen with pasted QR text.
 #
 #   Transport/run-integration.sh                 build everything, run the integration suite
 #   NEPTONED_DIR=... Transport/run-integration.sh   use another NeptoneD checkout (read only)
@@ -46,7 +48,7 @@ trap cleanup EXIT
 log() { printf '\n== %s\n' "$*"; }
 
 log "build NeptoneD from $neptoned @ $(git -C "$neptoned" rev-parse --short HEAD) into scratch"
-mkdir -p "$d"/{bin,state,backup,exchange,scratch,media,tls}
+mkdir -p "$d"/{bin,state,backup,exchange,scratch,media,tls,transcode}
 for app in api indexer pki player; do
   go build -C "$neptoned" -o "$d/bin/$app" "./cmd/neptone-$app"
 done
@@ -71,10 +73,11 @@ cp "$d/issuing/issuing-ca.pem" "$d/tls/issuing-ca.pem"
 cp "$d/tls/server-ca.pem" "$d/operator/server-ca.pem"
 cp "$d/operator-ca/ca.pem" "$d/operator/client-ca.pem"
 
-log "configure, bootstrap the operator, index a two-track fixture book"
-python3 - "$d" "$api_port" "$enroll_port" <<'PY'
-import json, pathlib, sys
+log "configure (transcoding on), bootstrap the operator, index a two-track fixture book"
+python3 - "$d" "$api_port" "$enroll_port" "$(command -v ffmpeg)" "$(command -v ffprobe)" <<'PY'
+import json, os, pathlib, sys
 d = pathlib.Path(sys.argv[1])
+ffmpeg, ffprobe = (os.path.realpath(p) for p in sys.argv[4:6])
 api, enroll = f"127.0.0.1:{sys.argv[2]}", f"127.0.0.1:{sys.argv[3]}"
 fp = (d / "operator.fp").read_text().strip()
 (d / "bootstrap.json").write_text(json.dumps({"uri": "urn:neptone:operator:integration", "fingerprint": fp, "account_id": "operator", "role": "operator"}))
@@ -82,7 +85,9 @@ cfg = {
     "listen": api, "server_name": "localhost",
     "state_dir": str(d / "state"), "backup_dir": str(d / "backup"), "exchange_dir": str(d / "exchange"),
     "tls_dir": str(d / "tls"), "scratch_dir": str(d / "scratch"), "libraries": {"demo": str(d / "media")},
-    "backup_interval_seconds": 3600,
+    "backup_interval_seconds": 3600, "ffmpeg": ffmpeg,
+    "transcode": {"cache_dir": str(d / "transcode"), "cache_max_bytes": 1 << 30, "ffmpeg": ffmpeg, "ffprobe": ffprobe,
+                  "workers": 2, "live_streams": 4},
     "enrollment": {"listen": enroll, "enroll_address": enroll, "api_address": api,
                    "per_ip_per_minute": 600, "ip_failure_limit": 1000},
 }
@@ -93,8 +98,12 @@ PY
 NEPTONE_CONFIG="$d/init-config" "$d/bin/api" init >/dev/null
 printf 'demo\n' >"$d/media/.neptone-library"
 mkdir "$d/media/Fixture Book"
-ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=440:duration=8' -metadata title="Fixture Book" -metadata track=1 -c:a aac -b:a 96k "$d/media/Fixture Book/01.m4a"
-ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=220:duration=8' -metadata title="Fixture Book" -metadata track=2 -c:a libmp3lame "$d/media/Fixture Book/02.mp3"
+# 60 s tracks, long enough to seek a live transcode. 96 kbps AAC offers the 64/32 profiles.
+ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=440:duration=60' -metadata title="Fixture Book" -metadata track=1 -c:a aac -b:a 96k "$d/media/Fixture Book/01.m4a"
+ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=220:duration=60' -metadata title="Fixture Book" -metadata track=2 -c:a libmp3lame -b:a 128k "$d/media/Fixture Book/02.mp3"
+# A one-track book: server-prepared downloads take single-file items.
+mkdir "$d/media/Single Book"
+ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=330:duration=30' -metadata title="Single Book" -metadata track=1 -c:a aac -b:a 96k "$d/media/Single Book/01.m4a"
 NEPTONE_CONFIG="$d/config" "$d/bin/indexer" -ffprobe "$(command -v ffprobe)" -ffmpeg "$(command -v ffmpeg)" 2>"$d/indexer.log" || { cat "$d/indexer.log" >&2; exit 1; }
 
 log "start neptone-api on $api_port (enrollment $enroll_port)"
@@ -133,6 +142,7 @@ TEST_RUNNER_NEPTONE_TESTBED="$control" xcodebuild test \
   -project Neptone.xcodeproj -scheme Neptone -destination "$destination" \
   -derivedDataPath "$root/.derivedData" \
   -only-testing:NeptoneTests/TransportIntegrationTests \
+  -only-testing:NeptoneTests/LiveStackIntegrationTests \
   -only-testing:NeptoneUITests/LiveSignInUITests 2>&1 | tee "$d/xcodebuild.log" | grep -E '^(integration:|✔|✘|◇ Test run)|Test Case .*(passed|failed)|error:'
 status=${PIPESTATUS[0]}
 set -e
@@ -141,4 +151,6 @@ if [[ $status != 0 ]]; then
   echo "--- testbed log"; cat "$d/testbed.log"
   exit "$status"
 fi
-echo "PASS: enrollment, /v1/me, range reads, download stream, AVPlayer (both paths), renewal, copied-key conflict, revocation, weak-server refusals, live sign-in UI"
+grep -q transcode_self_test_failed "$d/server.log" && { echo "--- transcoder self-test failed:"; grep transcode_self_test "$d/server.log"; }
+echo "PASS: enrollment, /v1/me, range reads, AVPlayer, renewal, copied-key conflict, revocation, weak-server refusals;"
+echo "      live stack: sync, original + transcoded (live, ?t= seek, cached ranges), download with confirm, offline playback, revoke; live sign-in UI"

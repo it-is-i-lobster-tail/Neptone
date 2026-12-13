@@ -5,7 +5,7 @@ import Testing
 
 /// End-to-end tests against a real NeptoneD started by `Transport/run-integration.sh`, which
 /// sets `TEST_RUNNER_NEPTONE_TESTBED` to its control endpoint. Skipped otherwise.
-private enum Testbed {
+enum Testbed {
     static let control = ProcessInfo.processInfo.environment["NEPTONE_TESTBED"].flatMap(URL.init(string:))
     static var enabled: Bool { control != nil }
 
