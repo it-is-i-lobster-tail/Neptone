@@ -100,9 +100,12 @@ final class E02_Music: LiveE2ETestCase {
         let account = account("music")
         // The stack and its cache are shared by both simulators (and playback may run on into
         // the next tracks), so pick an album track whose 160 kbps representation is not cached.
+        // The corpus has the same prelude titles in more than one library: resolve them in the
+        // album the UI opens.
+        let album = "The Complete Works of Frédéric Chopin"
         var transcoded = "", trackID = ""
         for title in ["Prelude op. 28 no. 14", "Prelude op. 28 no. 1", "Prelude op. 28 no. 7, 8"] {
-            let id = try await musicTrackID(title, account: account)
+            let id = try await musicTrackID(title, album: album, account: account)
             if try await representation(trackID: id, profile: "160", account: account)?["ready"] as? Bool == false {
                 transcoded = title
                 trackID = id
@@ -112,10 +115,10 @@ final class E02_Music: LiveE2ETestCase {
         XCTAssertFalse(transcoded.isEmpty, "every album track's 160 kbps representation was already cached")
         if transcoded.isEmpty {
             transcoded = "Prelude op. 28 no. 14"
-            trackID = try await musicTrackID(transcoded, account: account)
+            trackID = try await musicTrackID(transcoded, album: album, account: account)
         }
         try tab("Music")
-        try openAlbum("The Complete Works of Frédéric Chopin")
+        try openAlbum(album)
         try waitFor(button(startingWith: transcoded + ",")).tap()
         try openPlayer()
         try waitForPlayback(past: 3) // live
@@ -123,17 +126,27 @@ final class E02_Music: LiveE2ETestCase {
         let cached = (try? await eventually("160 kbps representation cached", timeout: 120, interval: 3) {
             (try? await self.representation(trackID: trackID, profile: "160", account: account))??["ready"] as? Bool == true
         }) != nil
-        knownGap("After a complete live play the 160 kbps representation did not become ready on a fresh stack (it did on a reused one): the second play may be live again (NeptoneD transcode cache)", strict: false) { cached }
+        XCTAssertTrue(cached, "after a live play the 160 kbps representation of \(transcoded) (\(trackID)) becomes ready")
         try waitFor(button(startingWith: transcoded + ",")).tap()
         try openPlayer()
         try seekPlayer(to: 0.5) // cached: byte ranges
         try waitForPlayback(past: 17)
     }
 
-    func musicTrackID(_ title: String, account: String) async throws -> String {
-        let tracks = try await serverGET(account: account, "/v1/music/tracks?limit=100") as? [String: Any]
-        let list = tracks?["tracks"] as? [[String: Any]] ?? []
-        return try XCTUnwrap(list.first { $0["title"] as? String == title }?["id"] as? String)
+    /// The id of the track titled `title` in the album titled `album` (exact matches).
+    func musicTrackID(_ title: String, album: String, account: String) async throws -> String {
+        var cursor = ""
+        var albumID: String?
+        repeat {
+            let query = cursor.isEmpty ? "" : "&cursor=\(cursor)"
+            let page = try await serverGET(account: account, "/v1/albums?limit=100" + query) as? [String: Any]
+            albumID = (page?["albums"] as? [[String: Any]] ?? []).first { $0["title"] as? String == album }?["id"] as? String
+            cursor = page?["next_cursor"] as? String ?? ""
+        } while albumID == nil && !cursor.isEmpty
+        let id = try XCTUnwrap(albumID, "album \(album)")
+        let detail = try await serverGET(account: account, "/v1/albums/\(id)") as? [String: Any]
+        let tracks = detail?["tracks"] as? [[String: Any]] ?? []
+        return try XCTUnwrap(tracks.first { $0["title"] as? String == title }?["id"] as? String, "\(title) in \(album)")
     }
 
     func representation(trackID: String, profile: String, account: String) async throws -> [String: Any]? {

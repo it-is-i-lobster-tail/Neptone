@@ -475,9 +475,11 @@ final class SettingsPlanUITests: XCTestCase {
         waitForExpectations(timeout: 15)
         XCTAssertTrue(removeAll.isEnabled)
         removeAll.tap()
-        let confirm = app.buttons["Remove All Downloads"].firstMatch
         XCTAssertTrue(app.staticTexts["Remove all downloads?"].waitForExistence(timeout: 5))
-        app.sheets.buttons["Remove All Downloads"].exists ? app.sheets.buttons["Remove All Downloads"].tap() : confirm.tap()
+        // The storage row has the same label, so pick the dialog's button by identifier.
+        let confirm = app.buttons["storage.confirmRemoveAll"].firstMatch
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
         let emptied = NSPredicate(format: "label CONTAINS %@", "0 items")
         expectation(for: emptied, evaluatedWith: app.descendants(matching: .any)["storage.music"])
         waitForExpectations(timeout: 10)
