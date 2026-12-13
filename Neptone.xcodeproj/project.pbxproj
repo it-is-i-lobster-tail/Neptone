@@ -317,8 +317,6 @@
 				LIBRARY_SEARCH_PATHS = "$(inherited)";
 				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64";
 				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64-simulator";
-				"SWIFT_INCLUDE_PATHS[sdk=iphoneos*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64/Headers";
-				"SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64-simulator/Headers";
 				OTHER_LDFLAGS = "$(inherited) -lneptonetls -lresolv";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
@@ -333,6 +331,8 @@
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks",);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.brendonstanley.Neptone;
+				"SWIFT_INCLUDE_PATHS[sdk=iphoneos*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64/Headers";
+				"SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64-simulator/Headers";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -347,8 +347,6 @@
 				LIBRARY_SEARCH_PATHS = "$(inherited)";
 				"LIBRARY_SEARCH_PATHS[sdk=iphoneos*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64";
 				"LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64-simulator";
-				"SWIFT_INCLUDE_PATHS[sdk=iphoneos*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64/Headers";
-				"SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64-simulator/Headers";
 				OTHER_LDFLAGS = "$(inherited) -lneptonetls -lresolv";
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
@@ -363,6 +361,8 @@
 				LD_RUNPATH_SEARCH_PATHS = ("$(inherited)", "@executable_path/Frameworks",);
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.brendonstanley.Neptone;
+				"SWIFT_INCLUDE_PATHS[sdk=iphoneos*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64/Headers";
+				"SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64-simulator/Headers";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
@@ -385,6 +385,8 @@
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 1;
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				"SWIFT_INCLUDE_PATHS[sdk=iphoneos*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64/Headers";
+				"SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64-simulator/Headers";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Neptone.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Neptone";
 			};
 			name = Debug;
@@ -403,6 +405,8 @@
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 1;
 				BUNDLE_LOADER = "$(TEST_HOST)";
+				"SWIFT_INCLUDE_PATHS[sdk=iphoneos*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64/Headers";
+				"SWIFT_INCLUDE_PATHS[sdk=iphonesimulator*]" = "$(inherited) $(SRCROOT)/Transport/build/NeptoneTLS.xcframework/ios-arm64-simulator/Headers";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Neptone.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Neptone";
 			};
 			name = Release;
