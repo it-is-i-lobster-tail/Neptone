@@ -233,7 +233,11 @@ func startWith(sc startConfig, signer *swiftSigner, now time.Time) (*proxy, *sta
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			kind := "network"
 			var ke *kindError
-			if errors.As(err, &ke) {
+			if isExpiredAlert(err) {
+				// NeptoneD rejects an expired device leaf in the handshake. With TLS 1.3 the
+				// alert can arrive after the client's handshake finished, on the first read.
+				kind = "credential_expired"
+			} else if errors.As(err, &ke) {
 				kind = ke.kind
 			} else if errors.Is(err, context.Canceled) {
 				kind = "cancelled"
@@ -267,4 +271,11 @@ func (p *proxy) close() {
 func itoa(i int) string {
 	b, _ := json.Marshal(i)
 	return string(b)
+}
+
+// isExpiredAlert reports whether the server sent the TLS certificate_expired alert (45).
+// crypto/tls surfaces received alerts as a net.OpError "remote error" wrapping an unexported
+// alert type, so the alert's text is the only stable signal.
+func isExpiredAlert(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "tls: expired certificate")
 }

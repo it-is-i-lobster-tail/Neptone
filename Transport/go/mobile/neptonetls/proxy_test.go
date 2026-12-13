@@ -120,6 +120,18 @@ func TestProxyFailsClosed(t *testing.T) {
 			t.Fatalf("%d %v", r.StatusCode, r.Header)
 		}
 	})
+	t.Run("server says the device certificate expired", func(t *testing.T) {
+		// NeptoneD verifies the client chain in the handshake; an expired leaf gets the
+		// certificate_expired alert. Run the server's clock past the leaf's notAfter.
+		cfg := lab.Bundle(t).Main.Clone()
+		cfg.Time = func() time.Time { return time.Now().Add(5 * 365 * 24 * time.Hour) }
+		srv := newMainServer(t, lab, cfg)
+		_, res := startProxy(t, lab, srv.addr, k, chain)
+		r, _ := get(t, fmt.Sprintf("http://127.0.0.1:%d/v1/me", res.Port), "Bearer "+res.Token)
+		if r.StatusCode != 502 || r.Header.Get("X-Neptone-Transport-Error-Kind") != "credential_expired" {
+			t.Fatalf("%d %v", r.StatusCode, r.Header)
+		}
+	})
 	t.Run("unreachable", func(t *testing.T) {
 		_, res := startProxy(t, lab, "127.0.0.1:1", k, chain)
 		r, _ := get(t, fmt.Sprintf("http://127.0.0.1:%d/v1/me", res.Port), "Bearer "+res.Token)

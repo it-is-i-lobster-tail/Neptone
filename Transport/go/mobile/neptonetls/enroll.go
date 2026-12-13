@@ -123,7 +123,7 @@ func enroll(ctx context.Context, rq enrollRequest, now func() time.Time) (*enrol
 	// and CertificateVerify must be made by the (ML-DSA-65) leaf key, so the
 	// server can only authenticate with mldsa65.
 
-	var tlsStage bool
+	var tlsStage, handshakeDone bool
 	dialer := &net.Dialer{Timeout: timeout}
 	tr := &http.Transport{
 		DisableKeepAlives: true, ForceAttemptHTTP2: false, Proxy: nil, DisableCompression: true,
@@ -143,6 +143,9 @@ func enroll(ctx context.Context, rq enrollRequest, now func() time.Time) (*enrol
 				raw.Close()
 				return nil, err
 			}
+			mu.Lock()
+			handshakeDone = true
+			mu.Unlock()
 			return c, nil
 		},
 	}
@@ -158,11 +161,15 @@ func enroll(ctx context.Context, rq enrollRequest, now func() time.Time) (*enrol
 	res, err := cl.Do(hr)
 	if err != nil {
 		mu.Lock()
-		pe, stage := pinErr, tlsStage
+		pe, stage, done := pinErr, tlsStage, handshakeDone
 		mu.Unlock()
 		switch {
 		case pe != nil:
 			return nil, fail("untrusted_server", pe.Error())
+		case done:
+			// The request may have reached the server and the response been lost:
+			// retrying with the same key and code is safe (200 replay).
+			return nil, fail("network", "connection lost after the handshake: "+err.Error())
 		case stage:
 			return nil, fail("tls", err.Error())
 		default:
