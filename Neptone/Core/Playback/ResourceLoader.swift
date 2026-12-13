@@ -109,12 +109,15 @@ final class ResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecked 
                     try Task.checkCancellation()
                     let data = try await source.read(slice)
                     try Task.checkCancellation()
+                    // A short read is the end of a live stream whose length was an estimate.
+                    let ended = data.count < slice.count
                     let cancelled = await onQueue { () -> Bool in
                         guard !box.request.isCancelled else { return true }
                         dataRequest.respond(with: data)
                         return false
                     }
                     if cancelled { return }
+                    if ended { break }
                 }
             }
             await onQueue { if !box.request.isCancelled { box.request.finishLoading() } }
