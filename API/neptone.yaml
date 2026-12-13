@@ -653,8 +653,8 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Media unavailable or changed on disk, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
-          x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready]
+          description: Media unavailable or changed on disk, profile not offered, a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`), or one that failed (`encode_failed`, `output_verification_failed`; remembered for 10 minutes)
+          x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready, encode_failed, output_verification_failed]
           headers:
             Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
@@ -685,8 +685,8 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Media unavailable or changed on disk, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
-          x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready]
+          description: Media unavailable or changed on disk, profile not offered, a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`), or one that failed (`encode_failed`, `output_verification_failed`; remembered for 10 minutes)
+          x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready, encode_failed, output_verification_failed]
           headers:
             Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
@@ -911,8 +911,8 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Audio unavailable, edition changed, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
-          x-neptone-error-codes: [episode_audio_unavailable, edition_confirmation_required, media_revision_changed, profile_unavailable, representation_not_ready]
+          description: Audio unavailable, edition changed, profile not offered, a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`), or one that failed (`encode_failed`, `output_verification_failed`; remembered for 10 minutes)
+          x-neptone-error-codes: [episode_audio_unavailable, edition_confirmation_required, media_revision_changed, profile_unavailable, representation_not_ready, encode_failed, output_verification_failed]
           headers:
             Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
@@ -944,8 +944,8 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Audio unavailable, edition changed, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
-          x-neptone-error-codes: [episode_audio_unavailable, edition_confirmation_required, media_revision_changed, profile_unavailable, representation_not_ready]
+          description: Audio unavailable, edition changed, profile not offered, a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`), or one that failed (`encode_failed`, `output_verification_failed`; remembered for 10 minutes)
+          x-neptone-error-codes: [episode_audio_unavailable, edition_confirmation_required, media_revision_changed, profile_unavailable, representation_not_ready, encode_failed, output_verification_failed]
           headers:
             Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
@@ -1430,8 +1430,8 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Media unavailable or changed, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
-          x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready]
+          description: Media unavailable or changed, profile not offered, a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`), or one that failed (`encode_failed`, `output_verification_failed`; remembered for 10 minutes)
+          x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready, encode_failed, output_verification_failed]
           headers:
             Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
@@ -1463,8 +1463,8 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenStream'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Media unavailable or changed, profile not offered, or a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`)
-          x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready]
+          description: Media unavailable or changed, profile not offered, a transcode that cannot be served yet (`representation_not_ready`, with `Retry-After`), or one that failed (`encode_failed`, `output_verification_failed`; remembered for 10 minutes)
+          x-neptone-error-codes: [media_unavailable, media_revision_changed, profile_unavailable, representation_not_ready, encode_failed, output_verification_failed]
           headers:
             Retry-After: {$ref: '#/components/headers/RetryAfter'}
           content:
@@ -1810,7 +1810,12 @@ paths:
         example `flac` from a lossy source, or `320` from a 128 kbps MP3) is
         replaced per file by the closest offered profile below it, down to
         `original`; `files[].profile`, `codec` and `container` carry the
-        truth. Transcodes start at once; follow progress with
+        truth. All or nothing: every item is validated, expanded and planned
+        before anything is created, and all new downloads are created in one
+        transaction, so an unknown item, an unavailable file or reaching the
+        device limit (`409 download_limit`: more than 500 downloads per
+        device after this request) creates nothing. Repeated items answer
+        the same download. Transcodes start at once; follow progress with
         `GET /me/downloads/{id}` (long poll). Idempotent replay as in the
         conventions document: 2xx and most 4xx responses are stored.
       x-neptone-status: implemented
@@ -1832,7 +1837,7 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenWrite'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409':
-          description: Device download quota reached (500 per device), an item's media is unavailable, or an idempotent replay is in flight
+          description: Device download quota reached (500 per device, counting every new download of the request; nothing is created), an item's media is unavailable, or an idempotent replay is in flight
           x-neptone-error-codes: [download_limit, idempotency_in_progress, media_unavailable, media_revision_changed, episode_audio_unavailable]
           content:
             application/json:
@@ -1859,8 +1864,9 @@ paths:
         `304` when `wait` seconds pass without a change. A matching
         `If-None-Match` without `wait` is `304` at once. Reading a download
         reconciles it first: a changed source, a removed grant or a removed
-        item turns the affected files `stale` with `failure_code`
-        `media_revision_changed`, `access_revoked` or `item_removed`.
+        item (deleted, or marked unavailable by a rescan) turns the affected
+        files `stale` with `failure_code` `media_revision_changed`,
+        `access_revoked` or `item_removed`.
       x-neptone-status: implemented
       parameters:
         - {name: wait, in: query, description: Seconds to hold the request open for a change (needs `If-None-Match`), schema: {type: integer, minimum: 0, maximum: 30, default: 0}}
@@ -2846,8 +2852,10 @@ components:
         Start a live transcode at this source time in seconds (up to three
         decimals). Only with a transcoded `profile`: with `original` (or a
         passthrough) → `400 t_requires_transcode`; at or past the duration →
-        `400 start_out_of_range`. The response is always a live stream;
-        `X-Neptone-Start-Time` gives the actual start.
+        `400 start_out_of_range`. The response is a live stream and
+        `X-Neptone-Start-Time` gives the actual start; `t=0` on a cached
+        representation serves the cached file (with ranges) and
+        `X-Neptone-Start-Time: 0.000`.
       schema: {type: string, pattern: '^[0-9]{1,6}(\.[0-9]{1,3})?$', example: '1830.5'}
     EditionQuery:
       name: edition
@@ -2957,7 +2965,7 @@ components:
       description: 'Transcoded profiles and download files: SHA-256 of the source the bytes derive from'
       schema: {$ref: '#/components/schemas/Sha256'}
     TrailerFinal:
-      description: 'Live streams only: announces the trailer `X-Neptone-Representation-Final: ready|pending` (whether the complete file was cached when the stream ended)'
+      description: 'Live streams only: announces the trailer `X-Neptone-Representation-Final: ready|pending` (whether the complete file was cached when the stream ended). The trailer is sent only on a complete stream: a stream that fails after the status line (encoder error, truncated or corrupt source, revocation) is aborted (HTTP/2 reset), so a missing trailer means failure.'
       schema: {type: string, enum: [X-Neptone-Representation-Final]}
     RetryAfter:
       description: Seconds to wait before retrying
@@ -3455,6 +3463,8 @@ components:
         - representation_not_ready
         - t_requires_transcode
         - start_out_of_range
+        - encode_failed
+        - output_verification_failed
         - download_too_large
         - favourite_limit
         - playlist_limit
@@ -4488,7 +4498,7 @@ components:
         files_ready: {type: integer, minimum: 0}
         estimated_bytes: {type: integer, format: int64, minimum: 0}
         bytes: {type: integer, format: int64, nullable: true, description: Exact total once ready}
-        failure_code: {type: string, nullable: true, description: 'Why a file is `failed` (`transcode_failed`, `transcode_queue_full`, `disk_full`, `source_unsupported`, ...) or `stale` (`media_revision_changed`, `access_revoked`, `item_removed`, `media_unavailable`, `episode_audio_unavailable`); the first such file for a download. Treat unknown values as opaque.'}
+        failure_code: {type: string, nullable: true, enum: [encode_failed, output_verification_failed, timeout, cancelled, cache_full, disk_full, transcode_queue_full, transcode_stopping, profile_unavailable, item_removed, access_revoked, media_revision_changed, representation_changed, episode_audio_unavailable], description: 'Why a file is `failed` (`encode_failed`: the encoder refused or failed on the source; `output_verification_failed`: the output did not match the source, e.g. a truncated or corrupt source; `timeout`; `cancelled`; `cache_full`; `disk_full`; `transcode_queue_full`; `transcode_stopping`; `profile_unavailable`) or `stale` (`item_removed`: the library no longer offers the item; `access_revoked`; `media_revision_changed`; `representation_changed`; `episode_audio_unavailable`); for a download, the first such file. A closed set; see docs/transcoding.md.'}
         created_at: {$ref: '#/components/schemas/Timestamp'}
         updated_at: {$ref: '#/components/schemas/Timestamp'}
         offline_until: {type: string, format: date-time, nullable: true, description: Last moment this device may play the files offline (rolls forward on each successful contact)}
@@ -4507,7 +4517,7 @@ components:
         files_ready: {type: integer, minimum: 0}
         estimated_bytes: {type: integer, format: int64, minimum: 0}
         bytes: {type: integer, format: int64, nullable: true}
-        failure_code: {type: string, nullable: true, description: 'Why a file is `failed` (`transcode_failed`, `transcode_queue_full`, `disk_full`, `source_unsupported`, ...) or `stale` (`media_revision_changed`, `access_revoked`, `item_removed`, `media_unavailable`, `episode_audio_unavailable`); the first such file for a download. Treat unknown values as opaque.'}
+        failure_code: {type: string, nullable: true, enum: [encode_failed, output_verification_failed, timeout, cancelled, cache_full, disk_full, transcode_queue_full, transcode_stopping, profile_unavailable, item_removed, access_revoked, media_revision_changed, representation_changed, episode_audio_unavailable], description: 'Why a file is `failed` (`encode_failed`: the encoder refused or failed on the source; `output_verification_failed`: the output did not match the source, e.g. a truncated or corrupt source; `timeout`; `cancelled`; `cache_full`; `disk_full`; `transcode_queue_full`; `transcode_stopping`; `profile_unavailable`) or `stale` (`item_removed`: the library no longer offers the item; `access_revoked`; `media_revision_changed`; `representation_changed`; `episode_audio_unavailable`); for a download, the first such file. A closed set; see docs/transcoding.md.'}
         created_at: {$ref: '#/components/schemas/Timestamp'}
         updated_at: {$ref: '#/components/schemas/Timestamp'}
         offline_until: {type: string, format: date-time, nullable: true}
@@ -4533,7 +4543,7 @@ components:
         sha256: {type: string, nullable: true, pattern: '^[0-9a-f]{64}$'}
         url: {type: string, example: /v1/me/downloads/9f2c4e1a7b3d5f60a1b2c3d4e5f60718/files/3b7e9a1c5d2f4e6a8b0c1d2e3f405162}
         confirmed_at: {type: string, format: date-time, nullable: true}
-        failure_code: {type: string, nullable: true, description: 'Why a file is `failed` (`transcode_failed`, `transcode_queue_full`, `disk_full`, `source_unsupported`, ...) or `stale` (`media_revision_changed`, `access_revoked`, `item_removed`, `media_unavailable`, `episode_audio_unavailable`); the first such file for a download. Treat unknown values as opaque.'}
+        failure_code: {type: string, nullable: true, enum: [encode_failed, output_verification_failed, timeout, cancelled, cache_full, disk_full, transcode_queue_full, transcode_stopping, profile_unavailable, item_removed, access_revoked, media_revision_changed, representation_changed, episode_audio_unavailable], description: 'Why a file is `failed` (`encode_failed`: the encoder refused or failed on the source; `output_verification_failed`: the output did not match the source, e.g. a truncated or corrupt source; `timeout`; `cancelled`; `cache_full`; `disk_full`; `transcode_queue_full`; `transcode_stopping`; `profile_unavailable`) or `stale` (`item_removed`: the library no longer offers the item; `access_revoked`; `media_revision_changed`; `representation_changed`; `episode_audio_unavailable`); for a download, the first such file. A closed set; see docs/transcoding.md.'}
     DownloadsPage:
       type: object
       required: [downloads, next_cursor]
@@ -4990,7 +5000,7 @@ components:
         started_at: {type: string, format: date-time, nullable: true}
         finished_at: {type: string, format: date-time, nullable: true}
         output_bytes: {type: integer, format: int64, nullable: true}
-        failure_code: {type: string, nullable: true}
+        failure_code: {type: string, nullable: true, enum: [encode_failed, output_verification_failed, timeout, cancelled, cache_full, disk_full, media_revision_changed], description: 'Why a failed job failed (a closed set; see docs/transcoding.md)'}
     AdminDownload:
       type: object
       required: [id, account_id, device_id, kind, item_id, profile, state, files_total, files_ready, confirmed_files, bytes, created_at, updated_at]

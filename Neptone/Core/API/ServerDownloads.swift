@@ -218,7 +218,7 @@ actor ServerDownloadFetcher: DownloadFetcher {
     static func job(from download: Schemas.Download, item: String? = nil) throws -> Job? {
         switch download.state {
         case .stale: throw ServerDownloadError.stale
-        case .failed where item == nil: throw ServerDownloadError.failed(download.failureCode)
+        case .failed where item == nil: throw ServerDownloadError.failed(download.failureCode?.rawValue)
         case .failed, .queued, .transcoding, .ready, ._unknown: break
         }
         let file: Schemas.DownloadFile
@@ -235,7 +235,7 @@ actor ServerDownloadFetcher: DownloadFetcher {
             file = first
         }
         switch file.state {
-        case .failed: throw ServerDownloadError.failed(file.failureCode)
+        case .failed: throw ServerDownloadError.failed(file.failureCode?.rawValue)
         case .stale: throw ServerDownloadError.stale
         case .queued, .transcoding, ._unknown: return nil
         case .ready:

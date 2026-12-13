@@ -1116,7 +1116,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
                 sha256: ready ? Self.sha256(bytes) : nil,
                 url: "/v1/me/downloads/\(job.id)/files/\(file.fileID)",
                 confirmedAt: job.confirmedFiles.contains(file.fileID) ? job.confirmed : nil,
-                failureCode: failed ? "transcode_failed" : nil
+                failureCode: failed ? .encodeFailed : nil
             )
         }
         return Schemas.Download(
