@@ -94,6 +94,17 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
         throw URLError(.unsupportedURL)
     }
 
+    func stream(for request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<Data, any Error>) {
+        let (body, response) = try await data(for: request)
+        let stream = AsyncThrowingStream<Data, any Error> { continuation in
+            // Two chunks, to exercise reassembly.
+            continuation.yield(body.prefix(body.count / 2))
+            continuation.yield(body.dropFirst(body.count / 2))
+            continuation.finish()
+        }
+        return (response, stream)
+    }
+
     private func respond(_ request: URLRequest) -> (Int, [String: String], Data) {
         with { s -> (Int, [String: String], Data) in
             let path = request.url!.path
@@ -122,6 +133,14 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
             }
             guard s.acceptedKeys.contains(active.key) else { return problem(403, "device_denied") }
             switch (request.httpMethod ?? "GET", path) {
+            case ("GET", "/v1/echo"), ("POST", "/v1/echo"):
+                var echo: [String: String] = ["query": request.url?.query ?? ""]
+                for name in ["If-Match", "If-None-Match", "Range", "Content-Type", "Idempotency-Key"] {
+                    echo[name] = request.value(forHTTPHeaderField: name)
+                }
+                if let body = request.httpBody { echo["body"] = String(decoding: body, as: UTF8.self) }
+                return (200, ["Content-Type": "application/json", "ETag": "\"abc\"",
+                              "X-Neptone-Server-Date": "Sun, 13 Dec 2026 09:00:00 GMT"], try! JSONSerialization.data(withJSONObject: echo))
             case ("GET", "/v1/me"):
                 let body = """
                 {"account":{"id":"acct1","display_name":"Alice","role":"listener"},"device":{"id":"dev1","uri":"urn:neptone:device:test-phone"},

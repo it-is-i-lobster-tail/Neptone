@@ -10,6 +10,15 @@ protocol DownloadFetcher: Sendable {
     func contentInfo(for ref: MediaRef, profile: AudioProfile) async throws -> MediaContentInfo
     /// Streams the content from `offset` to the end, in order.
     func bytes(for ref: MediaRef, profile: AudioProfile, from offset: Int64, length: Int64) -> AsyncThrowingStream<Data, any Error>
+    /// The file was stored and its SHA-256 verified (server downloads: `confirm`).
+    func confirm(_ ref: MediaRef, profile: AudioProfile, digest: String) async
+    /// The listener removed the download (server downloads: `DELETE`).
+    func release(_ ref: MediaRef) async
+}
+
+extension DownloadFetcher {
+    func confirm(_ ref: MediaRef, profile: AudioProfile, digest: String) async {}
+    func release(_ ref: MediaRef) async {}
 }
 
 /// Downloads through the same `MediaDataProvider` the player streams from, in fixed-size

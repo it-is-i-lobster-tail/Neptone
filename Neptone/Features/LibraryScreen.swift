@@ -481,21 +481,11 @@ private struct LibraryEmptyState: View {
                     systemImage: kind.icon,
                     message: "Saved \(kind.title.lowercased()) will appear here."
                 )
-            case .signedOut, .revoked:
+            case .signedOut, .revoked, .disabled, .needsReenrollment:
                 ListeningEmptyState(
                     "Not signed in",
                     systemImage: kind.icon,
                     message: "Sign in to your NeptoneD server to see your \(kind.title.lowercased())."
-                )
-                ListeningActionButton("Sign in to NeptoneD", icon: "qrcode.viewfinder") {
-                    router.openSignIn()
-                }
-                .accessibilityIdentifier("library.signIn")
-            case .expired:
-                ListeningEmptyState(
-                    "Sign-in expired",
-                    systemImage: kind.icon,
-                    message: "Sign in to your NeptoneD server again with a new code."
                 )
                 ListeningActionButton("Sign in to NeptoneD", icon: "qrcode.viewfinder") {
                     router.openSignIn()

@@ -23,11 +23,16 @@ actor StoreAccountRepository: AccountRepository {
         if let revoked = try? database.value(for: .account), revoked.hasPrefix("revoked:") {
             return .revoked(serverName: String(revoked.dropFirst("revoked:".count)))
         }
-        guard let account = try? database.codable(ServerAccount.self, for: .account),
-              let stored = (try? secrets.data(for: Self.credentialAccount)) ?? nil else { return .signedOut }
-        // A credential that has expired can't renew: the device must sign in again.
+        guard let account = try? database.codable(ServerAccount.self, for: .account) else { return .signedOut }
+        switch try? database.value(for: .accountStatus) {
+        case "disabled": return .disabled(account)
+        case "reenroll": return .needsReenrollment(account)
+        default: break
+        }
+        guard let stored = (try? secrets.data(for: Self.credentialAccount)) ?? nil else { return .signedOut }
+        // An expired certificate can't renew (the server refuses it in the handshake).
         if let credential = try? CredentialStore.decode(stored), credential.notAfter <= now() {
-            return .expired(account)
+            return .needsReenrollment(account)
         }
         return .signedIn(account)
     }
@@ -40,6 +45,7 @@ actor StoreAccountRepository: AccountRepository {
         try secrets.set(nil, for: CredentialStore.pendingAccount)
         try secrets.set(result.credential, for: Self.credentialAccount)
         try database.setCodable(result.account, for: .account)
+        try database.setValue(nil, for: .accountStatus)
         broadcaster.send(state())
     }
 
@@ -50,6 +56,7 @@ actor StoreAccountRepository: AccountRepository {
         try secrets.set(nil, for: CredentialStore.pendingAccount)
         try secrets.set(nil, for: Self.credentialAccount)
         try database.setValue(nil, for: .account)
+        try database.setValue(nil, for: .accountStatus)
         await onSignOut()
         broadcaster.send(.signedOut)
     }
@@ -61,19 +68,39 @@ actor StoreAccountRepository: AccountRepository {
         try? secrets.set(nil, for: CredentialStore.pendingAccount)
         try? secrets.set(nil, for: Self.credentialAccount)
         try? database.setValue("revoked:\(name)", for: .account)
+        try? database.setValue(nil, for: .accountStatus)
         await onSignOut()
         broadcaster.send(.revoked(serverName: name))
     }
 
-    /// The server (or the clock) says the certificate expired. The credential is kept, marked
-    /// expired, so the account and downloads remain until the user signs in again.
-    func markExpired() async {
-        let store = CredentialStore(secrets: secrets)
-        if var credential = try? store.current(), credential.notAfter > now() {
-            credential.notAfter = now()
-            try? store.setCurrent(credential)
-        }
-        try? store.setPending(nil)
+    func markDisabled() async {
+        guard state().account != nil || (try? database.value(for: .accountStatus)) != nil else { return }
+        try? database.setValue("disabled", for: .accountStatus)
+        broadcaster.send(state())
+    }
+
+    /// The credential is useless now, so it's removed; the account record stays so the
+    /// library remains browsable until the listener signs in again.
+    func markNeedsReenrollment() async {
+        guard (try? database.codable(ServerAccount.self, for: .account)) != nil else { return }
+        try? secrets.set(nil, for: CredentialStore.renewalKeyAccount)
+        try? secrets.set(nil, for: CredentialStore.pendingAccount)
+        try? secrets.set(nil, for: Self.credentialAccount)
+        try? database.setValue("reenroll", for: .accountStatus)
+        broadcaster.send(state())
+    }
+
+    func update(from me: ServerAccount) async {
+        guard var account = try? database.codable(ServerAccount.self, for: .account) else { return }
+        account.grants = me.grants
+        account.displayName = me.displayName
+        account.features = me.features
+        account.certificateNotAfter = me.certificateNotAfter
+        account.certificateRenewAfter = me.certificateRenewAfter
+        account.maxOfflineDays = me.maxOfflineDays
+        if !me.deviceID.isEmpty { account.deviceID = me.deviceID }
+        try? database.setCodable(account, for: .account)
+        if (try? database.value(for: .accountStatus)) == "disabled" { try? database.setValue(nil, for: .accountStatus) }
         broadcaster.send(state())
     }
 }

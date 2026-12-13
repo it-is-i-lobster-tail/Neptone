@@ -91,7 +91,7 @@ actor MockListeningStateRepository: ListeningStateRepository {
         progress = saved.reduce(into: [:]) { result, entry in
             result[entry.key] = PlaybackProgress(
                 ref: entry.key, position: entry.value, isFinished: false,
-                updatedAt: Date(timeIntervalSince1970: 0), serverRevision: 1
+                updatedAt: Date(timeIntervalSince1970: 0), serverRevision: "00000000000000000000000000000001"
             )
         }
     }
@@ -152,6 +152,23 @@ actor MockAccountRepository: AccountRepository {
 
     func markRevoked() {
         current = .revoked(serverName: current.account?.serverName ?? "NeptoneD")
+        broadcaster.send(current)
+    }
+
+    func markDisabled() {
+        guard let account = current.account else { return }
+        current = .disabled(account)
+        broadcaster.send(current)
+    }
+
+    func markNeedsReenrollment() {
+        guard let account = current.account else { return }
+        current = .needsReenrollment(account)
+        broadcaster.send(current)
+    }
+
+    func update(from me: ServerAccount) {
+        current = .signedIn(me)
         broadcaster.send(current)
     }
 }

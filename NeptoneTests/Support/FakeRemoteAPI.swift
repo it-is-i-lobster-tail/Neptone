@@ -46,7 +46,7 @@ actor FakeRemoteAPI: RemoteAPI {
             log.append(Change(sequence: sequence, key: key, entity: entity, deletion: nil))
             if case .progress(let progress) = entity {
                 serverProgress[progress.ref] = ServerProgress(
-                    position: progress.position, isFinished: progress.isFinished, revision: progress.serverRevision ?? 0)
+                    position: progress.position, isFinished: progress.isFinished, revision: progress.serverRevision ?? Rev.n(0))
             }
         }
     }
@@ -62,7 +62,7 @@ actor FakeRemoteAPI: RemoteAPI {
 
     /// Another device writes a position (bumping the revision).
     func otherDeviceSetsProgress(_ ref: MediaRef, position: TimeInterval) {
-        let revision = (serverProgress[ref]?.revision ?? 0) + 1
+        let revision = Rev.next(serverProgress[ref]?.revision)
         publish([.progress(PlaybackProgress(ref: ref, position: position, isFinished: false, updatedAt: Date(), serverRevision: revision))])
     }
 
@@ -134,16 +134,16 @@ actor FakeRemoteAPI: RemoteAPI {
             let existing = serverProgress[ref]
             if let existing, base != existing.revision { throw RemoteAPIError.preconditionFailed(existing) }
             if existing == nil, base != nil { throw RemoteAPIError.notFound }
-            let revision = (existing?.revision ?? 0) + 1
+            let revision = Rev.next(existing?.revision)
             publish([.progress(PlaybackProgress(ref: ref, position: position, isFinished: isFinished, updatedAt: Date(), serverRevision: revision))])
             receipt = MutationReceipt(newRevision: revision)
         case .addToPlaylist(let playlistID, let trackID):
             guard case .playlist(var playlist)? = current["playlist:\(playlistID)"] else { throw RemoteAPIError.notFound }
             playlist.trackIDs.append(trackID)
-            playlist.revision = (playlist.revision ?? 0) + 1
+            playlist.revision = Rev.next(playlist.revision)
             publish([.playlist(playlist)])
             receipt = MutationReceipt(newRevision: playlist.revision)
-        case .setFavorite:
+        default:
             receipt = MutationReceipt(newRevision: nil)
         }
         processed[idempotencyKey] = (mutation, receipt)
@@ -164,6 +164,7 @@ actor FakeRemoteAPI: RemoteAPI {
         case .episode(let value): "episode:\(value.id)"
         case .book(let value): "book:\(value.id)"
         case .progress(let value): "progress:\(value.ref)"
+        case .favorite(let ref): "favorite:\(ref)"
         }
     }
 }
@@ -193,4 +194,10 @@ actor Recorder<Value: Sendable> {
     private(set) var values: [Value] = []
     func append(_ value: Value) { values.append(value) }
     func append(contentsOf more: [Value]) { values.append(contentsOf: more) }
+}
+
+/// Revisions are 32 lowercase hex characters on the wire.
+enum Rev {
+    static func n(_ value: Int) -> Revision { String(format: "%032x", value) }
+    static func next(_ revision: Revision?) -> Revision { n((revision.flatMap { Int($0, radix: 16) } ?? 0) + 1) }
 }

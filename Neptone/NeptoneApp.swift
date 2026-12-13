@@ -69,14 +69,20 @@ struct NeptoneApp: App {
 
 extension AppDependencies {
     /// Debug builds: `-useMockData` runs on the demo catalog (`--empty-library` and
-    /// `--neptune-unavailable` shape it for screenshots and tests), and `--isolated-store` runs
-    /// the real app on an empty throwaway store (a fresh install, for UI tests).
+    /// `--neptune-unavailable` shape it for screenshots and tests), `--isolated-store` runs
+    /// the real app on an empty throwaway store (a fresh install, for UI tests), and
+    /// `--fake-server` runs the real repositories, sync and API client against an in-memory
+    /// NeptoneD (`FakeNeptoneServer`), signed in.
     /// Release builds ignore all of these and always use the on-device store.
     static func forLaunch(arguments: [String]) -> AppDependencies {
         #if DEBUG
         let neptuneUnavailable = arguments.contains("--neptune-unavailable")
         if arguments.contains("-useMockData") {
             return .mock(emptyLibrary: arguments.contains("--empty-library"), neptuneUnavailable: neptuneUnavailable)
+        }
+        if arguments.contains("--fake-server"), var connected = AppDependencies.fakeServer() {
+            connected.neptuneUnavailable = neptuneUnavailable
+            return connected
         }
         if arguments.contains("--isolated-store"), var isolated = AppDependencies.isolated() {
             isolated.neptuneUnavailable = neptuneUnavailable

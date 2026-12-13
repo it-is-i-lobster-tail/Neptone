@@ -7,6 +7,8 @@
 
 /* Begin PBXBuildFile section */
 		785100000000000000000039 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = 785100000000000000000038 /* GRDB */; };
+		7851000000000000000000A2 /* OpenAPIRuntime in Frameworks */ = {isa = PBXBuildFile; productRef = 7851000000000000000000A1 /* OpenAPIRuntime */; };
+		7851000000000000000000A5 /* HTTPTypes in Frameworks */ = {isa = PBXBuildFile; productRef = 7851000000000000000000A4 /* HTTPTypes */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -61,7 +63,7 @@
 		785100000000000000000003 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
-			files = (785100000000000000000039 /* GRDB in Frameworks */,);
+			files = (785100000000000000000039 /* GRDB in Frameworks */, 7851000000000000000000A2 /* OpenAPIRuntime in Frameworks */, 7851000000000000000000A5 /* HTTPTypes in Frameworks */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		785100000000000000000025 /* Frameworks */ = {
@@ -125,7 +127,7 @@
 			dependencies = (785100000000000000000045 /* PBXTargetDependency */,);
 			fileSystemSynchronizedGroups = (785100000000000000000002 /* Neptone */,);
 			name = Neptone;
-			packageProductDependencies = (785100000000000000000038 /* GRDB */,);
+			packageProductDependencies = (785100000000000000000038 /* GRDB */, 7851000000000000000000A1 /* OpenAPIRuntime */, 7851000000000000000000A4 /* HTTPTypes */,);
 			productName = Neptone;
 			productReference = 785100000000000000000001 /* Neptone.app */;
 			productType = "com.apple.product-type.application";
@@ -193,7 +195,7 @@
 			knownRegions = (en, Base,);
 			mainGroup = 785100000000000000000004;
 			minimizedProjectReferenceProxies = 1;
-			packageReferences = (785100000000000000000037 /* XCRemoteSwiftPackageReference "GRDB.swift" */,);
+			packageReferences = (785100000000000000000037 /* XCRemoteSwiftPackageReference "GRDB.swift" */, 7851000000000000000000A0 /* XCRemoteSwiftPackageReference "swift-openapi-runtime" */, 7851000000000000000000A3 /* XCRemoteSwiftPackageReference "swift-http-types" */,);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 785100000000000000000005 /* Products */;
 			projectDirPath = "";
@@ -520,6 +522,22 @@
 				minimumVersion = 7.9.0;
 			};
 		};
+		7851000000000000000000A0 /* XCRemoteSwiftPackageReference "swift-openapi-runtime" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-openapi-runtime";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.8.0;
+			};
+		};
+		7851000000000000000000A3 /* XCRemoteSwiftPackageReference "swift-http-types" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-http-types";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 1.0.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -527,6 +545,16 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 785100000000000000000037 /* XCRemoteSwiftPackageReference "GRDB.swift" */;
 			productName = GRDB;
+		};
+		7851000000000000000000A1 /* OpenAPIRuntime */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 7851000000000000000000A0 /* XCRemoteSwiftPackageReference "swift-openapi-runtime" */;
+			productName = OpenAPIRuntime;
+		};
+		7851000000000000000000A4 /* HTTPTypes */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 7851000000000000000000A3 /* XCRemoteSwiftPackageReference "swift-http-types" */;
+			productName = HTTPTypes;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

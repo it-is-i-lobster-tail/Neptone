@@ -27,7 +27,7 @@ func newMainServer(t *testing.T, lab *tlstest.Lab, cfg *tls.Config) *mainServer 
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		uri := r.TLS.PeerCertificates[0].URIs[0].String()
-		fmt.Fprintf(w, `{"path":%q,"device":%q,"group":%q}`, r.URL.Path, uri, r.TLS.CurveID)
+		fmt.Fprintf(w, `{"path":%q,"raw":%q,"device":%q,"group":%q}`, r.URL.Path, r.URL.EscapedPath(), uri, r.TLS.CurveID)
 	})}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })
@@ -88,6 +88,12 @@ func TestProxyStrictMTLS(t *testing.T) {
 	}
 	if r, body = get(t, base+"/_t/"+res.Token+"/v1/x", ""); r.StatusCode != 200 || !strings.Contains(body, `"/v1/x"`) {
 		t.Fatalf("capability URL: %d %s", r.StatusCode, body)
+	}
+	if r, body = get(t, base+"/_t/"+res.Token+"/v1/episodes/a%2Fb/audio", ""); r.StatusCode != 200 || !strings.Contains(body, `"raw":"/v1/episodes/a%2Fb/audio"`) {
+		t.Fatalf("escaped capability URL: %d %s", r.StatusCode, body)
+	}
+	if r, body = get(t, base+"/v1/episodes/a%2Fb/audio", "Bearer "+res.Token); r.StatusCode != 200 || !strings.Contains(body, `"raw":"/v1/episodes/a%2Fb/audio"`) {
+		t.Fatalf("escaped path: %d %s", r.StatusCode, body)
 	}
 	if r, _ = get(t, base+"/v1/me", "Bearer wrong"); r.StatusCode != 403 {
 		t.Fatalf("wrong token: %d", r.StatusCode)

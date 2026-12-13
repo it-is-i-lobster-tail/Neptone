@@ -114,8 +114,13 @@ func (p *proxy) dialTLS(ctx context.Context, network, addr string) (net.Conn, er
 func (p *proxy) authorized(r *http.Request) bool {
 	prefix := "/_t/" + p.token + "/"
 	if len(r.URL.Path) >= len(prefix) && subtle.ConstantTimeCompare([]byte(r.URL.Path[:len(prefix)]), []byte(prefix)) == 1 {
+		// Keep the rest of the path exactly as escaped (IDs may contain %2F).
+		escaped := r.URL.EscapedPath()
 		r.URL.Path = r.URL.Path[len(prefix)-1:]
 		r.URL.RawPath = ""
+		if strings.HasPrefix(escaped, prefix) {
+			r.URL.RawPath = escaped[len(prefix)-1:]
+		}
 		return true
 	}
 	return subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+p.token)) == 1

@@ -36,6 +36,9 @@ struct ArtworkRef: Hashable, Sendable, Codable {
 /// replaced the media: downloads are stale and saved positions may need reconciliation.
 typealias AudioVersion = String
 
+/// A server revision of per-account state (32 lowercase hex). Sent back as `If-Match: "<rev>"`.
+typealias Revision = String
+
 enum ContentDigest {
     static func sha256(_ data: Data) -> String {
         "sha256:" + SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
@@ -85,7 +88,11 @@ struct Playlist: Identifiable, Hashable, Sendable, Codable {
     var title: String
     var trackIDs: [Track.ID]
     /// Server revision used for conditional writes; nil until the server has seen it.
-    var revision: Int?
+    var revision: Revision?
+    /// The server's entry id for each element of `trackIDs` (same order). Removing and
+    /// reordering address entries, so a track listed twice stays unambiguous. Empty for
+    /// playlists created on this device and not yet synced.
+    var entryIDs: [String] = []
 }
 
 // MARK: Podcasts
@@ -95,6 +102,7 @@ struct Show: Identifiable, Hashable, Sendable, Codable {
     var title: String
     var author: String?
     var artwork: ArtworkRef?
+    var isFollowed = false
 }
 
 struct Episode: Identifiable, Hashable, Sendable, Codable {
@@ -108,6 +116,10 @@ struct Episode: Identifiable, Hashable, Sendable, Codable {
     var audioVersion: AudioVersion
     var artwork: ArtworkRef?
     var isNew: Bool
+    /// The audio edition positions refer to (`edition_id`). Nil while the episode has no audio.
+    var editionID: String? = nil
+    /// False when the server has no playable audio for it (pending, blocked, evicted).
+    var isAvailable = true
 
     var ref: MediaRef { MediaRef(.podcasts, id) }
 }
@@ -149,8 +161,16 @@ struct Book: Identifiable, Hashable, Sendable, Codable {
     var tracks: [BookTrack]
     var releaseOrder: Int
     var isNew: Bool
+    /// False after the operator removed it (kept so progress and history still resolve).
+    var isAvailable = true
 
     var ref: MediaRef { MediaRef(.audiobooks, id) }
+
+    /// The track containing a timeline position, and the offset inside it.
+    func trackPosition(at position: TimeInterval) -> (track: BookTrack, offset: TimeInterval)? {
+        guard let track = tracks.last(where: { $0.start <= position + 0.000_5 }) ?? tracks.first else { return nil }
+        return (track, min(max(0, position - track.start), track.duration))
+    }
 }
 
 // MARK: Listening state
@@ -161,7 +181,7 @@ struct PlaybackProgress: Hashable, Sendable, Codable {
     var isFinished: Bool
     var updatedAt: Date
     /// Revision of the server record this position was based on; nil if never synced.
-    var serverRevision: Int?
+    var serverRevision: Revision?
 }
 
 // MARK: Account
@@ -176,6 +196,29 @@ struct ServerAccount: Hashable, Sendable, Codable {
     var apiAddress: String
     var deviceID: String
     var grants: [Grant]
+    /// From `GET /v1/me`; nil until the first successful call.
+    var displayName: String?
+    /// Server modules (`audiobooks`, `podcast`, `music`, `downloads`, `transcoding`…).
+    var features: Set<String>?
+    var certificateNotAfter: Date?
+    var certificateRenewAfter: Date?
+    var maxOfflineDays: Int?
+
+    /// Whether the server offers this kind at all (a server without podcasts configured
+    /// lacks the `podcast` feature). Unknown before the first `/me`: assume yes.
+    func serves(_ kind: MediaKind) -> Bool {
+        guard let features else { return true }
+        return switch kind {
+        case .music: features.contains("music")
+        case .podcasts: features.contains("podcast") || features.contains("podcasts")
+        case .audiobooks: features.contains("audiobooks") || features.contains("audiobook")
+        }
+    }
+
+    /// Kinds that are both offered by the server and granted to this account.
+    var availableKinds: Set<MediaKind> {
+        Set(grants.map(\.kind)).filter(serves)
+    }
 }
 
 enum AccountState: Hashable, Sendable {
@@ -183,9 +226,11 @@ enum AccountState: Hashable, Sendable {
     case signedIn(ServerAccount)
     /// The server revoked this device. Local credentials and downloads have been erased.
     case revoked(serverName: String)
-    /// The device certificate expired (it cannot renew). Downloads stay, subject to the
-    /// offline window; signing in again with a new code restores access.
-    case expired(ServerAccount)
+    /// The operator disabled the account. Nothing is erased; it may be re-enabled.
+    case disabled(ServerAccount)
+    /// The device certificate expired (or the server no longer accepts it): enroll again
+    /// with a new code. The library stays readable; downloads lock under the offline rule.
+    case needsReenrollment(ServerAccount)
 
     var account: ServerAccount? {
         if case .signedIn(let account) = self { return account }

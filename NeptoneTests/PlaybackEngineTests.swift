@@ -61,7 +61,7 @@ struct ResourceLoaderTests {
         let ref = MediaRef(.podcasts, "ep_tone")
         let provider = FakeMediaDataProvider(files: [ref: AudioFixtures.toneA])
         let engine = AVPlaybackEngine(dataProvider: provider, audioSession: NoAudioSession(), timeInterval: 0.1)
-        engine.load(.fixture(ref, source: .remote(ref, profile: .standard), duration: 12), at: 6, autoplay: true)
+        engine.load(.fixture(ref, source: .remote(ref, profile: AudioProfile("160")), duration: 12), at: 6, autoplay: true)
         #expect(await waitUntil { engine.status == .playing })
         #expect(engine.currentTime >= 5.9)
         engine.stop()
@@ -73,7 +73,7 @@ struct ResourceLoaderTests {
         let engine = AVPlaybackEngine(dataProvider: UnavailableMediaDataProvider(), audioSession: NoAudioSession())
         let log = EventLog()
         log.attach(to: engine)
-        engine.load(.fixture(ref, source: .remote(ref, profile: .high), duration: 10), at: 0, autoplay: true)
+        engine.load(.fixture(ref, source: .remote(ref, profile: AudioProfile("320")), duration: 10), at: 0, autoplay: true)
         #expect(await waitUntil {
             log.events.contains { if case .failed(let failed, _) = $0 { failed == ref } else { false } }
         })

@@ -19,20 +19,43 @@ struct StoreTests {
         #expect(try v1.appliedMigrations() == ["v1-catalog-listening"])
         #expect(try !v1.tableNames().contains("outbox"))
 
-        try v1.saveCatalog([.track(Fixtures.track("tr_1")), .book(Fixtures.book("bk_1"))])
-        let listening = StoreListeningStateRepository(database: v1)
-        try await listening.saveProgress(MediaRef(.audiobooks, "bk_1"), position: 1_234, isFinished: false, sync: false)
+        // Written with the v1 schema's own columns (today's models have more).
+        try await v1.writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO track (id, title, artistID, artistName, albumID, albumTitle, trackNumber, discNumber, duration, audioVersion, releaseOrder)
+                VALUES ('tr_1', 'One', 'ar_1', 'Artist', 'al_1', 'Album', 1, 1, 180, 'v', 1)
+                """)
+            let chapters = String(decoding: try JSONEncoder().encode(Fixtures.book("bk_1").chapters), as: UTF8.self)
+            let tracks = String(decoding: try JSONEncoder().encode(Fixtures.book("bk_1").tracks), as: UTF8.self)
+            try db.execute(sql: """
+                INSERT INTO book (id, title, authors, narrators, duration, audioVersion, chapters, tracks, releaseOrder, isNew)
+                VALUES ('bk_1', 'Book', '["A"]', '[]', 3600, 'v', ?, ?, 0, 0)
+                """, arguments: [chapters, tracks])
+            try db.execute(sql: """
+                INSERT INTO progress (kind, itemID, position, isFinished, updatedAt, serverRevision)
+                VALUES ('audiobooks', 'bk_1', 1234, 0, '2026-01-01 00:00:00.000', 7)
+                """)
+            try db.execute(sql: "INSERT INTO playlist (id, title, trackIDs, revision) VALUES ('pl_1', 'Mix', '[\"tr_1\"]', 3)")
+        }
         try v1.setValue("seq:42", for: .syncCursor)
 
         try v1.migrateToLatest()
 
         #expect(try v1.appliedMigrations() == AppDatabase.migrationIdentifiers)
-        #expect(try v1.tableNames().isSuperset(of: ["outbox", "download"]))
+        #expect(try v1.tableNames().isSuperset(of: ["outbox", "download", "bookmark"]))
         #expect(try await StoreMusicRepository(database: v1).tracks().map(\.id) == ["tr_1"])
         let book = try #require(try await StoreAudiobookRepository(database: v1).books().first)
         #expect(book.chapters.count == 2)
-        #expect(try await listening.allProgress()[MediaRef(.audiobooks, "bk_1")]?.position == 1_234)
-        #expect(try v1.value(for: .syncCursor) == "seq:42")
+        #expect(book.isAvailable)
+        let listening = StoreListeningStateRepository(database: v1)
+        let progress = try #require(try await listening.allProgress()[MediaRef(.audiobooks, "bk_1")])
+        #expect(progress.position == 1_234)
+        // Integer revisions never came from a real server: dropped, and re-read on the next sync.
+        #expect(progress.serverRevision == nil)
+        let playlist = try #require(try await StoreMusicRepository(database: v1).playlists().first)
+        #expect(playlist.trackIDs == ["tr_1"] && playlist.revision == nil && playlist.entryIDs.isEmpty)
+        // The next sync starts from a full snapshot so the new columns get filled.
+        #expect(try v1.value(for: .syncCursor) == nil)
     }
 
     @Test func sharedDatabaseUsesWALAndProtectedFiles() throws {
@@ -60,12 +83,12 @@ struct StoreTests {
         try database.saveCatalog([
             .track(track), .episode(Fixtures.episode("ep_1")), .book(Fixtures.book("bk_2")),
             .show(Show(id: "sh_1", title: "Show", author: nil, artwork: nil)),
-            .playlist(Playlist(id: "pl_1", title: "Mix", trackIDs: ["tr_9"], revision: 3))
+            .playlist(Playlist(id: "pl_1", title: "Mix", trackIDs: ["tr_9"], revision: Rev.n(3)))
         ])
         #expect(try await StoreMusicRepository(database: database).tracks() == [track])
         #expect(try await StorePodcastRepository(database: database).episodes() == [Fixtures.episode("ep_1")])
         #expect(try await StoreAudiobookRepository(database: database).books() == [Fixtures.book("bk_2")])
-        #expect(try await StoreMusicRepository(database: database).playlists().first?.revision == 3)
+        #expect(try await StoreMusicRepository(database: database).playlists().first?.revision == Rev.n(3))
     }
 
     @Test func queueFavoritesAndRecentsPersist() async throws {
@@ -94,7 +117,7 @@ struct StoreTests {
 
     @Test func addingToPlaylistUpdatesLocallyAndQueuesMutation() async throws {
         let database = try AppDatabase.inMemory()
-        try database.saveCatalog([.playlist(Playlist(id: "pl_1", title: "Mix", trackIDs: ["tr_1"], revision: 1))])
+        try database.saveCatalog([.playlist(Playlist(id: "pl_1", title: "Mix", trackIDs: ["tr_1"], revision: Rev.n(1)))])
         let music = StoreMusicRepository(database: database)
         try await music.addTrack("tr_2", toPlaylist: "pl_1")
         try await music.addTrack("tr_2", toPlaylist: "pl_1")

@@ -25,6 +25,10 @@ struct AppDependencies: Sendable {
     var artwork: any ArtworkResolver
     var sources: any PlayableSourceResolver
     var playback: PlaybackConfiguration
+    /// The server connection when a transport is plugged in; nil for mock and offline stores.
+    var server: ServerSession?
+    /// Server search and home with a local fallback (nil without a transport).
+    var catalogService: CatalogService?
     var neptuneUnavailable = false
     /// The connection to the NeptoneD server; nil for the demo catalog.
     var transport: Transport?
@@ -51,17 +55,25 @@ struct AppDependencies: Sendable {
     #endif
 
     /// The real app: everything reads from the on-device store, which `SyncEngine` fills, and
-    /// media comes from the NeptoneD server through `Transport`.
+    /// talks to the NeptoneD server through `Transport` (mutual TLS via the NeptoneTLS engine).
+    ///
+    /// `http` replaces the transport for the API layer (the in-memory fake server in tests and
+    /// `--fake-server`); then there is no `Transport` and media come from `mediaData`.
     static func live(
         database: AppDatabase? = nil,
         secrets: any SecretStore = KeychainSecretStore(),
         transport: Transport? = nil,
+        mediaData: (any MediaDataProvider)? = nil,
         enrollment: (any EnrollmentService)? = nil,
-        downloadsDirectory: URL? = nil
+        downloadsDirectory: URL? = nil,
+        http: (any AuthenticatedHTTP)? = nil,
+        network: any NetworkMonitoring = SystemNetworkMonitor()
     ) throws -> AppDependencies {
         let database = try database ?? AppDatabase.openShared()
-        let transport = transport ?? Transport(secrets: secrets)
-        let mediaData = TransportMediaDataProvider(transport: transport)
+        let transport: Transport? = http == nil ? (transport ?? Transport(secrets: secrets)) : nil
+        let http: any AuthenticatedHTTP = http ?? transport!
+        let mediaData: any MediaDataProvider = mediaData ?? transport.map { TransportMediaDataProvider(transport: $0) } ?? UnavailableMediaDataProvider()
+        let enrollment: any EnrollmentService = enrollment ?? transport.map { TransportEnrollmentService(transport: $0) } ?? Self.enrollmentWithoutTransport
         let fileManager = FileManager.default
         let caches = try fileManager.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
@@ -73,29 +85,48 @@ struct AppDependencies: Sendable {
         let downloads = DownloadManager(
             database: database,
             directory: downloadsDirectory,
-            fetcher: TransportDownloadFetcher(transport: transport, media: mediaData),
+            fetcher: ServerDownloadFetcher(http: http),
             keyring: keyring,
-            network: SystemNetworkMonitor()
+            network: network
         )
-        return AppDependencies(
+        let artworkDirectory = caches.appending(path: "Artwork", directoryHint: .isDirectory)
+        let artwork: any ArtworkResolver = RemoteArtworkLoader(http: http, directory: artworkDirectory)
+        let streaming: any PlayableSourceResolver = QualitySourceResolver(selector: StreamingProfileSelector(http: http, database: database, network: network))
+        var dependencies = AppDependencies(
             music: StoreMusicRepository(database: database),
             podcasts: StorePodcastRepository(database: database),
             audiobooks: StoreAudiobookRepository(database: database),
             listening: StoreListeningStateRepository(database: database),
             account: StoreAccountRepository(database: database, secrets: secrets, onSignOut: {
-                await transport.eraseCredentials()
+                await transport?.eraseCredentials()
                 try? database.eraseAccountContent()
                 await downloads.eraseAll()
             }),
             downloads: downloads,
-            enrollment: enrollment ?? TransportEnrollmentService(transport: transport),
-            artwork: ArtworkCache(directory: caches.appending(path: "Artwork", directoryHint: .isDirectory)),
-            sources: DownloadAwareSourceResolver(downloads: downloads, fallback: RemoteSourceResolver()),
+            enrollment: enrollment,
+            artwork: artwork,
+            sources: DownloadAwareSourceResolver(downloads: downloads, fallback: streaming),
             playback: .audio(provider: mediaData, encryptedFileSource: { url in
                 EncryptedFileByteSource(url: url, keyring: keyring)
             }),
             transport: transport
         )
+        do {
+            let engine = dependencies.makeSyncEngine(database: database, remote: LiveRemoteAPI(http: http, catalog: StoreCatalogLookup(database: database)))
+            dependencies.server = ServerSession(http: http, database: database, account: dependencies.account, downloads: downloads, engine: engine)
+            dependencies.catalogService = CatalogService(http: http, database: database)
+        }
+        return dependencies
+    }
+
+    /// Only for an injected `http` (the fake server, debug builds): there is no transport to
+    /// enroll through.
+    private static var enrollmentWithoutTransport: any EnrollmentService {
+        #if DEBUG
+        FakeEnrollmentService()
+        #else
+        TransportlessEnrollment()
+        #endif
     }
 
     /// The Keychain survives deleting the app; the database doesn't. When the database is new,
@@ -130,36 +161,40 @@ struct AppDependencies: Sendable {
             remote: remote,
             onItemsDeleted: { refs in await downloads?.purge(Set(refs)) },
             onServerContact: { serverTime in await downloads?.noteServerContact(serverTime: serverTime) },
-            onRevoked: { await account.markRevoked() }
+            onRevoked: { await account.markRevoked() },
+            onAccountProblem: { error in await ServerSession.route(error, to: account) }
         )
     }
 
     /// Long-running background work for the live store: downloads and their account rules, and
     /// the transport (start, account-level server answers, automatic certificate renewal).
     func runBackgroundServices() async {
-        await withDiscardingTaskGroup { group in
-            if let downloads = downloads as? DownloadManager {
-                group.addTask { await downloads.follow(account) }
-            }
+        let downloads = downloads as? DownloadManager
+        let account = account
+        let server = server
+        let transport = transport
+        await withTaskGroup(of: Void.self) { group in
+            if let downloads { group.addTask { await downloads.follow(account) } }
+            if let server { group.addTask { await server.run() } }
             if let transport {
-                let account = account
-                let downloads = downloads as? DownloadManager
-                group.addTask { await Self.followTransport(transport, account: account, downloads: downloads) }
+                group.addTask { await Self.followTransport(transport, account: account, server: server) }
                 group.addTask { await Self.renewPeriodically(transport) }
             }
         }
     }
 
-    /// Server answers that change the account: revoked devices are erased, expired ones must
-    /// sign in again.
-    private static func followTransport(_ transport: Transport, account: any AccountRepository,
-                                        downloads: DownloadManager?) async {
+    /// Account-level answers the transport sees on any request (including playback and
+    /// downloads, which don't go through `ServerSession`).
+    private static func followTransport(_ transport: Transport, account: any AccountRepository, server: ServerSession?) async {
         for await event in transport.events() {
             switch event {
-            case .serverContact(let serverTime): await downloads?.noteServerContact(serverTime: serverTime)
             case .deviceDenied: await account.markRevoked()
-            case .credentialExpired: await account.markExpired()
-            case .accountDisabled, .renewed, .renewalConflict: break // shown by the account screen
+            case .credentialExpired:
+                await transport.stop()
+                await account.markNeedsReenrollment()
+            case .accountDisabled: await account.markDisabled()
+            case .renewed: server?.requestRefresh() // new certificate dates for the account
+            case .serverContact, .renewalConflict: break // ServerSession / the account screen
             }
         }
     }
@@ -176,6 +211,19 @@ struct AppDependencies: Sendable {
     }
 
     #if DEBUG
+    /// A throwaway signed-in store connected to an in-memory NeptoneD (UI tests).
+    static func fakeServer(_ server: FakeNeptoneServer = FakeNeptoneServer()) -> AppDependencies? {
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "neptone-fake-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let secrets = InMemorySecretStore()
+        guard let database = try? AppDatabase.inMemory(),
+              let dependencies = try? live(database: database, secrets: secrets, downloadsDirectory: scratch, http: server)
+        else { return nil }
+        // After `live`, which clears credentials left by an earlier install of a new store.
+        try? secrets.set(Data("fake-credential".utf8), for: StoreAccountRepository.credentialAccount)
+        try? database.setCodable(ServerAccount(serverName: "Fake NeptoneD", apiAddress: "fake.invalid", deviceID: server.deviceID, grants: []), for: .account)
+        return dependencies
+    }
+
     /// Shared instance for SwiftUI previews.
     static let preview = AppDependencies.mock()
     #endif
@@ -203,3 +251,12 @@ struct AppDependencies: Sendable {
 extension EnvironmentValues {
     @Entry var dependencies: AppDependencies = .environmentDefault
 }
+
+#if !DEBUG
+/// Never used in release (it always has a transport); refuses plainly if it ever were.
+private struct TransportlessEnrollment: EnrollmentService {
+    func enroll(_ payload: EnrollmentPayload, deviceName: String) async throws -> EnrollmentResult {
+        throw EnrollmentError.unreachable
+    }
+}
+#endif

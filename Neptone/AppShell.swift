@@ -8,6 +8,14 @@ struct AppShell: View {
     @AppStorage("showMusic") private var showMusic = true
     @AppStorage("showPodcasts") private var showPodcasts = true
     @AppStorage("showAudiobooks") private var showAudiobooks = true
+    @Environment(\.dependencies) private var dependencies
+    @State private var account = AccountModel()
+
+    /// The listener's choice, and whether the server offers the kind at all (`/v1/me`
+    /// features; unknown counts as offered).
+    private func shows(_ kind: MediaKind, _ chosen: Bool) -> Bool {
+        chosen && account.state.account?.serves(kind) != false
+    }
 
     private var showsMiniPlayer: Bool { session.currentItem != nil || !session.queue.isEmpty }
 
@@ -20,6 +28,7 @@ struct AppShell: View {
                 NowPlayingScreen()
                     .presentationDragIndicator(.visible)
             }
+            .task { await account.bind(dependencies.account) }
             .onChange(of: visibleTabs, initial: true) {
                 router.selectedTab = visibleSelection
             }
@@ -53,11 +62,11 @@ struct AppShell: View {
 
         return TabView(selection: selection) {
             mediaTab(.music, path: $router.musicPath)
-                .hidden(!showMusic)
+                .hidden(!shows(.music, showMusic))
             mediaTab(.podcasts, path: $router.podcastsPath)
-                .hidden(!showPodcasts)
+                .hidden(!shows(.podcasts, showPodcasts))
             mediaTab(.audiobooks, path: $router.audiobooksPath)
-                .hidden(!showAudiobooks)
+                .hidden(!shows(.audiobooks, showAudiobooks))
 
             Tab("Settings", systemImage: "gearshape", value: AppTab.settings, role: settingsRole) {
                 NavigationStack(path: $router.settingsPath) {
@@ -71,9 +80,9 @@ struct AppShell: View {
 
     private var visibleTabs: [AppTab] {
         let mediaTabs: [(AppTab, Bool)] = [
-            (.media(.music), showMusic),
-            (.media(.podcasts), showPodcasts),
-            (.media(.audiobooks), showAudiobooks),
+            (.media(.music), shows(.music, showMusic)),
+            (.media(.podcasts), shows(.podcasts, showPodcasts)),
+            (.media(.audiobooks), shows(.audiobooks, showAudiobooks)),
         ]
         return mediaTabs.compactMap { tab, isVisible in isVisible ? tab : nil } + [.settings]
     }

@@ -64,7 +64,7 @@ actor Transport {
     let engine: any TransportEngine
     let store: CredentialStore
     let keys: any DeviceKeyFactory
-    private let http: any LoopbackHTTP
+    let http: any LoopbackHTTP
     private let now: @Sendable () -> Date
     /// Test hook: dial this address instead of `api_address` / `enroll_address` (TLS names and
     /// pins are unchanged). Always nil in release builds.
@@ -303,6 +303,12 @@ actor Transport {
 
     /// The server refuses an expired leaf in the handshake, so the app checks its own copy of
     /// `not_after` first instead of discovering it as a connection failure.
+    var currentEndpoint: EngineEndpoint? { endpoint }
+
+    func restartAfterLoopbackFailure() { restartEngine() }
+
+    func checkCredentialValid() throws { try checkNotExpired() }
+
     private func checkNotExpired() throws {
         if let active, active.notAfter <= now() {
             throw note(TransportError.credentialExpired)
@@ -348,7 +354,7 @@ actor Transport {
     }
 
     /// Publishes account-level failures so the app can react (sign-in prompt, erase on revoke).
-    private func note(_ error: TransportError) -> TransportError {
+    func note(_ error: TransportError) -> TransportError {
         switch error {
         case .deviceDenied where !activeIsPending: broadcaster.send(.deviceDenied)
         case .credentialExpired where !activeIsPending: broadcaster.send(.credentialExpired)

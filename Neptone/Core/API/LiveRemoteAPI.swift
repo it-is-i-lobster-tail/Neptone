@@ -1,0 +1,634 @@
+import Foundation
+import GRDB
+import OpenAPIRuntime
+
+/// Catalog facts the API layer needs to translate domain writes into wire requests (a book's
+/// tracks for a timeline position, an episode's edition, a show's title).
+protocol CatalogLookup: Sendable {
+    func book(_ id: Book.ID) async -> Book?
+    func episode(_ id: Episode.ID) async -> Episode?
+    func showTitle(_ id: Show.ID) async -> String?
+    func playlist(_ id: Playlist.ID) async -> Playlist?
+}
+
+struct StoreCatalogLookup: CatalogLookup {
+    let database: AppDatabase
+
+    func book(_ id: Book.ID) async -> Book? { try? await database.writer.read { db in try Book.fetchOne(db, key: id) } }
+    func episode(_ id: Episode.ID) async -> Episode? { try? await database.writer.read { db in try Episode.fetchOne(db, key: id) } }
+    func showTitle(_ id: Show.ID) async -> String? { try? await database.writer.read { db in try Show.fetchOne(db, key: id)?.title } }
+    func playlist(_ id: Playlist.ID) async -> Playlist? { try? await database.writer.read { db in try Playlist.fetchOne(db, key: id) } }
+}
+
+/// Runs one generated-client call with its response metadata captured, and maps failures to
+/// `RemoteAPIError`.
+struct NeptoneAPI: Sendable {
+    let client: Client
+
+    init(http: any AuthenticatedHTTP) {
+        client = .neptone(http)
+    }
+
+    func call<Output: Sendable>(_ operation: (Client) async throws -> Output) async throws -> (Output, ResponseCapture) {
+        let capture = ResponseCapture()
+        do {
+            let output = try await ResponseCapture.$current.withValue(capture) { try await operation(client) }
+            return (output, capture)
+        } catch {
+            throw Self.map(error)
+        }
+    }
+
+    /// Transport failures (no HTTP response) and decoding failures.
+    static func map(_ error: any Error) -> RemoteAPIError {
+        if let error = error as? RemoteAPIError { return error }
+        let underlying = (error as? ClientError)?.underlyingError ?? error
+        switch underlying {
+        case let error as RemoteAPIError: return error
+        case let error as AuthenticatedHTTPError:
+            switch error {
+            case .notEnrolled: return .unauthorized
+            case .certificateExpired, .handshakeRefused: return .reenrollRequired
+            case .network(let message): return .transient(message)
+            }
+        case is CancellationError: return .transient("cancelled")
+        default:
+            if let client = error as? ClientError {
+                return .transient("\(client.operationID): \(underlying)")
+            }
+            return .transient(String(describing: underlying))
+        }
+    }
+
+    /// An error response, by `Problem.code` first and status second.
+    static func error(for problem: APIProblem) -> RemoteAPIError {
+        switch (problem.status, problem.code) {
+        case (_, "device_denied"): return .deviceRevoked
+        case (_, "account_disabled"): return .accountDisabled
+        case (_, "device_expired"), (_, "stream_ended"): return .reenrollRequired
+        case (401, _): return .unauthorized
+        case (404, _): return .notFound
+        case (410, _), (_, "cursor_expired"): return .cursorExpired
+        case (412, _): return .staleRevision(current: nil)
+        case (409, "idempotency_in_progress"), (429, _), (408, _): return .transient(problem.description)
+        case (500..., _): return .transient(problem.description)
+        case (403, _) where problem.code.isEmpty: return .deviceRevoked
+        default: return .rejected(status: problem.status, code: problem.code)
+        }
+    }
+
+    static func newIdempotencyKey() -> String { UUID().uuidString.lowercased() }
+
+    static func failure(_ capture: ResponseCapture) -> RemoteAPIError {
+        error(for: capture.problem)
+    }
+}
+
+/// `RemoteAPI` over the generated NeptoneD client.
+struct LiveRemoteAPI: RemoteAPI {
+    let api: NeptoneAPI
+    let catalog: any CatalogLookup
+    /// Concurrent detail fetches (book tracks, playlist entries) while applying a page.
+    var detailConcurrency = 6
+    var clock: @Sendable () -> Date = { Date() }
+
+    init(http: any AuthenticatedHTTP, catalog: any CatalogLookup) {
+        api = NeptoneAPI(http: http)
+        self.catalog = catalog
+    }
+
+    // MARK: Change feed
+
+    func fetchChanges(since cursor: String?, limit: Int) async throws -> ChangePage {
+        let (output, capture) = try await api.call { client in
+            try await client.syncChanges(query: .init(cursor: cursor, limit: min(max(limit, 1), 500)))
+        }
+        guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
+        let page = try ok.body.json
+
+        var shows: [Show.ID: String] = [:]
+        var bookIDs: [String] = []
+        var playlistIDs: [String] = []
+        for change in page.changes where change.op == .upsert {
+            switch change.item {
+            case .show(let item): shows[item.show.id] = item.show.title
+            case .book(let item): bookIDs.append(item.book.id)
+            case .playlist(let item): playlistIDs.append(item.playlist.id)
+            default: break
+            }
+        }
+        let books = try await details(bookIDs) { id in try await bookDetail(id) }
+        let playlists = try await details(playlistIDs) { id in try await playlistDetail(id) }
+
+        var upserts: [CatalogEntity] = []
+        var deletions: [EntityKey] = []
+        for change in page.changes {
+            switch change.op {
+            case .upsert:
+                if let favourite = change.favourite {
+                    if let ref = CatalogMapping.favoriteRef(kind: favourite.kind, id: favourite.id) { upserts.append(.favorite(ref)) }
+                    continue
+                }
+                guard let item = change.item else { continue }
+                switch item {
+                case .artist(let value): upserts.append(.artist(CatalogMapping.artist(value.artist)))
+                case .album(let value): upserts.append(.album(CatalogMapping.album(value.album)))
+                case .musicTrack(let value): upserts.append(.track(CatalogMapping.track(value.track)))
+                case .genre: break
+                case .show(let value): upserts.append(.show(CatalogMapping.show(value.show)))
+                case .episode(let value):
+                    let title = await showTitle(value.episode.showId, known: shows)
+                    upserts.append(.episode(CatalogMapping.episode(value.episode, showTitle: title)))
+                case .book(let value):
+                    upserts.append(.book(CatalogMapping.book(value.book, detail: books[value.book.id] ?? nil)))
+                case .playlist(let value):
+                    let detail = playlists[value.playlist.id] ?? nil
+                    upserts.append(.playlist(detail.map(CatalogMapping.playlist) ?? CatalogMapping.playlist(value.playlist, entries: nil)))
+                }
+            case .delete:
+                guard let type = CatalogMapping.entityType(change.kind) else { continue }
+                if type == .favorite {
+                    // `<kind>:<id>` on the wire.
+                    let parts = change.id.split(separator: ":", maxSplits: 1).map(String.init)
+                    guard parts.count == 2, let kind = Schemas.FavouriteKind(rawValue: parts[0]),
+                          let ref = CatalogMapping.favoriteRef(kind: kind, id: parts[1]) else { continue }
+                    deletions.append(EntityKey(type: .favorite, id: ref.description))
+                } else {
+                    deletions.append(EntityKey(type: type, id: change.id))
+                }
+            }
+        }
+        return ChangePage(upserts: upserts, deletions: deletions, nextCursor: page.nextCursor, hasMore: page.hasMore, serverTime: capture.serverDate, isFullSnapshot: page.fullSnapshot)
+    }
+
+    private func showTitle(_ id: Show.ID, known: [Show.ID: String]) async -> String {
+        if let title = known[id] { return title }
+        if let title = await catalog.showTitle(id) { return title }
+        if let (output, _) = try? await api.call({ client in try await client.getShow(path: .init(id: id)) }),
+           case .ok(let ok) = output, let show = try? ok.body.json {
+            return show.title
+        }
+        return ""
+    }
+
+    private func bookDetail(_ id: String) async throws -> Schemas.BookDetail? {
+        let (output, capture) = try await api.call { client in try await client.getBook(path: .init(id: id)) }
+        switch output {
+        case .ok(let ok): return try ok.body.json
+        case .notFound: return nil
+        default: throw NeptoneAPI.failure(capture)
+        }
+    }
+
+    private func playlistDetail(_ id: String) async throws -> Schemas.Playlist? {
+        let (output, capture) = try await api.call { client in try await client.getPlaylist(path: .init(id: id)) }
+        switch output {
+        case .ok(let ok): return try ok.body.json
+        case .notFound: return nil
+        default: throw NeptoneAPI.failure(capture)
+        }
+    }
+
+    private func details<T: Sendable>(_ ids: [String], fetch: @escaping @Sendable (String) async throws -> T?) async throws -> [String: T?] {
+        guard !ids.isEmpty else { return [:] }
+        return try await withThrowingTaskGroup(of: (String, T?).self) { group in
+            var results: [String: T?] = [:]
+            var iterator = ids.makeIterator()
+            for _ in 0..<min(detailConcurrency, ids.count) {
+                if let id = iterator.next() { group.addTask { (id, try await fetch(id)) } }
+            }
+            while let (id, value) = try await group.next() {
+                results[id] = value
+                if let next = iterator.next() { group.addTask { (next, try await fetch(next)) } }
+            }
+            return results
+        }
+    }
+
+    // MARK: Listening state
+
+    func fetchAccountState() async throws -> AccountSnapshot {
+        var snapshot = AccountSnapshot()
+        let (output, capture) = try await api.call { client in try await client.listContinueListening() }
+        guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
+        snapshot.serverTime = capture.serverDate
+        let continuing = try ok.body.json
+
+        snapshot.books = try await allBooks()
+        snapshot.playlists = try await allPlaylists()
+        snapshot.favorites = try await allFavourites()
+        if let (shows, episodes) = try await allPodcasts() {
+            snapshot.shows = shows
+            snapshot.episodes = episodes
+        }
+
+        let now = clock()
+        let books = Dictionary((snapshot.books ?? []).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for item in continuing.books {
+            let book: Book? = if let known = books[item.bookId] { known } else { await catalog.book(item.bookId) }
+            snapshot.progress.append(CatalogMapping.bookProgress(item.position, book: book, bookID: item.bookId, updatedAt: now))
+        }
+        for item in continuing.episodes ?? [] {
+            snapshot.progress.append(CatalogMapping.episodeProgress(item.position, episodeID: item.episodeId, updatedAt: now))
+        }
+        return snapshot
+    }
+
+    /// Pages through a list until `next_cursor` is empty. A 404 means the kind isn't
+    /// configured on this server (nil).
+    private func pages<Page: Sendable>(
+        _ fetch: @escaping (String?) async throws -> (Page?, String)
+    ) async throws -> [Page]? {
+        var cursor: String?
+        var all: [Page] = []
+        repeat {
+            let (page, next) = try await fetch(cursor)
+            guard let page else { return nil }
+            all.append(page)
+            cursor = next.isEmpty ? nil : next
+        } while cursor != nil
+        return all
+    }
+
+    private func allBooks() async throws -> [Book]? {
+        let summaries = try await pages { cursor -> ([Schemas.Book]?, String) in
+            let (output, capture) = try await api.call { client in try await client.listBooks(query: .init(cursor: cursor, limit: 100)) }
+            switch output {
+            case .ok(let ok): let page = try ok.body.json; return (page.books, page.nextCursor)
+            default:
+                if capture.status == 404 { return (nil, "") }
+                throw NeptoneAPI.failure(capture)
+            }
+        }?.flatMap { $0 }
+        guard let summaries else { return nil }
+        // Tracks and chapters come from the detail route; reuse what the store has unless the
+        // book is new or changed.
+        var needDetail: [String] = []
+        var known: [String: Book] = [:]
+        for summary in summaries {
+            if let local = await catalog.book(summary.id), !local.tracks.isEmpty, local.title == summary.title, local.isAvailable == summary.available {
+                known[summary.id] = local
+            } else {
+                needDetail.append(summary.id)
+            }
+        }
+        let details = try await details(needDetail) { id in try await bookDetail(id) }
+        return summaries.map { summary in
+            if let local = known[summary.id] { return local }
+            return CatalogMapping.book(summary, detail: details[summary.id] ?? nil)
+        }
+    }
+
+    private func allPlaylists() async throws -> [Playlist]? {
+        let summaries = try await pages { cursor -> ([Schemas.PlaylistSummary]?, String) in
+            let (output, capture) = try await api.call { client in try await client.listPlaylists(query: .init(cursor: cursor, limit: 100)) }
+            switch output {
+            case .ok(let ok): let page = try ok.body.json; return (page.playlists, page.nextCursor)
+            default:
+                if capture.status == 404 { return (nil, "") }
+                throw NeptoneAPI.failure(capture)
+            }
+        }?.flatMap { $0 }
+        guard let summaries else { return nil }
+        var result: [Playlist] = []
+        var needDetail: [String] = []
+        var known: [String: Playlist] = [:]
+        for summary in summaries {
+            if let local = await catalog.playlist(summary.id), local.revision == summary.revision { known[summary.id] = local } else { needDetail.append(summary.id) }
+        }
+        let details = try await details(needDetail) { id in try await playlistDetail(id) }
+        for summary in summaries {
+            if let local = known[summary.id] {
+                result.append(local)
+            } else if let detail = details[summary.id] ?? nil {
+                result.append(CatalogMapping.playlist(detail))
+            }
+        }
+        return result
+    }
+
+    private func allFavourites() async throws -> Set<MediaRef>? {
+        let favourites = try await pages { cursor -> ([Schemas.Favourite]?, String) in
+            let (output, capture) = try await api.call { client in try await client.listFavourites(query: .init(cursor: cursor, limit: 100)) }
+            switch output {
+            case .ok(let ok): let page = try ok.body.json; return (page.favourites, page.nextCursor)
+            default:
+                if capture.status == 404 { return (nil, "") }
+                throw NeptoneAPI.failure(capture)
+            }
+        }?.flatMap { $0 }
+        return favourites.map { Set($0.compactMap { CatalogMapping.favoriteRef(kind: $0.kind, id: $0.id) }) }
+    }
+
+    private func allPodcasts() async throws -> ([Show], [Episode])? {
+        let shows = try await pages { cursor -> ([Schemas.Show]?, String) in
+            let (output, capture) = try await api.call { client in try await client.listShows(query: .init(cursor: cursor, limit: 100)) }
+            switch output {
+            case .ok(let ok): let page = try ok.body.json; return (page.shows, page.nextCursor)
+            default:
+                if capture.status == 404 { return (nil, "") }
+                throw NeptoneAPI.failure(capture)
+            }
+        }?.flatMap { $0 }
+        guard let shows else { return nil }
+        var episodes: [Episode] = []
+        for show in shows {
+            let list = try await pages { cursor -> ([Schemas.Episode]?, String) in
+                let (output, capture) = try await api.call { client in
+                    try await client.listShowEpisodes(path: .init(id: show.id), query: .init(cursor: cursor, limit: 100))
+                }
+                switch output {
+                case .ok(let ok): let page = try ok.body.json; return (page.episodes, page.nextCursor)
+                case .notFound: return ([], "")
+                default: throw NeptoneAPI.failure(capture)
+                }
+            }?.flatMap { $0 } ?? []
+            episodes += list.map { CatalogMapping.episode($0, showTitle: show.title) }
+        }
+        return (shows.map(CatalogMapping.show), episodes)
+    }
+
+    // MARK: Mutations
+
+    func send(_ mutation: OutboxMutation, idempotencyKey: UUID) async throws -> MutationReceipt {
+        let key = idempotencyKey.uuidString.lowercased()
+        switch mutation {
+        case .setProgress(let ref, let position, let isFinished, let base):
+            return try await sendProgress(ref, position: position, isFinished: isFinished, base: base, key: key)
+
+        case .setFavorite(let ref, let isFavorite):
+            return try await favourite(kind: CatalogMapping.favouriteKind(ref), id: ref.id, isFavorite, key: key)
+
+        case .setCollectionFavorite(let collection, let id, let isFavorite):
+            return try await favourite(kind: collection == .album ? .album : .artist, id: id, isFavorite, key: key)
+
+        case .setRating(let target, let id, let stars):
+            let kind: Components.Schemas.RatingKind = switch target {
+            case .album: .album
+            case .track: .musicTrack
+            case .book: .book
+            case .episode: .episode
+            }
+            let (output, capture) = try await api.call { client in
+                try await client.putRating(path: .init(kind: kind, id: id), headers: .init(idempotencyKey: key), body: .json(.init(rating: stars)))
+            }
+            guard case .ok = output else { throw NeptoneAPI.failure(capture) }
+            return MutationReceipt(serverTime: capture.serverDate)
+
+        case .createPlaylist(_, let name, let trackIDs):
+            let (output, capture) = try await api.call { client in
+                try await client.createPlaylist(
+                    headers: .init(idempotencyKey: key),
+                    body: .json(.init(name: name, trackIds: trackIDs.isEmpty ? nil : trackIDs))
+                )
+            }
+            guard case .created(let created) = output else { throw NeptoneAPI.failure(capture) }
+            let playlist = CatalogMapping.playlist(try created.body.json)
+            return MutationReceipt(newRevision: playlist.revision, createdID: playlist.id, playlist: playlist, serverTime: capture.serverDate)
+
+        case .renamePlaylist(let id, let name):
+            let revision = try await playlistRevision(id)
+            let (output, capture) = try await api.call { client in
+                try await client.replacePlaylist(
+                    path: .init(id: id), headers: .init(ifMatch: Self.etag(revision), idempotencyKey: key),
+                    body: .json(.init(name: name, description: ""))
+                )
+            }
+            guard case .ok(let ok) = output else { throw try await playlistFailure(capture, id: id) }
+            return playlistReceipt(CatalogMapping.playlist(try ok.body.json), capture)
+
+        case .deletePlaylist(let id):
+            let revision = try await playlistRevision(id)
+            let (output, capture) = try await api.call { client in
+                try await client.deletePlaylist(path: .init(id: id), headers: .init(ifMatch: Self.etag(revision), idempotencyKey: key))
+            }
+            switch output {
+            case .noContent: return MutationReceipt(serverTime: capture.serverDate)
+            case .notFound: return MutationReceipt(serverTime: capture.serverDate) // already gone
+            default: throw try await playlistFailure(capture, id: id)
+            }
+
+        case .addToPlaylist(let id, let trackID):
+            let revision = try await playlistRevision(id)
+            let (output, capture) = try await api.call { client in
+                try await client.addPlaylistItems(
+                    path: .init(id: id), headers: .init(ifMatch: Self.etag(revision), idempotencyKey: key),
+                    body: .json(.init(trackIds: [trackID]))
+                )
+            }
+            guard case .ok(let ok) = output else { throw try await playlistFailure(capture, id: id) }
+            return playlistReceipt(CatalogMapping.playlist(try ok.body.json), capture)
+
+        case .removeFromPlaylist(let id, let entryIDs):
+            let revision = try await playlistRevision(id)
+            let (output, capture) = try await api.call { client in
+                try await client.removePlaylistItems(
+                    path: .init(id: id), headers: .init(ifMatch: Self.etag(revision), idempotencyKey: key),
+                    body: .json(.init(entryIds: entryIDs))
+                )
+            }
+            guard case .ok(let ok) = output else { throw try await playlistFailure(capture, id: id) }
+            return playlistReceipt(CatalogMapping.playlist(try ok.body.json), capture)
+
+        case .reorderPlaylist(let id, let entryIDs):
+            let revision = try await playlistRevision(id)
+            let (output, capture) = try await api.call { client in
+                try await client.reorderPlaylistItems(
+                    path: .init(id: id), headers: .init(ifMatch: Self.etag(revision), idempotencyKey: key),
+                    body: .json(.init(entryIds: entryIDs))
+                )
+            }
+            guard case .ok(let ok) = output else { throw try await playlistFailure(capture, id: id) }
+            return playlistReceipt(CatalogMapping.playlist(try ok.body.json), capture)
+
+        case .setEpisodeState(let id, let read, let pinned, let completed):
+            let (output, capture) = try await api.call { client in
+                try await client.updateEpisodeState(
+                    path: .init(id: id), headers: .init(idempotencyKey: key),
+                    body: .json(.init(read: read, pin: pinned, completed: completed))
+                )
+            }
+            guard case .noContent = output else { throw NeptoneAPI.failure(capture) }
+            return MutationReceipt(serverTime: capture.serverDate)
+
+        case .setFollowing(let id, let isFollowing):
+            if isFollowing {
+                let (output, capture) = try await api.call { client in try await client.followShow(path: .init(id: id), headers: .init(idempotencyKey: key)) }
+                guard case .noContent = output else { throw NeptoneAPI.failure(capture) }
+                return MutationReceipt(serverTime: capture.serverDate)
+            } else {
+                let (output, capture) = try await api.call { client in try await client.unfollowShow(path: .init(id: id), headers: .init(idempotencyKey: key)) }
+                guard case .noContent = output else { throw NeptoneAPI.failure(capture) }
+                return MutationReceipt(serverTime: capture.serverDate)
+            }
+
+        case .replaceEpisodeQueue(let ids, let base):
+            let (output, capture) = try await api.call { client in
+                try await client.replaceEpisodeQueue(
+                    headers: .init(ifMatch: base.map(Self.etag), ifNoneMatch: base == nil ? ._ast_ : nil, idempotencyKey: key),
+                    body: .json(.init(episodeIds: ids))
+                )
+            }
+            guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
+            return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag), serverTime: capture.serverDate)
+
+        case .replaceMusicQueue(let ids, let index, let positionMs, let base):
+            let (output, capture) = try await api.call { client in
+                try await client.replaceMusicQueue(
+                    headers: .init(ifMatch: base.map(Self.etag), ifNoneMatch: base == nil ? ._ast_ : nil, idempotencyKey: key),
+                    body: .json(.init(trackIds: ids, currentIndex: ids.isEmpty ? nil : index, positionMs: positionMs, shuffle: false, _repeat: .off))
+                )
+            }
+            guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
+            return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag), serverTime: capture.serverDate)
+
+        case .createBookmark(let ref, let position, let note):
+            let body: Schemas.BookmarkCreate
+            switch ref.kind {
+            case .audiobooks:
+                guard let book = await catalog.book(ref.id), let (track, offset) = book.trackPosition(at: position) else { throw RemoteAPIError.notFound }
+                body = .BookBookmarkCreate(.init(bookId: ref.id, trackId: track.id, positionMs: CatalogMapping.milliseconds(offset), mediaRevision: track.audioVersion, label: note))
+            case .podcasts:
+                guard let edition = await catalog.episode(ref.id)?.editionID else { throw RemoteAPIError.notFound }
+                body = .EpisodeBookmarkCreate(.init(episodeId: ref.id, editionId: edition, positionMs: CatalogMapping.milliseconds(position), label: note))
+            case .music:
+                throw RemoteAPIError.rejected(status: 400, code: "bookmarks_not_supported_for_music")
+            }
+            let (output, capture) = try await api.call { client in try await client.createBookmark(headers: .init(idempotencyKey: key), body: .json(body)) }
+            guard case .created = output else { throw NeptoneAPI.failure(capture) }
+            return MutationReceipt(serverTime: capture.serverDate)
+
+        case .deleteBookmark(let id):
+            let (output, capture) = try await api.call { client in try await client.deleteBookmark(path: .init(id: id), headers: .init(idempotencyKey: key)) }
+            switch output {
+            case .noContent, .notFound: return MutationReceipt(serverTime: capture.serverDate)
+            default: throw NeptoneAPI.failure(capture)
+            }
+
+        case .reportPlay(let playID, let ref, let startedAt, let playedSeconds, let completed, let profile, let fromDownload):
+            let kind: Schemas.PlayReport.KindPayload = switch ref.kind {
+            case .music: .musicTrack
+            case .podcasts: .episode
+            case .audiobooks: .book
+            }
+            let report = Schemas.PlayReport(
+                playId: playID.uuidString.lowercased(), kind: kind, itemId: ref.id,
+                startedAt: Self.secondPrecision(startedAt), playedMs: CatalogMapping.milliseconds(playedSeconds),
+                completed: completed, profile: Schemas.Profile(rawValue: profile) ?? .original,
+                source: fromDownload ? .download : .stream
+            )
+            let (output, capture) = try await api.call { client in try await client.reportPlays(headers: .init(idempotencyKey: key), body: .json(.init(plays: [report]))) }
+            guard case .ok = output else { throw NeptoneAPI.failure(capture) }
+            return MutationReceipt(serverTime: capture.serverDate)
+        }
+    }
+
+    // MARK: Positions
+
+    private func sendProgress(_ ref: MediaRef, position: TimeInterval, isFinished: Bool, base: Revision?, key: String) async throws -> MutationReceipt {
+        let ifMatch = base.map(Self.etag)
+        switch ref.kind {
+        case .audiobooks:
+            guard let book = await catalog.book(ref.id), let (track, offset) = book.trackPosition(at: position) else {
+                throw RemoteAPIError.notFound
+            }
+            let update = Schemas.BookPositionUpdate(
+                trackId: track.id, positionMs: CatalogMapping.milliseconds(offset), mediaRevision: track.audioVersion, completed: isFinished
+            )
+            let (output, capture) = try await api.call { client in
+                try await client.putBookProgress(
+                    path: .init(id: ref.id), headers: .init(ifMatch: ifMatch, ifNoneMatch: base == nil ? ._ast_ : nil, idempotencyKey: key), body: .json(update)
+                )
+            }
+            switch output {
+            case .ok(let ok):
+                return MutationReceipt(newRevision: try ok.body.json.revision, serverTime: capture.serverDate)
+            default:
+                if capture.status == 412 { throw try await currentProgress(ref, book: book) }
+                throw NeptoneAPI.failure(capture)
+            }
+
+        case .podcasts:
+            guard let edition = await catalog.episode(ref.id)?.editionID else { throw RemoteAPIError.notFound }
+            let update = Schemas.EpisodePositionUpdate(editionId: edition, positionMs: CatalogMapping.milliseconds(position), completed: isFinished)
+            let (output, capture) = try await api.call { client in
+                try await client.putEpisodeProgress(
+                    path: .init(id: ref.id),
+                    headers: .init(ifMatch: ifMatch, ifNoneMatch: base == nil ? ._ast_ : nil, idempotencyKey: key),
+                    body: .json(update)
+                )
+            }
+            switch output {
+            case .ok(let ok):
+                return MutationReceipt(newRevision: try ok.body.json.revision, serverTime: capture.serverDate)
+            default:
+                if capture.status == 412 { throw try await currentProgress(ref, book: nil) }
+                throw NeptoneAPI.failure(capture)
+            }
+
+        case .music:
+            // Music has no saved position, only the queue's.
+            return MutationReceipt()
+        }
+    }
+
+    /// After a 412: the server's record, shown to the listener next to this device's.
+    private func currentProgress(_ ref: MediaRef, book: Book?) async throws -> RemoteAPIError {
+        switch ref.kind {
+        case .audiobooks:
+            let (output, capture) = try await api.call { client in try await client.getBookProgress(path: .init(id: ref.id)) }
+            guard case .ok(let ok) = output else { return NeptoneAPI.failure(capture) }
+            let progress = CatalogMapping.bookProgress(try ok.body.json, book: book, bookID: ref.id, updatedAt: clock())
+            return .preconditionFailed(ServerProgress(position: progress.position, isFinished: progress.isFinished, revision: progress.serverRevision ?? ""))
+        case .podcasts:
+            let (output, capture) = try await api.call { client in try await client.getEpisodeProgress(path: .init(id: ref.id)) }
+            guard case .ok(let ok) = output else { return NeptoneAPI.failure(capture) }
+            let progress = try ok.body.json
+            return .preconditionFailed(ServerProgress(position: CatalogMapping.seconds(progress.positionMs), isFinished: progress.completed, revision: progress.revision))
+        case .music:
+            return .staleRevision(current: nil)
+        }
+    }
+
+    // MARK: Helpers
+
+    private func favourite(kind: Schemas.FavouriteKind, id: String, _ isFavorite: Bool, key: String) async throws -> MutationReceipt {
+        if isFavorite {
+            let (output, capture) = try await api.call { client in try await client.addFavourite(path: .init(kind: kind, id: id), headers: .init(idempotencyKey: key)) }
+            guard case .noContent = output else { throw NeptoneAPI.failure(capture) }
+            return MutationReceipt(serverTime: capture.serverDate)
+        } else {
+            let (output, capture) = try await api.call { client in try await client.removeFavourite(path: .init(kind: kind, id: id), headers: .init(idempotencyKey: key)) }
+            guard case .noContent = output else { throw NeptoneAPI.failure(capture) }
+            return MutationReceipt(serverTime: capture.serverDate)
+        }
+    }
+
+    private func playlistRevision(_ id: Playlist.ID) async throws -> Revision {
+        if let revision = await catalog.playlist(id)?.revision { return revision }
+        guard let detail = try await playlistDetail(id) else { throw RemoteAPIError.notFound }
+        return detail.revision
+    }
+
+    private func playlistReceipt(_ playlist: Playlist, _ capture: ResponseCapture) -> MutationReceipt {
+        MutationReceipt(newRevision: playlist.revision, playlist: playlist, serverTime: capture.serverDate)
+    }
+
+    /// A 412 on a playlist reports the server's current revision so the edit can be rebased.
+    private func playlistFailure(_ capture: ResponseCapture, id: Playlist.ID) async throws -> RemoteAPIError {
+        guard capture.status == 412 else { return NeptoneAPI.failure(capture) }
+        let current = try? await playlistDetail(id)
+        return .staleRevision(current: (current ?? nil)?.revision)
+    }
+
+    static func etag(_ revision: Revision) -> String { "\"\(revision)\"" }
+
+    static func revision(fromETag etag: String) -> Revision {
+        etag.trimmingCharacters(in: CharacterSet(charactersIn: "\""))
+    }
+
+    /// The contract's timestamps have second precision.
+    static func secondPrecision(_ date: Date) -> Date {
+        Date(timeIntervalSince1970: date.timeIntervalSince1970.rounded(.down))
+    }
+}

@@ -144,6 +144,13 @@ actor DownloadManager: DownloadsRepository {
         guard let record = record(ref) else { return }
         remove(record)
         schedule(retryStorage: true)
+        let fetcher = fetcher
+        Task { await fetcher.release(ref) }
+    }
+
+    /// Albums and playlists are downloaded as their tracks, each with its own record.
+    func enqueue(_ requests: [DownloadRequest]) {
+        for request in requests { try? enqueue(request) }
     }
 
     func settings() -> DownloadSettings {
@@ -233,8 +240,11 @@ actor DownloadManager: DownloadsRepository {
 
     private func apply(_ state: AccountState) {
         switch state {
-        case .signedIn(let account), .expired(let account): enforceGrants(Set(account.grants.map(\.kind)))
+        case .signedIn(let account): enforceGrants(Set(account.grants.map(\.kind)))
         case .signedOut, .revoked: if !allRecords().isEmpty { eraseAll() }
+        // Kept: a disabled account may be re-enabled, and re-enrolling the same server keeps
+        // the library. The offline rule locks playback once the server can't be reached.
+        case .disabled, .needsReenrollment: break
         }
     }
 
@@ -314,6 +324,14 @@ actor DownloadManager: DownloadsRepository {
             record.contentType = info.contentType
             record.expectedDigest = record.expectedDigest ?? info.digest
 
+            // A live transcode has no length or digest and can't be resumed: never store one.
+            guard info.isByteRangeAccessSupported, info.length > 0 else {
+                record.state = .failed
+                record.failureReason = "This item isn't ready to download yet. Try again later."
+                save(record)
+                return
+            }
+
             if let reason = storageBlock(for: record, total: info.length) {
                 record.state = .waitingForStorage
                 record.failureReason = reason
@@ -379,6 +397,9 @@ actor DownloadManager: DownloadsRepository {
                 record.failureReason = nil
             }
             save(record)
+            if record.state == .completed {
+                await fetcher.confirm(ref, profile: record.profile, digest: digest)
+            }
         } catch is CancellationError {
             // pause / cancel / Wi-Fi hold already recorded the new state.
         } catch {
@@ -411,6 +432,7 @@ actor DownloadManager: DownloadsRepository {
         case MediaDataError.outOfRange: "The server sent an incomplete file."
         case is EncryptedFileFormat.FormatError: "The download couldn't be stored."
         case DownloadKeyring.KeyringError.missingMasterKey: Self.unreadableReason
+        case let error as ServerDownloadError: error.reason
         default: "The download didn't finish."
         }
     }

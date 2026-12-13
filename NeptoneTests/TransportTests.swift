@@ -1,5 +1,7 @@
 import CryptoKit
 import Foundation
+import HTTPTypes
+import OpenAPIRuntime
 import Testing
 @testable import Neptone
 
@@ -376,6 +378,65 @@ struct TransportRenewalTests {
         #expect(await iterator.next() == .serverContact(serverTime: Date(timeIntervalSince1970: 1_797_152_400)))
         let response = try await transport.send(.init("GET", "/v1/me"))
         #expect(response.serverTime == Date(timeIntervalSince1970: 1_797_152_400))
+    }
+
+    // MARK: AuthenticatedHTTP
+
+    func exchange(_ transport: Transport, _ method: HTTPRequest.Method = .get, _ path: String,
+                  headers: HTTPFields = [:], body: HTTPBody? = nil) async throws -> (AuthenticatedHTTPResponse, Data) {
+        let request = HTTPRequest(method: method, scheme: nil, authority: nil, path: path, headerFields: headers)
+        let result = try await transport.send(request, body: body)
+        var data = Data()
+        if let body = result.body { data = try await Data(collecting: body, upTo: 1 << 20) }
+        return (result, data)
+    }
+
+    @Test func authenticatedHTTPReturnsEveryResponseWithServerDate() async throws {
+        let transport = try await enrolled()
+        var headers = HTTPFields()
+        headers[HTTPField.Name("If-Match")!] = "\"9f86d081\""
+        headers[HTTPField.Name("If-None-Match")!] = "*"
+        headers[HTTPField.Name("Idempotency-Key")!] = "7c0e2f3a-0b1c-4d5e-8f90-123456789abc"
+        let (ok, data) = try await exchange(transport, .post, "/v1/echo?limit=200&cursor=a%2Bb", headers: headers, body: HTTPBody("{\"x\":1}"))
+        #expect(ok.response.status.code == 200)
+        #expect(ok.serverDate == Date(timeIntervalSince1970: 1_797_152_400))
+        #expect(ok.response.headerFields[.eTag] == "\"abc\"")
+        let echo = try #require(try JSONSerialization.jsonObject(with: data) as? [String: String])
+        #expect(echo["If-Match"] == "\"9f86d081\"") // byte-exact, quotes intact
+        #expect(echo["If-None-Match"] == "*")
+        #expect(echo["query"] == "limit=200&cursor=a%2Bb")
+        #expect(echo["body"] == "{\"x\":1}")
+
+        // A server error is a response, not a thrown error.
+        let (notFound, problem) = try await exchange(transport, .get, "/v1/nothing-here")
+        #expect(notFound.response.status.code == 404)
+        #expect(String(decoding: problem, as: UTF8.self).contains("not_found"))
+        server.with { $0.denied = true }
+        let (denied, _) = try await exchange(transport, .get, "/v1/me")
+        #expect(denied.response.status.code == 403)
+    }
+
+    @Test func authenticatedHTTPThrowsOnlyWithoutAServerResponse() async throws {
+        await #expect(throws: AuthenticatedHTTPError.notEnrolled) { _ = try await exchange(makeTransport(), .get, "/v1/me") }
+        let transport = try await enrolled()
+        server.with { $0.upstreamFailure = ("tls", "remote error: tls: bad certificate") }
+        await #expect(throws: AuthenticatedHTTPError.handshakeRefused("remote error: tls: bad certificate")) { _ = try await exchange(transport, .get, "/v1/me") }
+        server.with { $0.upstreamFailure = ("network", "dial tcp: connection refused") }
+        await #expect(throws: AuthenticatedHTTPError.network("dial tcp: connection refused")) { _ = try await exchange(transport, .get, "/v1/me") }
+        server.with { $0.upstreamFailure = ("credential_expired", "remote error: tls: expired certificate") }
+        await #expect(throws: AuthenticatedHTTPError.certificateExpired) { _ = try await exchange(transport, .get, "/v1/me") }
+        server.with { $0.upstreamFailure = nil }
+        clock.now = Date(timeIntervalSince1970: 1_900_000_000)
+        await #expect(throws: AuthenticatedHTTPError.certificateExpired) { _ = try await exchange(transport, .get, "/v1/me") }
+    }
+
+    @Test func authenticatedHTTPRestartsAVanishedProxyOnce() async throws {
+        let transport = try await enrolled()
+        let starts = server.with { $0.starts.count }
+        server.with { $0.loopbackFailures = 1 }
+        let (ok, _) = try await exchange(transport, .get, "/v1/me")
+        #expect(ok.response.status.code == 200)
+        #expect(server.with { $0.starts.count } == starts + 1)
     }
 
     @Test func parsesHTTPDates() {
