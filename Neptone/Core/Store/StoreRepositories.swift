@@ -24,12 +24,7 @@ struct StoreMusicRepository: MusicRepository {
     }
 
     func addTrack(_ trackID: Track.ID, toPlaylist playlistID: Playlist.ID) async throws {
-        try await database.writer.write { db in
-            guard var playlist = try Playlist.fetchOne(db, key: playlistID), !playlist.trackIDs.contains(trackID) else { return }
-            playlist.trackIDs.append(trackID)
-            try playlist.update(db)
-            try OutboxEntry.enqueue(.addToPlaylist(playlistID: playlistID, trackID: trackID), in: db)
-        }
+        try await addTracks([trackID], toPlaylist: playlistID)
     }
 
     func changes() -> AsyncStream<Void> {

@@ -48,6 +48,7 @@ struct LibraryBrowsePage<Content: View>: View {
 
 struct LibraryIndexScreen: View {
     @Environment(ListeningSession.self) private var session
+    @Environment(AppRouter.self) private var router
     @State private var isSeriesExpanded = true
     @State private var isStandaloneExpanded = true
 
@@ -62,7 +63,11 @@ struct LibraryIndexScreen: View {
                 let links = catalog.links(in: index)
 
                 if links.isEmpty {
-                    ListeningEmptyState("Nothing here yet", systemImage: "tray")
+                    if index == .playlists {
+                        ListeningEmptyState("No playlists yet", systemImage: "music.note.list", message: "Tap + to make one, or choose Add to Playlist from a song or album.")
+                    } else {
+                        ListeningEmptyState("Nothing here yet", systemImage: "tray")
+                    }
                 } else {
                     switch index {
                     case .albums, .artist:
@@ -83,6 +88,16 @@ struct LibraryIndexScreen: View {
             }
         }
         .toolbar {
+            if index == .playlists {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        router.newPlaylist = NewPlaylistRequest(items: [])
+                    } label: {
+                        Label("New Playlist", systemImage: "plus")
+                    }
+                    .accessibilityIdentifier("playlist.new")
+                }
+            }
             if case .artist(let name) = index, kind == .music, let id = catalog.artistID(named: name) {
                 ToolbarItem(placement: .topBarTrailing) {
                     FavoriteToolbarButton(favorite: CollectionFavorite(collection: .artist, id: id), noun: "Artist")
@@ -197,6 +212,11 @@ struct LibraryCollectionScreen: View {
             if let group = downloadGroup(catalog), !items.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
                     CollectionDownloadMenu(items: items, group: group, model: downloads)
+                }
+            }
+            if case .playlist(let id) = collection, catalog.playlists.contains(where: { $0.id == id }) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    PlaylistToolbarMenu(playlistID: id)
                 }
             }
         }
@@ -409,6 +429,7 @@ struct LibrarySearchResults: View {
 }
 
 struct LibraryGrid: View {
+    @Environment(ListeningSession.self) private var session
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
@@ -448,6 +469,17 @@ struct LibraryGrid: View {
                     .accessibilityElement(children: .combine)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    if case .collection(let collection) = link.route, case .album = collection {
+                        let songs = LibraryCatalog(session: session, kind: .music).items(in: collection)
+                        Button {
+                            if let first = songs.first { session.playSong(first, queue: Array(songs.dropFirst())) }
+                        } label: {
+                            Label("Play Album", systemImage: "play")
+                        }
+                        AddToPlaylistMenu(items: songs)
+                    }
+                }
             }
         }
     }

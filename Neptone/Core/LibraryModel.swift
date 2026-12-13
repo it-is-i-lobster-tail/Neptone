@@ -75,12 +75,90 @@ final class LibraryModel {
     // MARK: Mutations
 
     func add(_ item: MediaItem, toPlaylist id: Playlist.ID) {
-        guard item.kind == .music,
-              let index = playlists.firstIndex(where: { $0.id == id }),
-              !playlists[index].items.contains(where: { $0.id == item.id }) else { return }
-        playlists[index].items.append(item)
+        add([item], toPlaylist: id)
+    }
+
+    /// Adds songs (one, or an album's) that aren't in the playlist yet.
+    func add(_ items: [MediaItem], toPlaylist id: Playlist.ID) {
+        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        let added = items.filter { item in item.kind == .music && !playlists[index].items.contains { $0.id == item.id } }
+        guard !added.isEmpty else { return }
+        playlists[index].items += added
         let music = dependencies.music
-        Task { try? await music.addTrack(item.id, toPlaylist: id) }
+        Task { await editPlaylist { try await music.addTracks(added.map(\.id), toPlaylist: id) } }
+    }
+
+    /// Why the last playlist edit couldn't be made (shown once, then cleared by the screen).
+    var playlistEditError: String?
+
+    @discardableResult
+    func createPlaylist(named name: String, with items: [MediaItem] = []) async -> Playlist.ID? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return nil }
+        let music = dependencies.music
+        let tracks = items.filter { $0.kind == .music }.map(\.id)
+        do {
+            let id = try await music.createPlaylist(named: name, trackIDs: tracks)
+            await reloadMusic()
+            return id
+        } catch {
+            playlistEditError = error.localizedDescription
+            return nil
+        }
+    }
+
+    func renamePlaylist(_ id: Playlist.ID, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, let index = playlists.firstIndex(where: { $0.id == id }), playlists[index].title != name else { return }
+        let old = playlists[index]
+        playlists[index] = MusicPlaylist(id: old.id, title: name, items: old.items, revision: old.revision, positions: old.positions, lockedPositions: old.lockedPositions)
+        let music = dependencies.music
+        Task { await editPlaylist { try await music.renamePlaylist(id, to: name) } }
+    }
+
+    func deletePlaylist(_ id: Playlist.ID) {
+        playlists.removeAll { $0.id == id }
+        let music = dependencies.music
+        Task { await editPlaylist { try await music.deletePlaylist(id) } }
+    }
+
+    /// Removes rows of `MusicPlaylist.items`.
+    func removeFromPlaylist(_ id: Playlist.ID, rows: IndexSet) {
+        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        let rows = rows.filter { playlists[index].items.indices.contains($0) && !playlists[index].isLocked(row: $0) }
+        guard !rows.isEmpty else { return }
+        let positions = IndexSet(rows.map { playlists[index].positions[$0] })
+        playlists[index].items.remove(atOffsets: IndexSet(rows))
+        playlists[index].positions.remove(atOffsets: IndexSet(rows))
+        let music = dependencies.music
+        Task { await editPlaylist { try await music.removeEntries(at: positions, fromPlaylist: id) } }
+    }
+
+    /// Moves one row of `MusicPlaylist.items` (`List.onMove` semantics).
+    func movePlaylistRow(_ id: Playlist.ID, from source: Int, to destination: Int) {
+        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        let playlist = playlists[index]
+        guard playlist.items.indices.contains(source), destination != source, destination != source + 1,
+              !playlist.isLocked(row: source) else { return }
+        let from = playlist.positions[source]
+        let to = destination < playlist.positions.count
+            ? playlist.positions[destination]
+            : (playlist.positions.last.map { $0 + 1 } ?? 0)
+        playlists[index].items.move(fromOffsets: IndexSet(integer: source), toOffset: destination)
+        let music = dependencies.music
+        Task { await editPlaylist { try await music.moveEntry(at: from, to: to, inPlaylist: id) } }
+    }
+
+    private func editPlaylist(_ edit: () async throws -> Void) async {
+        do {
+            try await edit()
+        } catch PlaylistEditError.notYetSynced {
+            playlistEditError = "This playlist is still syncing with your server. Try again in a moment."
+            await reloadMusic()
+        } catch {
+            playlistEditError = error.localizedDescription
+            await reloadMusic()
+        }
     }
 
     func isFavorite(_ favorite: CollectionFavorite) -> Bool {
@@ -178,7 +256,11 @@ final class LibraryModel {
         items = trackItems + episodes.map(MediaItem.init) + books.map(MediaItem.init)
         let byID = Dictionary(trackItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         playlists = rawPlaylists.map { playlist in
-            MusicPlaylist(id: playlist.id, title: playlist.title, items: playlist.trackIDs.compactMap { byID[$0] }, revision: playlist.revision)
+            let rows = playlist.trackIDs.enumerated().compactMap { index, id in byID[id].map { (index, $0) } }
+            return MusicPlaylist(
+                id: playlist.id, title: playlist.title, items: rows.map(\.1), revision: playlist.revision,
+                positions: rows.map(\.0), lockedPositions: playlist.unsyncedPositions
+            )
         }
     }
 

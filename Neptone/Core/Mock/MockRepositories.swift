@@ -29,6 +29,42 @@ actor MockMusicRepository: MusicRepository {
         broadcaster.send()
     }
 
+    func createPlaylist(named name: String, trackIDs: [Track.ID]) -> Playlist.ID {
+        let id = "local-\(UUID().uuidString)"
+        storedPlaylists.append(Playlist(id: id, title: name, trackIDs: trackIDs))
+        broadcaster.send()
+        return id
+    }
+
+    func renamePlaylist(_ id: Playlist.ID, to name: String) {
+        edit(id) { $0.title = name }
+    }
+
+    func deletePlaylist(_ id: Playlist.ID) {
+        storedPlaylists.removeAll { $0.id == id }
+        broadcaster.send()
+    }
+
+    func addTracks(_ trackIDs: [Track.ID], toPlaylist id: Playlist.ID) {
+        edit(id) { playlist in
+            for track in trackIDs where !playlist.trackIDs.contains(track) { playlist.trackIDs.append(track) }
+        }
+    }
+
+    func removeEntries(at offsets: IndexSet, fromPlaylist id: Playlist.ID) {
+        edit(id) { $0.trackIDs.remove(atOffsets: offsets) }
+    }
+
+    func moveEntry(at source: Int, to destination: Int, inPlaylist id: Playlist.ID) {
+        edit(id) { $0.trackIDs.move(fromOffsets: IndexSet(integer: source), toOffset: destination) }
+    }
+
+    private func edit(_ id: Playlist.ID, _ change: (inout Playlist) -> Void) {
+        guard let index = storedPlaylists.firstIndex(where: { $0.id == id }) else { return }
+        change(&storedPlaylists[index])
+        broadcaster.send()
+    }
+
     nonisolated func changes() -> AsyncStream<Void> { broadcaster.stream() }
 }
 

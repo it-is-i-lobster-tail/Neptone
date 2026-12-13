@@ -47,25 +47,7 @@ private struct SongActions: View {
         }
         .disabled(!session.canQueueSong(item))
 
-        Menu {
-            ForEach(session.playlists) { playlist in
-                let containsSong = playlist.items.contains { $0.id == item.id }
-
-                Button {
-                    session.add(item, toPlaylist: playlist.id)
-                } label: {
-                    if containsSong {
-                        Label(playlist.title, systemImage: "checkmark")
-                    } else {
-                        Text(playlist.title)
-                    }
-                }
-                .disabled(containsSong)
-            }
-        } label: {
-            Label("Add to Playlist", systemImage: "music.note.list")
-        }
-        .disabled(session.playlists.isEmpty)
+        AddToPlaylistMenu(items: [item])
 
         DownloadMenuButton(item: item)
 

@@ -14,6 +14,15 @@ protocol MusicRepository: Sendable {
     func tracks() async throws -> [Track]
     func playlists() async throws -> [Playlist]
     func addTrack(_ trackID: Track.ID, toPlaylist playlistID: Playlist.ID) async throws
+    /// Playlist edits: applied locally at once, then queued for the server. Positions are
+    /// indices into `Playlist.trackIDs`. Throws `PlaylistEditError.notYetSynced` for rows the
+    /// server doesn't know yet.
+    func createPlaylist(named name: String, trackIDs: [Track.ID]) async throws -> Playlist.ID
+    func renamePlaylist(_ id: Playlist.ID, to name: String) async throws
+    func deletePlaylist(_ id: Playlist.ID) async throws
+    func addTracks(_ trackIDs: [Track.ID], toPlaylist id: Playlist.ID) async throws
+    func removeEntries(at offsets: IndexSet, fromPlaylist id: Playlist.ID) async throws
+    func moveEntry(at source: Int, to destination: Int, inPlaylist id: Playlist.ID) async throws
     func changes() -> AsyncStream<Void>
 }
 
