@@ -39,6 +39,7 @@ struct NeptoneApp: App {
                     }
                     await session.libraryModel.start()
                 }
+                .task { await dependencies.runBackgroundServices() }
         }
     }
 

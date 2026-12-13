@@ -44,9 +44,23 @@ struct AppDependencies: Sendable {
     }
 
     /// The real app: everything reads from the on-device store, which `SyncEngine` fills.
-    static func live(database: AppDatabase? = nil, secrets: any SecretStore = KeychainSecretStore()) throws -> AppDependencies {
+    static func live(
+        database: AppDatabase? = nil,
+        secrets: any SecretStore = KeychainSecretStore(),
+        mediaData: any MediaDataProvider = UnavailableMediaDataProvider()
+    ) throws -> AppDependencies {
         let database = try database ?? AppDatabase.openShared()
-        let caches = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let fileManager = FileManager.default
+        let caches = try fileManager.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let support = try fileManager.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let keyring = DownloadKeyring(secrets: secrets)
+        let downloads = DownloadManager(
+            database: database,
+            directory: support.appending(path: "Neptone/Downloads", directoryHint: .isDirectory),
+            fetcher: ProviderDownloadFetcher(provider: mediaData),
+            keyring: keyring,
+            network: SystemNetworkMonitor()
+        )
         return AppDependencies(
             music: StoreMusicRepository(database: database),
             podcasts: StorePodcastRepository(database: database),
@@ -54,17 +68,42 @@ struct AppDependencies: Sendable {
             listening: StoreListeningStateRepository(database: database),
             account: StoreAccountRepository(database: database, secrets: secrets, onSignOut: {
                 try? database.eraseAccountContent()
+                await downloads.eraseAll()
             }),
-            downloads: MockDownloadsRepository(),
+            downloads: downloads,
             enrollment: FakeEnrollmentService(),
             artwork: ArtworkCache(directory: caches.appending(path: "Artwork", directoryHint: .isDirectory)),
-            sources: RemoteSourceResolver(),
-            playback: .audio(provider: UnavailableMediaDataProvider(), encryptedFileSource: nil)
+            sources: DownloadAwareSourceResolver(downloads: downloads, fallback: RemoteSourceResolver()),
+            playback: .audio(provider: mediaData, encryptedFileSource: { url in
+                EncryptedFileByteSource(url: url, keyring: keyring)
+            })
+        )
+    }
+
+    /// The sync engine for a connected transport, wired to downloads and the account: deleted
+    /// items lose their downloads, each server contact renews the offline window, and a
+    /// revoked device signs out (erasing content and downloads).
+    func makeSyncEngine(database: AppDatabase, remote: any RemoteAPI) -> SyncEngine {
+        let downloads = downloads as? DownloadManager
+        let account = account
+        return SyncEngine(
+            database: database,
+            remote: remote,
+            onItemsDeleted: { refs in await downloads?.purge(Set(refs)) },
+            onServerContact: { await downloads?.noteServerContact() },
+            onRevoked: { await account.markRevoked() }
         )
     }
 
     /// Shared instance for SwiftUI previews.
     static let preview = AppDependencies.mock()
+
+    /// Long-running background work for the live store (downloads and their account rules).
+    func runBackgroundServices() async {
+        if let downloads = downloads as? DownloadManager {
+            await downloads.follow(account)
+        }
+    }
 
     @MainActor
     func makePlaybackEngine() -> any PlaybackEngine {

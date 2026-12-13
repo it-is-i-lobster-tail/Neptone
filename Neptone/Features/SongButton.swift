@@ -67,6 +67,8 @@ private struct SongActions: View {
         }
         .disabled(session.playlists.isEmpty)
 
+        DownloadMenuButton(item: item)
+
         Button {
             router.openMusicLibrary(.index(.artist(item.creator)), isMusicTabVisible: showMusic)
         } label: {

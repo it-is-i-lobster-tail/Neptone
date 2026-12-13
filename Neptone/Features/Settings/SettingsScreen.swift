@@ -3,6 +3,7 @@ import SwiftUI
 enum SettingsPage: Hashable {
     case appearance
     case tabs
+    case downloads
     case sources(SettingsSourceFlow?)
     case source(PreviewSource)
     case faq(FAQEntry?)
@@ -48,6 +49,8 @@ struct SettingsScreen: View {
                 AppearanceSettingsScreen()
             case .tabs:
                 TabSettingsScreen()
+            case .downloads:
+                DownloadSettingsScreen()
             case .sources(let opening):
                 SourcesSettingsScreen(sources: $sources, opening: opening)
             case .source(let source):
@@ -71,6 +74,9 @@ struct SettingsScreen: View {
             }
             NavigationLink(value: SettingsPage.tabs) {
                 SettingsLabel("Tabs", symbol: "rectangle.bottomthird.inset.filled")
+            }
+            NavigationLink(value: SettingsPage.downloads) {
+                SettingsLabel("Downloads", symbol: "arrow.down.circle")
             }
             NavigationLink(value: SettingsPage.sources(nil)) {
                 SettingsLabel("Sources", symbol: "externaldrive")
@@ -153,6 +159,10 @@ private struct SettingMatch: Identifiable {
     static let catalog = [
         SettingMatch("Appearance", symbol: "circle.lefthalf.filled", path: "Settings", keywords: "theme color mode display", page: .appearance),
         SettingMatch("Tabs", symbol: "rectangle.bottomthird.inset.filled", path: "Settings", keywords: "navigation tab bar hide show customize", page: .tabs),
+        SettingMatch("Downloads", symbol: "arrow.down.circle", path: "Settings", keywords: "offline download storage space limit encrypted", page: .downloads),
+        SettingMatch("Download on Wi-Fi Only", symbol: "wifi", path: "Settings › Downloads", keywords: "cellular mobile data wifi network", page: .downloads),
+        SettingMatch("Storage Limit", symbol: "internaldrive", path: "Settings › Downloads", keywords: "space cap gigabytes disk", page: .downloads),
+        SettingMatch("Download Quality", symbol: "dial.medium", path: "Settings › Downloads", keywords: "bitrate profile original high standard data saver cellular", page: .downloads),
         SettingMatch("Sources", symbol: "externaldrive", path: "Settings", keywords: "library libraries servers manage remove delete", page: .sources(nil)),
         SettingMatch("Add Source", symbol: "plus.circle", path: "Settings › Sources", keywords: "connect server import library demo example add source provider", page: .sources(.choose)),
         SettingMatch("FAQ", symbol: "questionmark.circle", path: "Settings", keywords: "frequently asked questions help support", page: .faq(nil))
