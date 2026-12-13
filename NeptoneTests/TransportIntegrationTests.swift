@@ -128,6 +128,27 @@ struct TransportIntegrationTests {
         await #expect(throws: MediaDataError.notConnected) { _ = try await TransportMediaDataProvider(transport: transport).contentInfo(for: track, profile: .original) }
     }
 
+    /// A copied device key: the copy starts a renewal (and never uses it); this device's own
+    /// renewal is refused with `409 renewal_pending` and surfaces as a key conflict, while its
+    /// current key keeps working.
+    @Test func renewalByACopyOfTheKeyIsAConflict() async throws {
+        let secrets = InMemorySecretStore()
+        let device = makeTransport(secrets)
+        let enrollment = try await enroll(device)
+        let copySecrets = InMemorySecretStore()
+        try CredentialStore(secrets: copySecrets).setCurrent(enrollment.credential)
+        let copy = makeTransport(copySecrets)
+        let stolenKey = try SystemDeviceKeyFactory(allowSecureEnclave: false).makeKey()
+        let csr = try CertificateRequest.pem(key: stolenKey, challenge: nil)
+        let response = try await copy.send(.init("POST", "/v1/me/certificate", body: try JSONEncoder().encode(["csr_pem": csr])))
+        #expect(response.status == 201)
+
+        #expect(try await device.renewIfDue(force: true) == .keyConflict)
+        #expect(await device.renewalConflict() != nil)
+        _ = try await device.me()
+        try await Self.revoke(deviceID: enrollment.credential.deviceID)
+    }
+
     @Test func replayedRedeemReturnsTheSameDevice() async throws {
         // Two transports sharing one Keychain: the second attempt with the same code reuses
         // the saved key, and the server replays (200) instead of refusing.

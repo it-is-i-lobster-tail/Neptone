@@ -129,15 +129,14 @@ final class SettingsUITests: NeptoneUITestCase {
 }
 
 final class SignInUITests: NeptoneUITestCase {
-    /// A valid v1 code for a fake server, expiring an hour from now.
-    func signInCode(code: String = "K7Q2-PL9X") -> String {
+    /// A valid v1 code (NeptoneD QR format) for a fake server, expiring an hour from now.
+    func signInCode(code: String = "k7q2plmxk7q2plmxk7q2plmxk7q2plmxaa") -> String {
         let expires = Int(Date().timeIntervalSince1970) + 3_600
-        let json = #"{"api_address":"home.example.net:8443","code":"\#(code)","enroll_address":"home.example.net:8443","expires_at":\#(expires),"server_ca_sha256":"\#(String(repeating: "0f", count: 32))","server_name":"Home Server"}"#
-        let base64url = Data(json.utf8).base64EncodedString()
+        let fingerprint = Data(repeating: 0x0f, count: 32).base64EncodedString()
             .replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_")
             .replacingOccurrences(of: "=", with: "")
-        return "neptone://enroll?v=1&d=\(base64url)"
+        return "neptone://enroll?v=1&n=home.example.net&e=home.example.net:8444&a=home.example.net:8443&ca=\(fingerprint)&c=\(code)&x=\(expires)"
     }
 
     func openSignIn() {
@@ -162,11 +161,11 @@ final class SignInUITests: NeptoneUITestCase {
     func testSignInWithPastedCode() {
         openSignIn()
         enter(signInCode())
-        if !element(containing: "Home Server").waitForExistence(timeout: 5) {
+        if !element(containing: "home.example.net").waitForExistence(timeout: 5) {
             print("SIGNIN-DUMP\n" + app.debugDescription)
         }
-        waitFor(element(containing: "Home Server"))
-        XCTAssertTrue(element(containing: "0F:0F:0F:0F:0F:0F:0F:0F").exists)
+        waitFor(element(containing: "home.example.net"))
+        XCTAssertTrue(element(containing: "Dw8P Dw8P Dw8P Dw8P").exists, app.debugDescription)
         app.buttons["signInConfirm"].tap()
 
         // Back on the account page, signed in.
@@ -186,7 +185,7 @@ final class SignInUITests: NeptoneUITestCase {
 
     func testServerRejectsCode() {
         openSignIn()
-        enter(signInCode(code: "bad-1"))
+        enter(signInCode(code: "badaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
         app.buttons["signInConfirm"].tap()
         waitFor(element(containing: "didn’t accept"))
     }
@@ -195,5 +194,54 @@ final class SignInUITests: NeptoneUITestCase {
         openSignIn()
         button("Scan QR Code").tap()
         waitFor(app.staticTexts["Scanning Isn’t Available"])
+    }
+}
+
+/// Signs in to the real NeptoneD started by `Transport/run-integration.sh` with the debug
+/// `-enrollmentPayload` launch argument, through the live app (Keychain, store, transport).
+/// Skipped unless `TEST_RUNNER_NEPTONE_TESTBED` is set.
+@MainActor
+final class LiveSignInUITests: XCTestCase {
+    func testSignInToRealServerWithLaunchArgument() async throws {
+        guard let control = ProcessInfo.processInfo.environment["NEPTONE_TESTBED"].flatMap(URL.init(string:)) else {
+            throw XCTSkip("no NeptoneD testbed")
+        }
+        var request = URLRequest(url: control.appending(path: "enrollments"))
+        request.httpMethod = "POST"
+        let (data, _) = try await URLSession.shared.data(for: request)
+        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let text = try XCTUnwrap(object["qr_payload"] as? String)
+
+        let app = XCUIApplication()
+        app.launchArguments = ["-enrollmentPayload", text]
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
+        app.tabBars.buttons["Settings"].tap()
+        let account = app.buttons["NeptoneD"].firstMatch
+        XCTAssertTrue(account.waitForExistence(timeout: 10))
+        account.tap()
+        if app.buttons["Sign Out"].waitForExistence(timeout: 2) { // left over from an earlier run
+            app.buttons["Sign Out"].tap()
+            app.sheets.buttons["Sign Out"].tap()
+        }
+        let signIn = app.buttons["signInToNeptoneD"]
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
+        signIn.tap()
+        let continueButton = app.buttons["signInContinue"]
+        XCTAssertTrue(continueButton.waitForExistence(timeout: 10))
+        continueButton.tap() // the field is pre-filled from the launch argument
+        let confirm = app.buttons["signInConfirm"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 10))
+        confirm.tap()
+        let apiAddress = try XCTUnwrap(URLComponents(string: text)?.queryItems?.first { $0.name == "a" }?.value)
+        let signedIn = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", apiAddress, apiAddress)).firstMatch
+        XCTAssertTrue(signedIn.waitForExistence(timeout: 20), app.debugDescription)
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.lifetime = .keepAlways
+        add(shot)
+        app.buttons["Sign Out"].tap()
+        app.sheets.buttons["Sign Out"].tap()
+        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
     }
 }

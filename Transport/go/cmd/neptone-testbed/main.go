@@ -42,7 +42,7 @@ var (
 )
 
 func main() {
-	weakBase := flag.Int("weak-base", 28442, "first port for the weak enrollment listeners")
+	weakBase := flag.Int("weak-base", 0, "first port for the weak enrollment listeners (0: any free loopback ports)")
 	control := flag.String("control", "127.0.0.1:28449", "control listener (plain HTTP, loopback only)")
 	serverCA := flag.String("server-ca", "", "the real server root PEM (pinned by the wrong-root case)")
 	api := flag.String("api", "127.0.0.1:28440", "real API address")
@@ -82,12 +82,16 @@ func main() {
 	var out []weak
 	for i, c := range cases {
 		cfg, pinned := c.build()
-		addr := fmt.Sprintf("127.0.0.1:%d", *weakBase+i)
+		addr := "127.0.0.1:0"
+		if *weakBase > 0 {
+			addr = fmt.Sprintf("127.0.0.1:%d", *weakBase+i)
+		}
 		name := c.name
 		ln, err := tls.Listen("tcp", addr, cfg)
 		if err != nil {
 			log.Fatalf("%s: %v", name, err)
 		}
+		addr = ln.Addr().String()
 		go http.Serve(ln, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			mu.Lock()
 			hits[name]++
@@ -150,7 +154,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	fmt.Fprintf(os.Stderr, "testbed: control on %s, %d weak listeners from %d\n", *control, len(out), *weakBase)
+	fmt.Fprintf(os.Stderr, "testbed: control on %s, %d weak listeners\n", *control, len(out))
 	log.Fatal(http.Serve(ln, mux))
 }
 

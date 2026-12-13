@@ -9,9 +9,10 @@
 #
 # The NeptoneD checkout is only read: binaries go to a scratch directory. The server is
 # configured with three roots (server, listener, operator), an online issuing intermediate
-# under the listener root, the strict main listener on 28440 and the enrollment listener on
-# 28441. neptone-testbed adds six enrollment listeners that break one trust rule each
-# (28442-28447) and a plain-HTTP control endpoint on 28449 for operator actions.
+# under the listener root, the strict main listener and the enrollment listener (the first
+# free ports in 28440-28449). neptone-testbed adds a plain-HTTP control endpoint for operator
+# actions (the next free port) and six enrollment listeners that break one trust rule each
+# (ephemeral loopback ports).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -24,9 +25,14 @@ umask 077
 for tool in go ffmpeg ffprobe python3 xcodebuild; do
   command -v "$tool" >/dev/null || { echo "run-integration: $tool is required" >&2; exit 1; }
 done
-for port in 28440 28441 28442 28443 28444 28445 28446 28447 28449; do
-  if nc -z 127.0.0.1 "$port" 2>/dev/null; then echo "run-integration: port $port is in use" >&2; exit 1; fi
+# Main listener, enrollment listener and testbed control: the first free ports in 28440-28449.
+free=()
+for port in $(seq 28440 28449); do
+  nc -z 127.0.0.1 "$port" 2>/dev/null || free+=("$port")
 done
+(( ${#free[@]} >= 3 )) || { echo "run-integration: need 3 free ports in 28440-28449" >&2; exit 1; }
+api_port=${free[0]} enroll_port=${free[1]} control_port=${free[2]}
+control="http://127.0.0.1:$control_port"
 
 d="$(mktemp -d "${TMPDIR:-/tmp}/neptone-integration.XXXXXX")"
 d="$(cd "$d" && pwd -P)" # the scanner refuses library paths through symlinks (/var, /tmp)
@@ -66,17 +72,18 @@ cp "$d/tls/server-ca.pem" "$d/operator/server-ca.pem"
 cp "$d/operator-ca/ca.pem" "$d/operator/client-ca.pem"
 
 log "configure, bootstrap the operator, index a two-track fixture book"
-python3 - "$d" <<'PY'
+python3 - "$d" "$api_port" "$enroll_port" <<'PY'
 import json, pathlib, sys
 d = pathlib.Path(sys.argv[1])
+api, enroll = f"127.0.0.1:{sys.argv[2]}", f"127.0.0.1:{sys.argv[3]}"
 fp = (d / "operator.fp").read_text().strip()
 (d / "bootstrap.json").write_text(json.dumps({"uri": "urn:neptone:operator:integration", "fingerprint": fp, "account_id": "operator", "role": "operator"}))
 cfg = {
-    "listen": "127.0.0.1:28440", "server_name": "localhost",
+    "listen": api, "server_name": "localhost",
     "state_dir": str(d / "state"), "backup_dir": str(d / "backup"), "exchange_dir": str(d / "exchange"),
     "tls_dir": str(d / "tls"), "scratch_dir": str(d / "scratch"), "libraries": {"demo": str(d / "media")},
     "backup_interval_seconds": 3600,
-    "enrollment": {"listen": "127.0.0.1:28441", "enroll_address": "127.0.0.1:28441", "api_address": "127.0.0.1:28440",
+    "enrollment": {"listen": enroll, "enroll_address": enroll, "api_address": api,
                    "per_ip_per_minute": 600, "ip_failure_limit": 1000},
 }
 (d / "config").write_text(json.dumps(cfg))
@@ -90,7 +97,7 @@ ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=440:duration=8' -metadata t
 ffmpeg -nostdin -v error -f lavfi -i 'sine=frequency=220:duration=8' -metadata title="Fixture Book" -metadata track=2 -c:a libmp3lame "$d/media/Fixture Book/02.mp3"
 NEPTONE_CONFIG="$d/config" "$d/bin/indexer" -ffprobe "$(command -v ffprobe)" -ffmpeg "$(command -v ffmpeg)" 2>"$d/indexer.log" || { cat "$d/indexer.log" >&2; exit 1; }
 
-log "start neptone-api"
+log "start neptone-api on $api_port (enrollment $enroll_port)"
 NEPTONE_CONFIG="$d/config" "$d/bin/api" serve >"$d/server.log" 2>&1 &
 pids+=($!)
 for _ in $(seq 1 60); do
@@ -99,17 +106,17 @@ for _ in $(seq 1 60); do
   sleep 0.25
 done
 NEPTONE_CONFIG="$d/config" "$d/bin/api" probe readiness >/dev/null
-ctl() { "$d/bin/player" -tls "$d/operator" -name localhost -endpoint 127.0.0.1:28440 "$@"; }
+ctl() { "$d/bin/player" -tls "$d/operator" -name localhost -endpoint "127.0.0.1:$api_port" "$@"; }
 printf '{"display_name":"Integration","id":"listener"}\n' | ctl post /v1/admin/accounts >/dev/null
 printf '{"libraries":["demo"]}\n' | ctl put /v1/admin/accounts/listener/grants >/dev/null
 
 log "start neptone-testbed"
 "$d/bin/testbed" -server-ca "$d/tls/server-ca.pem" -player "$d/bin/player" -operator-tls "$d/operator" \
-  -api 127.0.0.1:28440 -account listener 2>"$d/testbed.log" &
+  -api "127.0.0.1:$api_port" -control "127.0.0.1:$control_port" -account listener 2>"$d/testbed.log" &
 pids+=($!)
-for _ in $(seq 1 40); do curl -sf http://127.0.0.1:28449/weak >/dev/null && break; sleep 0.25; done
+for _ in $(seq 1 40); do curl -sf "$control/weak" >/dev/null && break; sleep 0.25; done
 # A sample code, for a human to paste (launch argument -enrollmentPayload or the paste field).
-curl -sf -X POST "http://127.0.0.1:28449/enrollments?label=manual" | python3 -c 'import json,sys; print("enrollment text:", json.load(sys.stdin)["qr_payload"])'
+curl -sf -X POST "$control/enrollments?label=manual" | python3 -c 'import json,sys; print("enrollment text:", json.load(sys.stdin)["qr_payload"])'
 
 if [[ "${KEEP:-0}" == 1 ]]; then
   echo "server running (logs in $d); Ctrl-C to stop"
@@ -122,10 +129,11 @@ cd "$root"
 destination="platform=iOS Simulator,name=$simulator"
 [[ "$simulator" =~ ^[0-9A-F-]{36}$ ]] && destination="id=$simulator"
 set +e
-TEST_RUNNER_NEPTONE_TESTBED=http://127.0.0.1:28449 xcodebuild test \
+TEST_RUNNER_NEPTONE_TESTBED="$control" xcodebuild test \
   -project Neptone.xcodeproj -scheme Neptone -destination "$destination" \
   -derivedDataPath "$root/.derivedData" \
-  -only-testing:NeptoneTests/TransportIntegrationTests 2>&1 | tee "$d/xcodebuild.log" | grep -E '^(integration:|✔|✘|◇ Test run)|error:'
+  -only-testing:NeptoneTests/TransportIntegrationTests \
+  -only-testing:NeptoneUITests/LiveSignInUITests 2>&1 | tee "$d/xcodebuild.log" | grep -E '^(integration:|✔|✘|◇ Test run)|Test Case .*(passed|failed)|error:'
 status=${PIPESTATUS[0]}
 set -e
 if [[ $status != 0 ]]; then
@@ -133,4 +141,4 @@ if [[ $status != 0 ]]; then
   echo "--- testbed log"; cat "$d/testbed.log"
   exit "$status"
 fi
-echo "PASS: enrollment, /v1/me, range reads, download stream, AVPlayer (both paths), renewal, revocation, weak-server refusals"
+echo "PASS: enrollment, /v1/me, range reads, download stream, AVPlayer (both paths), renewal, copied-key conflict, revocation, weak-server refusals, live sign-in UI"
