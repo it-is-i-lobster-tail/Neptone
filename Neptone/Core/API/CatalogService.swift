@@ -91,6 +91,33 @@ struct CatalogService: Sendable {
         }
     }
 
+    /// `GET /v1/me/inbox` (`new`): unread episodes of followed shows published since the
+    /// follow, newest first. Cached; the cached list (or nil) when offline.
+    func inbox() async -> [Episode.ID]? {
+        do {
+            var ids: [Episode.ID] = []
+            var cursor: String?
+            repeat {
+                let (output, capture) = try await api.call { client in
+                    try await client.listEpisodeInbox(query: .init(state: .new, cursor: cursor, limit: 100))
+                }
+                if capture.status == 404 { return nil }
+                guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
+                let page = try ok.body.json
+                ids += page.episodes.map(\.id)
+                cursor = page.nextCursor.isEmpty ? nil : page.nextCursor
+            } while cursor != nil && ids.count < 500
+            try? database.setCodable(ids, for: .episodeInbox)
+            return ids
+        } catch {
+            return cachedInbox()
+        }
+    }
+
+    func cachedInbox() -> [Episode.ID]? {
+        try? database.codable([Episode.ID].self, for: .episodeInbox)
+    }
+
     static func ref(_ item: Schemas.CatalogItem) -> MediaRef? {
         switch item {
         case .musicTrack(let value): MediaRef(.music, value.track.id)

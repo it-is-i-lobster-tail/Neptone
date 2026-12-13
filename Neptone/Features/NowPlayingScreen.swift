@@ -23,12 +23,20 @@ struct NowPlayingScreen: View {
                     timeline(for: item)
                     transport
 
+                    if item.kind == .music {
+                        TrackRatingControl(item: item)
+                    }
+
                     if item.kind.isSpokenAudio {
                         spokenControls(for: item)
                     }
 
                     if let chapter = session.currentChapter {
                         chaptersButton(chapter)
+                    }
+
+                    if item.kind.isSpokenAudio {
+                        bookmarksButton(for: item)
                     }
                 } else {
                     ListeningEmptyState(
@@ -216,6 +224,44 @@ struct NowPlayingScreen: View {
         }
     }
 
+    private func bookmarksButton(for item: MediaItem) -> some View {
+        let count = session.libraryModel.bookmarks(for: item.ref).count
+        return Button {
+            panel = .bookmarks
+        } label: {
+            HStack(spacing: 11) {
+                if !dynamicTypeSize.isAccessibilitySize {
+                    Image(systemName: count > 0 ? "bookmark.fill" : "bookmark")
+                        .font(.title3)
+                        .foregroundStyle(theme.icon)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Bookmarks")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(theme.foreground)
+                    Text(count == 0 ? "Add one here" : countLabel(count, singular: "bookmark"))
+                        .font(.subheadline)
+                        .foregroundStyle(theme.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(theme.icon)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 10)
+            .frame(minHeight: 52)
+            .contentShape(.rect)
+            .listeningSurface(radius: 15, theme: theme)
+            .accessibilityElement(children: .combine)
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("player.bookmarks")
+    }
+
     private func chaptersButton(_ chapter: Chapter) -> some View {
         Button {
             panel = .chapters
@@ -315,9 +361,16 @@ private struct PlayerTransportButton: View {
 private enum PlayerPanel: String, Identifiable {
     case queue
     case chapters
+    case bookmarks
 
     var id: Self { self }
-    var title: String { self == .queue ? "Playback queue" : "Chapters" }
+    var title: String {
+        switch self {
+        case .queue: "Playback queue"
+        case .chapters: "Chapters"
+        case .bookmarks: "Bookmarks"
+        }
+    }
 }
 
 private struct PlayerPanelScreen: View {
@@ -325,9 +378,12 @@ private struct PlayerPanelScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
+    @State private var isEditingQueue = false
+
     let panel: PlayerPanel
 
     private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
+    private var queueTitle: String { session.currentItem?.kind == .podcasts ? "Up Next" : "Playing Next" }
 
     var body: some View {
         NavigationStack {
@@ -338,6 +394,10 @@ private struct PlayerPanelScreen: View {
                         queueContent
                     case .chapters:
                         chapterContent
+                    case .bookmarks:
+                        if let item = session.currentItem {
+                            BookmarksPanelContent(item: item)
+                        }
                     }
                 }
                 .padding(.horizontal, 18)
@@ -347,10 +407,27 @@ private struct PlayerPanelScreen: View {
             .navigationTitle(panel.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if panel == .queue, !session.queue.isEmpty {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Edit") { isEditingQueue = true }
+                            .tint(theme.accent)
+                            .accessibilityLabel("Edit \(queueTitle)")
+                            .accessibilityIdentifier("queue.edit")
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
                         .tint(theme.accent)
                 }
+            }
+            .sheet(isPresented: $isEditingQueue) {
+                MediaListEditorSheet(
+                    title: queueTitle,
+                    emptyMessage: "Nothing is queued.",
+                    items: { session.queue },
+                    move: { session.moveQueue(from: $0, to: $1) },
+                    delete: { session.removeFromQueue(at: $0) }
+                )
             }
         }
         .presentationDetents([.medium, .large])
@@ -414,5 +491,67 @@ private struct PlayerPanelScreen: View {
         } else {
             ListeningEmptyState("No chapters available", systemImage: "bookmark")
         }
+    }
+}
+
+/// Favourite and 1–5 star rating for the playing song. Tapping the current rating clears it.
+private struct TrackRatingControl: View {
+    @Environment(ListeningSession.self) private var session
+    @Environment(\.colorScheme) private var colorScheme
+
+    let item: MediaItem
+
+    var body: some View {
+        let theme = NeptoneTheme(colorScheme)
+        let rating = session.libraryModel.rating(for: item) ?? 0
+        let isFavorite = session.libraryModel.isFavorite(item)
+
+        HStack(spacing: 4) {
+            Button {
+                session.libraryModel.toggleFavorite(item)
+            } label: {
+                Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(isFavorite ? theme.accent : theme.secondary)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isFavorite ? "Remove from Favourites" : "Favourite")
+            .accessibilityAddTraits(isFavorite ? .isSelected : [])
+            .accessibilityIdentifier("player.favorite")
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 0) {
+                ForEach(1...5, id: \.self) { star in
+                    Button {
+                        session.libraryModel.setRating(item, stars: star == rating ? nil : star)
+                    } label: {
+                        Image(systemName: star <= rating ? "star.fill" : "star")
+                            .font(.title3)
+                            .foregroundStyle(star <= rating ? theme.accent : theme.secondary)
+                            .frame(minWidth: 40, minHeight: 44)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Rating")
+            .accessibilityValue(rating == 0 ? "Not rated" : "\(rating) of 5 stars")
+            .accessibilityHint("Swipe up or down to change")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: session.libraryModel.setRating(item, stars: min(5, rating + 1))
+                case .decrement: session.libraryModel.setRating(item, stars: rating <= 1 ? nil : rating - 1)
+                @unknown default: break
+                }
+            }
+            .accessibilityIdentifier("player.rating")
+        }
+        .padding(.horizontal, 8)
+        // Six symbols across the narrowest iPhone: the largest sizes would overflow it.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
     }
 }

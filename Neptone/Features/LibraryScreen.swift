@@ -86,6 +86,13 @@ struct LibraryScreen: View {
                 title: "Up Next",
                 items: catalog.items(in: .upNext),
                 source: .upNext,
+                emptyMessage: "Choose Play Next or Add to Up Next on an episode. Up Next follows you to your other devices."
+            )
+
+            LibraryPreviewSection(
+                title: "New Episodes",
+                items: catalog.items(in: .newEpisodes),
+                source: .newEpisodes,
                 emptyMessage: "New episodes from your channels will appear here."
             )
 
@@ -232,9 +239,9 @@ struct MediaDetailScreen: View {
         switch source {
         case .album: "Search album"
         case .playlist: "Search playlist"
-        case .channel, .upNext: "Search episodes"
+        case .channel, .upNext, .newEpisodes: "Search episodes"
         case .series: "Search books and chapters"
-        case .songs: "Search songs"
+        case .songs, .favoriteSongs: "Search songs"
         case .single: "Search chapters"
         case .recentlyAdded(let kind), .continueListening(let kind): "Search \(kind.itemNoun)s"
         }
@@ -269,7 +276,9 @@ struct MediaDetailScreen: View {
             : AnyLayout(HStackLayout(spacing: 10))
         layout {
             playButton
-            if isQueued || session.canEnqueue(item) {
+            if item.kind == .podcasts {
+                if session.currentItem?.id != item.id { upNextButton }
+            } else if isQueued || session.canEnqueue(item) {
                 queueButton
             }
         }
@@ -292,6 +301,15 @@ struct MediaDetailScreen: View {
                 }
             }
         }
+
+        if item.kind.isSpokenAudio {
+            BookmarksSection(item: item) { position in
+                if !isCurrent {
+                    if usesCurrentQueue { session.play(item) } else { session.play(item, queue: upcomingItems, queueKind: queueKind) }
+                }
+                session.seek(to: position)
+            }
+        }
     }
 
     private var playButton: some View {
@@ -306,8 +324,31 @@ struct MediaDetailScreen: View {
             }
         }
         .contextMenu {
-            DownloadMenuButton(item: item)
+            if item.kind.isSpokenAudio {
+                SpokenItemActions(item: item)
+            } else {
+                DownloadMenuButton(item: item)
+            }
         }
+    }
+
+    private var upNextButton: some View {
+        let queued = session.isInUpNext(item)
+        return Button {
+            if queued { session.removeFromUpNext(item) } else { session.queueEpisode(item, next: false) }
+        } label: {
+            Label(queued ? "In Up Next" : "Add to Up Next", systemImage: queued ? "checkmark" : "text.badge.plus")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(theme.foreground)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .listeningSurface(radius: 25, theme: theme)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(queued ? "Removes it from Up Next" : "")
+        .accessibilityIdentifier("detail.upNext")
     }
 
     private var queueButton: some View {

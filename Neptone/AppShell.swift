@@ -27,7 +27,9 @@ struct AppShell: View {
             .sheet(item: $router.sheet) { _ in
                 NowPlayingScreen()
                     .presentationDragIndicator(.visible)
+                    .playlistPrompts(isActive: true)
             }
+            .playlistPrompts(isActive: router.sheet == nil)
             .task { await account.bind(dependencies.account) }
             .onChange(of: visibleTabs, initial: true) {
                 router.selectedTab = visibleSelection

@@ -260,6 +260,31 @@ struct StreamingProfileTests {
         #expect(await selector.choose(for: episode).profile == AudioProfile("64"))
     }
 
+    @Test func aProfilePickedFromTheServersLadderIsAskedFor() async throws {
+        let (selector, _) = try await selector(FakeNeptoneServer(), network: .wifi)
+        let track = MediaRef(.music, FakeNeptoneServer.trackIDs[0])
+        var quality = PlaybackQuality()
+        quality.music.wifiProfile = AudioProfile("96")
+        await selector.setQuality(quality)
+        #expect(await selector.choose(for: track).profile == AudioProfile("96"))
+
+        // Labels and ladders come from /v1/me.
+        #expect(AudioProfile("96").label(lossyCodec: "opus-mp4") == "96 kbps · Opus")
+        #expect(AudioProfile("160").label(lossyCodec: "aac") == "160 kbps · AAC")
+        #expect(AudioProfile.flac.label(lossyCodec: nil) == "Lossless · FLAC")
+        var account = ServerAccount(serverName: "Home", apiAddress: "h:1", deviceID: "d", grants: [])
+        account.transcodingProfiles = [.podcasts: [AudioProfile("64"), AudioProfile("32")]]
+        let ladders = ServerQualityLadders(account: account)
+        #expect(ladders.ladder(for: .podcasts) == [.original, AudioProfile("64"), AudioProfile("32")])
+        #expect(ladders.ladder(for: .music) == nil, "no ladder: the fixed choices")
+
+        // A download cellular profile from the music ladder maps to the spoken ladder.
+        var downloads = DownloadSettings()
+        downloads.profileChoices["cellular"] = AudioProfile("160")
+        #expect(downloads.profile(for: .music, onCellular: true) == AudioProfile("160"))
+        #expect(downloads.profile(for: .podcasts, onCellular: true) == AudioProfile("64"))
+    }
+
     @Test func booksStreamTheirTrackAndUnknownOffersFallBackToTheOriginal() async throws {
         let server = FakeNeptoneServer()
         let (selector, _) = try await selector(server, network: .cellular)

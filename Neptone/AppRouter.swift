@@ -28,6 +28,10 @@ final class AppRouter {
         didSet { pruneLibraryRoutes(in: .settings, depth: settingsPath.count) }
     }
     var sheet: AppSheet?
+    /// "New Playlist…": the name prompt shows over whatever is on top.
+    var newPlaylist: NewPlaylistRequest?
+    /// The playlist editor shows its own errors while it's open.
+    var isEditingPlaylist = false
 
     @ObservationIgnored private var libraryRoutes: [AppTab: [Int: LibraryRoute]] = [:]
 

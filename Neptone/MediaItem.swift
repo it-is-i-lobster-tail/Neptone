@@ -143,6 +143,15 @@ struct MusicPlaylist: Identifiable, Hashable {
     var items: [MediaItem]
     /// The server revision: a playlist download is a snapshot of one revision.
     var revision: Revision? = nil
+    /// Each item's index in the playlist's entries (tracks missing from the library are
+    /// skipped in `items`, so the two can differ).
+    var positions: [Int] = []
+    /// Entries the server doesn't know yet: they can't be moved or removed until it does.
+    var lockedPositions: Set<Int> = []
+
+    func isLocked(row: Int) -> Bool {
+        positions.indices.contains(row) && lockedPositions.contains(positions[row])
+    }
 }
 
 func formatTime(_ value: TimeInterval) -> String {

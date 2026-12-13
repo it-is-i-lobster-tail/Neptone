@@ -23,6 +23,8 @@ final class ListeningSession {
 
     @ObservationIgnored private var history: [MediaItem] = []
     @ObservationIgnored private var restrictedQueueKind: MediaKind?
+    /// The playback queue is Up Next (synced) rather than a list played through locally.
+    @ObservationIgnored private var queueFollowsUpNext = false
     @ObservationIgnored private let engine: any PlaybackEngine
     @ObservationIgnored private let sources: any PlayableSourceResolver
     @ObservationIgnored private let reporter: ProgressReporter
@@ -53,6 +55,7 @@ final class ListeningSession {
         self.reporter = reporter ?? ProgressReporter(repository: dependencies.listening)
         self.showPlayer = showPlayer
         self.engine.eventHandler = { [weak self] event in self?.handle(event) }
+        model.onUpNextChange = { [weak self] ids in self?.applyUpNext(ids) }
     }
 
     // MARK: Library passthrough
@@ -107,6 +110,25 @@ final class ListeningSession {
     }
 
     private func startPlayback(_ item: MediaItem, queue upcomingItems: [MediaItem]?, queueKind: MediaKind?) {
+        if item.kind == .podcasts {
+            // A podcast episode plays on into Up Next (the server's episode queue), wherever
+            // it was started from, and starting it takes it out of Up Next. With Up Next empty
+            // it plays on through the list it was started from (kept on this device only).
+            let upNext = upNextItems.filter { $0.id != item.id }
+            restrictedQueueKind = .podcasts
+            if !upNext.isEmpty || upcomingItems == nil {
+                queueFollowsUpNext = true
+                queue = upNext
+            } else {
+                queueFollowsUpNext = false
+                var seen = Set([item.id])
+                queue = (upcomingItems ?? []).filter { $0.kind == .podcasts && seen.insert($0.id).inserted }
+            }
+            if currentItem?.id != item.id { history.removeAll() }
+            start(item, at: resumePosition(for: item))
+            return
+        }
+        queueFollowsUpNext = false
         if let upcomingItems {
             restrictedQueueKind = queueKind
             var seen = Set([item.id])
@@ -283,6 +305,95 @@ final class ListeningSession {
     func enqueue(_ item: MediaItem) {
         guard canEnqueue(item) else { return }
         queue.append(item)
+        queueDidChange()
+    }
+
+    /// Marks a book or episode finished (it leaves Continue Listening on every device: the
+    /// contract removes items from it only by completing them).
+    func markFinished(_ item: MediaItem) {
+        guard item.kind.isSpokenAudio else { return }
+        if currentItem?.id == item.id { pause() }
+        libraryModel.applyLocalProgress(item.ref, position: item.duration, isFinished: true)
+        reporter.record(item.ref, position: item.duration, duration: item.duration, force: true)
+        if item.kind == .podcasts { libraryModel.setPlayed(item, true) }
+    }
+
+    func isInProgress(_ item: MediaItem) -> Bool {
+        let progress = libraryModel.progress[item.ref]
+        return progress?.isFinished != true && position(for: item) > 0 && position(for: item) < item.duration
+    }
+
+    // MARK: Up Next (podcasts)
+
+    /// Up Next's episodes that are in the library, in order.
+    var upNextItems: [MediaItem] {
+        let episodes = Dictionary(library.filter { $0.kind == .podcasts }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return libraryModel.upNextIDs.compactMap { episodes[$0] }
+    }
+
+    /// Whether the playback queue is Up Next right now (a podcast is playing, or only
+    /// episodes are queued).
+    private var queueIsUpNext: Bool {
+        guard queueFollowsUpNext else { return false }
+        if let currentItem { return currentItem.kind == .podcasts }
+        return !queue.isEmpty && queue.allSatisfy { $0.kind == .podcasts }
+    }
+
+    func isInUpNext(_ item: MediaItem) -> Bool {
+        libraryModel.upNextIDs.contains(item.id)
+    }
+
+    /// Play Next / Add to Queue for an episode: it goes into Up Next, which is the playback
+    /// queue while a podcast plays (and waits there while music or a book plays).
+    func queueEpisode(_ item: MediaItem, next: Bool) {
+        guard item.kind == .podcasts, currentItem?.id != item.id else { return }
+        var ids = libraryModel.upNextIDs.filter { $0 != item.id }
+        if next { ids.insert(item.id, at: 0) } else { ids.append(item.id) }
+        setUpNext(ids)
+    }
+
+    func removeFromUpNext(_ item: MediaItem) {
+        setUpNext(libraryModel.upNextIDs.filter { $0 != item.id })
+    }
+
+    /// Reorders Up Next (`List.onMove` semantics over `upNextItems`).
+    func moveUpNext(from source: IndexSet, to destination: Int) {
+        var items = upNextItems
+        items.move(fromOffsets: source, toOffset: destination)
+        let known = Set(items.map(\.id))
+        // Episodes not in the library (yet) keep their place at the end.
+        setUpNext(items.map(\.id) + libraryModel.upNextIDs.filter { !known.contains($0) })
+    }
+
+    private func setUpNext(_ ids: [Episode.ID]) {
+        libraryModel.saveUpNext(ids)
+        if queueIsUpNext || currentItem?.kind == .podcasts || (currentItem == nil && queue.isEmpty) {
+            queueFollowsUpNext = true
+            restrictedQueueKind = .podcasts
+            queue = upNextItems.filter { $0.id != currentItem?.id }
+            queueDidChange()
+        }
+    }
+
+    /// Another device's Up Next arrived: while it's the playback queue, follow it.
+    private func applyUpNext(_ ids: [Episode.ID]) {
+        guard queueIsUpNext else { return }
+        let desired = upNextItems.filter { $0.id != currentItem?.id }
+        guard desired.map(\.id) != queue.map(\.id) else { return }
+        queue = desired
+        queueDidChange()
+    }
+
+    // MARK: Music queue
+
+    /// Reorders the playback queue (`List.onMove` semantics).
+    func moveQueue(from source: IndexSet, to destination: Int) {
+        queue.move(fromOffsets: source, toOffset: destination)
+        queueDidChange()
+    }
+
+    func removeFromQueue(at offsets: IndexSet) {
+        queue.remove(atOffsets: offsets)
         queueDidChange()
     }
 
@@ -511,6 +622,21 @@ final class ListeningSession {
         let refs = queue.map(\.ref)
         let listening = listening
         Task { try? await listening.saveQueue(refs) }
+        syncServerQueue()
+    }
+
+    /// Up Next while a podcast plays; the music queue (`PUT /me/music-queue`) while music
+    /// plays. Each is sent only when its items changed.
+    private func syncServerQueue() {
+        if queueIsUpNext {
+            let ids = queue.filter { $0.kind == .podcasts }.map(\.id)
+            libraryModel.saveUpNext(ids)
+        } else if let currentItem, currentItem.kind == .music {
+            let ids = [currentItem.id] + queue.filter { $0.kind == .music }.map(\.id)
+            let position = currentPosition
+            let listening = listening
+            Task { try? await listening.saveMusicQueue(ids, currentIndex: 0, position: position) }
+        }
     }
 
     private func publishNowPlaying() {

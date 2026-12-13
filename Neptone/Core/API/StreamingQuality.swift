@@ -36,12 +36,12 @@ actor StreamingProfileSelector {
     /// the profile to ask for.
     func choose(for ref: MediaRef) async -> (ref: MediaRef, profile: AudioProfile) {
         let target = await streamRef(for: ref)
-        let quality = quality().quality(for: ref.kind, onCellular: network.current().isExpensive)
-        guard quality != .original else { return (target, .original) }
+        let wanted = quality().profile(for: ref.kind, onCellular: network.current().isExpensive)
+        guard wanted != .original else { return (target, .original) }
         let bookID = ref.kind == .audiobooks ? await self.bookID(containing: target.id) ?? ref.id : nil
         let profiles = await offeredProfiles(for: target, bookID: bookID)
         guard !profiles.isEmpty else { return (target, .original) }
-        return (target, quality.resolve(for: ref.kind, offered: profiles))
+        return (target, wanted.resolve(offered: profiles))
     }
 
     private func streamRef(for ref: MediaRef) async -> MediaRef {

@@ -106,7 +106,7 @@ final class AppDatabase: Sendable {
 
     // MARK: Migrations
 
-    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites"]
+    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites", "v6-track-ratings"]
 
     /// Migrations are append-only. Never edit a shipped migration; add a new one.
     static var migrator: DatabaseMigrator {
@@ -306,6 +306,12 @@ final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v6-track-ratings") { db in
+            try db.alter(table: "track") { t in
+                t.add(column: "rating", .integer)
+            }
+        }
+
         return migrator
     }
 
@@ -344,11 +350,24 @@ extension AppDatabase {
         /// Episode and music queue revisions (`If-Match` for `PUT /me/queue`, `/me/music-queue`).
         case episodeQueueRevision
         case musicQueueRevision
+        /// Podcast Up Next (JSON array of episode ids): the server's `episode_queue`, or this
+        /// device's newer version while that is being sent.
+        case episodeQueue
+        /// The music queue last queued for `PUT /me/music-queue` (JSON array of track ids).
+        case musicQueue
+        /// `GET /me/inbox` episode ids (JSON array), for New Episodes offline.
+        case episodeInbox
         /// `PlaybackQuality` (JSON): streaming quality choices.
         case playbackQuality
         /// Sync kinds the change feed has been seen to carry (JSON array). Kinds listed here
         /// come from the feed; the rest are reconciled from their list routes.
         case feedKinds
+        /// Kinds `/v1/me` features say the feed carries but which a full snapshot left out while
+        /// their list route had items (an older server): reconciled from the lists.
+        case listOnlyKinds
+        /// Set while a full snapshot is being applied; the next account-state pull probes the
+        /// lists of feature-detected kinds the snapshot didn't deliver.
+        case snapshotProbe
         /// `ServerReachability` (JSON): the last attempt to reach the server and how it went.
         case serverReachability
     }
@@ -379,6 +398,11 @@ extension AppDatabase {
         return try JSONDecoder().decode(T.self, from: Data(text.utf8))
     }
 
+    static func setCodable<T: Encodable>(_ value: T?, for key: Key, in db: Database) throws {
+        let text = try value.map { String(decoding: try JSONEncoder().encode($0), as: UTF8.self) }
+        try setValue(text, for: key, in: db)
+    }
+
     func codable<T: Decodable>(_ type: T.Type, for key: Key) throws -> T? {
         guard let text = try value(for: key) else { return nil }
         return try JSONDecoder().decode(T.self, from: Data(text.utf8))
@@ -401,7 +425,8 @@ extension AppDatabase {
                           "progress", "favorite", "collectionFavorite", "queueEntry", "recent", "outbox", "bookmark"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
-            for key in [Key.syncCursor, .offlineClock, .home, .episodeQueueRevision, .musicQueueRevision, .feedKinds] {
+            for key in [Key.syncCursor, .offlineClock, .home, .episodeQueueRevision, .musicQueueRevision, .feedKinds,
+                        .listOnlyKinds, .snapshotProbe, .episodeQueue, .musicQueue, .episodeInbox] {
                 try Self.setValue(nil, for: key, in: db)
             }
         }
@@ -450,7 +475,9 @@ extension AppDatabase {
                 case .collectionFavorite(let favorite):
                     try CollectionFavoriteRecord(collection: favorite.collection, itemID: favorite.id, createdAt: Date()).insert(db, onConflict: .ignore)
                 case .bookmark(let bookmark): try bookmark.save(db)
-                case .episodeQueue(let revision): try Self.setValue(revision, for: .episodeQueueRevision, in: db)
+                case .episodeQueue(let revision, let ids):
+                    try Self.setValue(revision, for: .episodeQueueRevision, in: db)
+                    try Self.setCodable(ids, for: .episodeQueue, in: db)
                 }
             }
         }

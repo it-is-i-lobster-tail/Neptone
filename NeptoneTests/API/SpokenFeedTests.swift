@@ -78,6 +78,41 @@ struct SpokenFeedTests {
         let calls = await listCalls(server)
         #expect(calls.contains { $0.hasPrefix("GET /v1/books") })
         #expect(calls.contains { $0.hasPrefix("GET /v1/me/continue") })
+
+        // The snapshot's probe found books outside the feed: later rounds keep the lists even
+        // though `/v1/me` features list the module.
+        #expect(try database.codable(Set<String>.self, for: .listOnlyKinds)?.contains("book") == true)
+        await server.clearRequests()
+        await server.setBookProgress(FakeNeptoneServer.bookID, trackID: FakeNeptoneServer.bookTrackID, positionMs: 45_000)
+        #expect(await dependencies.server?.refresh() == true)
+        #expect(await listCalls(server).contains { $0.hasPrefix("GET /v1/books") })
+        #expect(try await dependencies.listening.allProgress()[MediaRef(.audiobooks, FakeNeptoneServer.bookID)]?.position == 45)
+    }
+
+    /// Kinds `/v1/me` features vouch for come from the feed from the first incremental round,
+    /// even ones the feed hasn't delivered yet (no playlists, no favourites).
+    @Test func featuresVouchForKindsTheFeedHasNotDeliveredYet() async throws {
+        let server = FakeNeptoneServer()
+        let dependencies = try await connect(server)
+        let observed = (try? database.codable(Set<String>.self, for: .feedKinds)) ?? nil
+        #expect(observed?.contains("playlist") != true, "the fake starts without playlists")
+        #expect(((try? database.codable(Set<String>.self, for: .listOnlyKinds)) ?? nil)?.isEmpty ?? true)
+
+        await server.clearRequests()
+        #expect(await dependencies.server?.refresh() == true)
+        let calls = await server.requests
+        #expect(!calls.contains { $0.hasPrefix("GET /v1/me/playlists") || $0.hasPrefix("GET /v1/me/favourites") || $0.hasPrefix("GET /v1/books") || $0.hasPrefix("GET /v1/shows") }, "\(calls)")
+
+        // A playlist made elsewhere then arrives through the feed.
+        let id = await server.createPlaylist(name: "Elsewhere", trackIDs: [FakeNeptoneServer.trackIDs[0]])
+        #expect(await dependencies.server?.refresh() == true)
+        #expect(try await dependencies.music.playlists().contains { $0.id == id })
+    }
+
+    @Test func featureKindsNeedAKnownFeatureList() {
+        #expect(LiveRemoteAPI.feedKinds(forFeatures: nil).isEmpty)
+        #expect(LiveRemoteAPI.feedKinds(forFeatures: []).isEmpty)
+        #expect(LiveRemoteAPI.feedKinds(forFeatures: ["music", "enrollment"]) == LiveRemoteAPI.listReconciledKinds)
     }
 }
 

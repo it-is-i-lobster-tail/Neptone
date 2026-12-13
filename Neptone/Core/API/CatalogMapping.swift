@@ -40,7 +40,8 @@ enum CatalogMapping {
             albumID: dto.album.id, albumTitle: dto.album.title,
             trackNumber: dto.trackNumber, discNumber: dto.discNumber,
             duration: seconds(dto.durationMs), audioVersion: dto.audioVersion,
-            artwork: artwork(dto.artworkHash), releaseOrder: order(dto.addedAt)
+            artwork: artwork(dto.artworkHash), releaseOrder: order(dto.addedAt),
+            rating: dto.rating
         )
     }
 
