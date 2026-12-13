@@ -51,6 +51,18 @@ extension AppDependencies {
     /// `--empty-library` and `--neptune-unavailable` shape the demo for screenshots and tests.
     static func forLaunch(arguments: [String]) -> AppDependencies {
         let neptuneUnavailable = arguments.contains("--neptune-unavailable")
-        return .mock(emptyLibrary: arguments.contains("--empty-library"), neptuneUnavailable: neptuneUnavailable)
+        guard !arguments.contains("-useMockData") else {
+            return .mock(emptyLibrary: arguments.contains("--empty-library"), neptuneUnavailable: neptuneUnavailable)
+        }
+        do {
+            var live = try AppDependencies.live()
+            live.neptuneUnavailable = neptuneUnavailable
+            return live
+        } catch {
+            // The store couldn't open (e.g. disk full). Run on an empty in-memory store rather
+            // than crash; nothing is lost because nothing could be written.
+            assertionFailure("Opening the store failed: \(error)")
+            return (try? AppDependencies.live(database: AppDatabase.inMemory())) ?? .mock(emptyLibrary: true)
+        }
     }
 }

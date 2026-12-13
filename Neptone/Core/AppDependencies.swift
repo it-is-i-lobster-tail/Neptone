@@ -40,6 +40,26 @@ struct AppDependencies: Sendable {
         )
     }
 
+    /// The real app: everything reads from the on-device store, which `SyncEngine` fills.
+    static func live(database: AppDatabase? = nil, secrets: any SecretStore = KeychainSecretStore()) throws -> AppDependencies {
+        let database = try database ?? AppDatabase.openShared()
+        let caches = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        return AppDependencies(
+            music: StoreMusicRepository(database: database),
+            podcasts: StorePodcastRepository(database: database),
+            audiobooks: StoreAudiobookRepository(database: database),
+            listening: StoreListeningStateRepository(database: database),
+            account: StoreAccountRepository(database: database, secrets: secrets, onSignOut: {
+                try? database.eraseAccountContent()
+            }),
+            downloads: MockDownloadsRepository(),
+            enrollment: FakeEnrollmentService(),
+            artwork: ArtworkCache(directory: caches.appending(path: "Artwork", directoryHint: .isDirectory)),
+            sources: RemoteSourceResolver(),
+            playback: .simulated
+        )
+    }
+
     /// Shared instance for SwiftUI previews.
     static let preview = AppDependencies.mock()
 

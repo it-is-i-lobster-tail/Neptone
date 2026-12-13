@@ -5,6 +5,10 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		785100000000000000000039 /* GRDB in Frameworks */ = {isa = PBXBuildFile; productRef = 785100000000000000000038 /* GRDB */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXFileReference section */
 		785100000000000000000001 /* Neptone.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Neptone.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		785100000000000000000021 /* NeptoneTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = NeptoneTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -50,7 +54,7 @@
 		785100000000000000000003 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
-			files = ();
+			files = (785100000000000000000039 /* GRDB in Frameworks */,);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		785100000000000000000025 /* Frameworks */ = {
@@ -103,7 +107,7 @@
 			dependencies = ();
 			fileSystemSynchronizedGroups = (785100000000000000000002 /* Neptone */,);
 			name = Neptone;
-			packageProductDependencies = ();
+			packageProductDependencies = (785100000000000000000038 /* GRDB */,);
 			productName = Neptone;
 			productReference = 785100000000000000000001 /* Neptone.app */;
 			productType = "com.apple.product-type.application";
@@ -171,6 +175,7 @@
 			knownRegions = (en, Base,);
 			mainGroup = 785100000000000000000004;
 			minimizedProjectReferenceProxies = 1;
+			packageReferences = (785100000000000000000037 /* XCRemoteSwiftPackageReference "GRDB.swift" */,);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = 785100000000000000000005 /* Products */;
 			projectDirPath = "";
@@ -422,6 +427,25 @@
 			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
+
+/* Begin XCRemoteSwiftPackageReference section */
+		785100000000000000000037 /* XCRemoteSwiftPackageReference "GRDB.swift" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/groue/GRDB.swift";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 7.9.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		785100000000000000000038 /* GRDB */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 785100000000000000000037 /* XCRemoteSwiftPackageReference "GRDB.swift" */;
+			productName = GRDB;
+		};
+/* End XCSwiftPackageProductDependency section */
 	};
 	rootObject = 785100000000000000000007 /* Project object */;
 }
