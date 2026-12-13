@@ -1,4 +1,6 @@
 import Foundation
+import HTTPTypes
+import OpenAPIRuntime
 import UniformTypeIdentifiers
 
 /// Where each kind of media is served (NeptoneD `api/neptone.yaml`). For audiobooks the ref's
@@ -13,7 +15,7 @@ enum MediaRoute {
         }
     }
 
-    /// `profile` is omitted for the original file (the only profile served today).
+    /// `profile` is omitted for the original file, which the server serves through the module's own handler.
     static func query(for profile: AudioProfile) -> [URLQueryItem] {
         profile == .original ? [] : [URLQueryItem(name: "profile", value: profile.rawValue)]
     }
@@ -156,5 +158,130 @@ struct TransportDownloadFetcher: DownloadFetcher {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+}
+
+// MARK: Streams for AVPlayer
+
+extension Transport: RemoteStreamOpening {
+    /// Chooses how AVPlayer reads a server stream (`docs/transcoding.md`, streaming semantics):
+    /// originals and cached representations are ordinary seekable HTTP through a capability
+    /// URL; an uncached transcode is a live encode that AVPlayer reads as it arrives, opened at
+    /// `start` (`?t=`) because a live stream has no byte ranges. A `HEAD` decides without
+    /// starting an encoder.
+    func open(_ ref: MediaRef, profile: AudioProfile, at start: TimeInterval) async throws -> RemoteStream {
+        let path = MediaRoute.path(for: ref)
+        let query = MediaRoute.query(for: profile)
+        guard profile != .original else {
+            return RemoteStream(url: try await capabilityURL(path: path, query: query), isLive: false, startTime: 0)
+        }
+        let head: Response
+        do {
+            head = try await send(Request("HEAD", path, query: query))
+        } catch let error as TransportError {
+            throw TransportMediaDataProvider.map(error)
+        }
+        if head.header("X-Neptone-Representation-State") == "cached" {
+            return RemoteStream(url: try await capabilityURL(path: path, query: query), isLive: false, startTime: 0)
+        }
+        let duration = head.header("X-Neptone-Duration-MS").flatMap(Double.init).map { $0 / 1000 }
+        var start = max(0, start)
+        if let duration, start >= duration { start = max(0, duration - 1) }
+        let liveQuery = start >= 0.001 ? query + [URLQueryItem(name: "t", value: String(format: "%.3f", start))] : query
+        let url = try await capabilityURL(path: path, query: liveQuery)
+        var components = URLComponents()
+        components.path = path
+        components.queryItems = liveQuery
+        let remaining = max(1, (duration ?? 3_600) - start)
+        return RemoteStream(url: url, isLive: true, startTime: start >= 0.001 ? (start * 1000).rounded() / 1000 : 0,
+                            liveSource: LiveByteSource(http: self, path: components.string ?? path, remainingSeconds: remaining))
+    }
+}
+
+/// A live transcode as a `ByteSource` for AVPlayer's resource loader: one streamed GET whose
+/// bytes are kept as they arrive and served by range. The length is an upper estimate
+/// (the remaining duration at 320 kbps); reads past the real end come back short, which ends
+/// the asset.
+actor LiveByteSource: ByteSource {
+    static let bytesPerSecondEstimate = 40_000.0
+
+    private let http: any AuthenticatedHTTP
+    private let path: String
+    private let estimatedLength: Int64
+    private var buffer = Data()
+    private var info: MediaContentInfo?
+    private var finished = false
+    private var failure: (any Error)?
+    private var pump: Task<Void, Never>?
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    init(http: any AuthenticatedHTTP, path: String, remainingSeconds: TimeInterval) {
+        self.http = http
+        self.path = path
+        estimatedLength = Int64(remainingSeconds * Self.bytesPerSecondEstimate) + 1_000_000
+    }
+
+    deinit { pump?.cancel() }
+
+    func contentInfo() async throws -> MediaContentInfo {
+        startIfNeeded()
+        while info == nil, failure == nil { await waitForChange() }
+        if let info { return info }
+        throw failure!
+    }
+
+    func read(_ range: Range<Int64>) async throws -> Data {
+        startIfNeeded()
+        while Int64(buffer.count) < range.upperBound, !finished, failure == nil {
+            try Task.checkCancellation()
+            await waitForChange()
+        }
+        let lower = Int(min(range.lowerBound, Int64(buffer.count)))
+        let upper = Int(min(range.upperBound, Int64(buffer.count)))
+        if lower == upper, let failure { throw failure }
+        return buffer.subdata(in: lower..<upper)
+    }
+
+    private func startIfNeeded() {
+        guard pump == nil else { return }
+        let http = http
+        let path = path
+        pump = Task { [weak self] in
+            do {
+                let result = try await http.send(HTTPRequest(method: .get, scheme: nil, authority: nil, path: path), body: nil)
+                guard result.response.status.code == 200 else {
+                    throw MediaDataError.transport("live stream refused: HTTP \(result.response.status.code)")
+                }
+                let mime = result.response.headerFields[.contentType]
+                await self?.started(MediaContentInfo(length: self?.estimatedLength ?? 0, contentType: MediaRoute.contentType(mime)))
+                if let body = result.body {
+                    for try await chunk in body {
+                        guard let self else { return }
+                        await self.append(Data(chunk))
+                    }
+                }
+                await self?.finish(nil)
+            } catch {
+                await self?.finish(error)
+            }
+        }
+    }
+
+    private func started(_ info: MediaContentInfo) { self.info = info; wakeAll() }
+    private func append(_ data: Data) { buffer.append(data); wakeAll() }
+    private func finish(_ error: (any Error)?) {
+        finished = true
+        if let error, !(error is CancellationError) { failure = error }
+        wakeAll()
+    }
+
+    private func waitForChange() async {
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    private func wakeAll() {
+        let pending = waiters
+        waiters.removeAll()
+        pending.forEach { $0.resume() }
     }
 }

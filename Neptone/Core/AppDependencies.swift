@@ -7,7 +7,9 @@ enum PlaybackConfiguration: Sendable {
     case simulated
     /// Real output through `AVPlaybackEngine`. Remote bytes come from `provider`; downloads
     /// are decrypted through `encryptedFileSource`.
-    case audio(provider: any MediaDataProvider, encryptedFileSource: (@Sendable (URL) -> any ByteSource)?)
+    /// `streams`, when set, plays `.remote` sources from server URLs (live transcodes need it).
+    case audio(provider: any MediaDataProvider, encryptedFileSource: (@Sendable (URL) -> any ByteSource)?,
+               streams: (any RemoteStreamOpening)? = nil)
 }
 
 /// Every service the UI depends on, injected through the environment.
@@ -108,7 +110,7 @@ struct AppDependencies: Sendable {
             sources: DownloadAwareSourceResolver(downloads: downloads, fallback: streaming),
             playback: .audio(provider: mediaData, encryptedFileSource: { url in
                 EncryptedFileByteSource(url: url, keyring: keyring)
-            }),
+            }, streams: transport),
             transport: transport
         )
         do {
@@ -242,8 +244,8 @@ struct AppDependencies: Sendable {
         switch playback {
         case .simulated:
             SimulatedPlaybackEngine()
-        case .audio(let provider, let encryptedFileSource):
-            AVPlaybackEngine(dataProvider: provider, encryptedFileSource: encryptedFileSource)
+        case .audio(let provider, let encryptedFileSource, let streams):
+            AVPlaybackEngine(dataProvider: provider, encryptedFileSource: encryptedFileSource, streams: streams)
         }
     }
 }

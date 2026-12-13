@@ -11,6 +11,26 @@ enum PlayableSource: Hashable, Sendable {
     case encryptedFile(URL)
 }
 
+/// A server stream for AVPlayer: a seekable URL (an authorized loopback URL of the
+/// transport), or a live transcode read through the resource loader.
+struct RemoteStream: Sendable {
+    var url: URL
+    /// A live transcode: no byte ranges, so seeking outside what has arrived reopens the
+    /// stream at the new time (`?t=`).
+    var isLive: Bool
+    /// The source time of the stream's first sample (live streams opened with `t`).
+    var startTime: TimeInterval
+    /// For live streams: the bytes as they arrive. AVPlayer refuses HTTP without byte ranges
+    /// ("server not correctly configured", -12939), so it reads them through the loader.
+    var liveSource: (any ByteSource)? = nil
+}
+
+/// Opens server streams for `.remote` sources. Originals and cached transcodes are plain
+/// seekable HTTP (byte ranges); uncached transcodes are live and start at a time.
+protocol RemoteStreamOpening: Sendable {
+    func open(_ ref: MediaRef, profile: AudioProfile, at start: TimeInterval) async throws -> RemoteStream
+}
+
 /// Everything the engine needs to play one item.
 struct PlaybackItem: Hashable, Sendable {
     var ref: MediaRef

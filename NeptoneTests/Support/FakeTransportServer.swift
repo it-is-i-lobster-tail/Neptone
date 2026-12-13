@@ -10,6 +10,8 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
         var acceptedKeys: Set<Data> = []
         var pendingKey: Data?
         var denied = false
+        /// `X-Neptone-Representation-State` answered for transcoded profiles.
+        var representationState = "streaming"
         var expired = false
         var renewAfter: Date = .distantFuture
         var renewalAvailable = true
@@ -133,6 +135,8 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
             }
             guard s.acceptedKeys.contains(active.key) else { return problem(403, "device_denied") }
             switch (request.httpMethod ?? "GET", path) {
+            case ("HEAD", "/v1/tracks/t1/audio"):
+                return (200, ["X-Neptone-Representation-State": s.representationState, "X-Neptone-Duration-MS": "60000"], Data())
             case ("GET", "/v1/echo"), ("POST", "/v1/echo"):
                 var echo: [String: String] = ["query": request.url?.query ?? ""]
                 for name in ["If-Match", "If-None-Match", "Range", "Content-Type", "Idempotency-Key"] {

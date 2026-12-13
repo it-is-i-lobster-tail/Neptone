@@ -439,6 +439,26 @@ struct TransportRenewalTests {
         #expect(server.with { $0.starts.count } == starts + 1)
     }
 
+    @Test func streamsChooseSeekableOrLive() async throws {
+        let transport = try await enrolled()
+        let track = MediaRef(.audiobooks, "t1")
+        let original = try await transport.open(track, profile: .original, at: 12)
+        #expect(!original.isLive && original.startTime == 0 && original.url.query == nil)
+        #expect(original.url.path.hasSuffix("/v1/tracks/t1/audio") && original.url.path.hasPrefix("/_t/"))
+
+        let live = try await transport.open(track, profile: AudioProfile("64"), at: 12.3456)
+        #expect(live.isLive && live.startTime == 12.346)
+        #expect(live.url.query == "profile=64&t=12.346")
+        let fromStart = try await transport.open(track, profile: AudioProfile("64"), at: 0)
+        #expect(fromStart.url.query == "profile=64")
+        let pastEnd = try await transport.open(track, profile: AudioProfile("64"), at: 75)
+        #expect(pastEnd.startTime == 59) // t must stay below the duration
+
+        server.with { $0.representationState = "cached" }
+        let cached = try await transport.open(track, profile: AudioProfile("64"), at: 12)
+        #expect(!cached.isLive && cached.url.query == "profile=64")
+    }
+
     @Test func parsesHTTPDates() {
         #expect(Transport.parseHTTPDate("Sun, 13 Dec 2026 09:00:00 GMT") == Date(timeIntervalSince1970: 1_797_152_400))
         #expect(Transport.parseHTTPDate("Thu, 01 Jan 1970 00:00:00 GMT") == Date(timeIntervalSince1970: 0))
