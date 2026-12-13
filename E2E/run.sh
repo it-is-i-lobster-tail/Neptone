@@ -6,7 +6,7 @@
 #   KEEP=1 E2E/run.sh     leave the stack and control running afterwards
 #   SKIP_IMAGES=1 ...     reuse the iose2e images if they exist
 #   ONLY=E03_Audiobook,E06_Downloads ...   run some scenario classes only
-#   SIMULATORS="Neptone • iPhone 13 mini" ...   one simulator (primary role), or two, ;-separated
+#   SIMULATORS="Neptone E2E • iPhone 13 mini" ...   one simulator (primary role), or two, ;-separated
 #
 # The default pair is dedicated to this suite ("Neptone E2E • iPhone 17 Pro Max" and
 # "Neptone E2E • iPhone 13 mini", created on first use with the same device types and the
@@ -87,6 +87,10 @@ for _ in $(seq 1 20); do curl -sf "http://127.0.0.1:$control_port/health" >/dev/
 
 log "stack up (compose project neptone-iose2e)"
 start=$(date +%s)
+# Start each run with an empty database and transcode cache (the stack initialises an empty
+# state volume): the music scenario checks that a profile goes from a live encode to a
+# cached file, and the server records which representations are ready.
+docker volume rm -f neptone-iose2e_state neptone-iose2e_transcode-cache >/dev/null 2>&1 || true
 "$here/stack.sh" up >"$out/stack-up.log" 2>&1 || { tail -40 "$out/stack-up.log"; exit 1; }
 echo "stack up in $(( $(date +%s) - start )) s"
 

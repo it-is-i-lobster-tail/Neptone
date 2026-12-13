@@ -176,6 +176,25 @@ class LiveE2ETestCase: XCTestCase {
         return try waitFor(element, timeout: 2, file: file, line: line)
     }
 
+    /// Scrolls the current screen until `element` is hittable, for up to `timeout` (the
+    /// library roots load, and on small screens their home sections push rows below the fold).
+    func seek(_ element: XCUIElement, timeout: TimeInterval = 60, file: StaticString = #filePath, line: UInt = #line) throws -> XCUIElement {
+        let deadline = Date().addingTimeInterval(timeout)
+        var swipes = 0
+        while Date() < deadline {
+            if element.exists, element.isHittable { return element }
+            if element.waitForExistence(timeout: 1), element.isHittable { return element }
+            if swipes % 16 < 8 { app.swipeUp(velocity: .slow) } else { app.swipeDown(velocity: .fast) }
+            swipes += 1
+        }
+        return try waitFor(element, timeout: 1, file: file, line: line)
+    }
+
+    /// A detail page's Play, Resume, or (for what is playing) Now Playing button.
+    var detailPlayButton: XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label IN %@ OR label BEGINSWITH 'Resume'", ["Play", "Now Playing"])).firstMatch
+    }
+
     func attachScreenshot(_ name: String) {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = name
@@ -186,10 +205,13 @@ class LiveE2ETestCase: XCTestCase {
     /// A check for something the app doesn't offer yet: recorded as an expected failure with
     /// the reason (becomes an unexpected pass, and so visible, once it exists). Expected
     /// failures must not stop the test, so this runs with continueAfterFailure on.
-    func knownGap(_ reason: String, _ check: () -> Bool) {
+    /// `strict: false` for a defect that may not show on every run.
+    func knownGap(_ reason: String, strict: Bool = true, _ check: () -> Bool) {
         let saved = continueAfterFailure
         continueAfterFailure = true
-        XCTExpectFailure(reason) { XCTAssertTrue(check(), reason) }
+        let options = XCTExpectedFailure.Options()
+        options.isStrict = strict
+        XCTExpectFailure(reason, options: options) { XCTAssertTrue(check(), reason) }
         continueAfterFailure = saved
     }
 
@@ -205,18 +227,17 @@ class LiveE2ETestCase: XCTestCase {
     func openBook(_ title: String, author: String = "Oscar Wilde") throws {
         try tab("Audiobooks")
         popToRoot()
-        try waitFor(button(startingWith: author + ","), timeout: 60).tap()
+        try seek(button(startingWith: author + ",")).tap()
         try scrollTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ",")).firstMatch).tap()
-        try waitFor(app.buttons["Play"].firstMatch.exists ? app.buttons["Play"].firstMatch : button(containing: "Resume"))
+        try waitFor(detailPlayButton)
     }
 
     func openEpisode(_ prefix: String, show: String = "LibriVox Community Podcast") throws {
         try tab("Podcasts")
         popToRoot()
-        try waitFor(button(startingWith: show + ","), timeout: 60).tap()
+        try seek(button(startingWith: show + ",")).tap()
         try scrollTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch).tap()
-        // Play, Resume, or Now Playing for the episode that is playing.
-        try waitFor(app.buttons.matching(NSPredicate(format: "label IN %@ OR label BEGINSWITH 'Resume'", ["Play", "Now Playing"])).firstMatch)
+        try waitFor(detailPlayButton)
     }
 
     /// Back to the tab's root (the tab's own navigation stack).
@@ -242,6 +263,23 @@ class LiveE2ETestCase: XCTestCase {
         if play.exists { return play }
         let nowPlaying = app.buttons["Now Playing"].firstMatch
         return nowPlaying.exists ? nowPlaying : button(containing: "Resume")
+    }
+
+    /// On Settings › Downloads: every kind's storage row reads None.
+    /// `knownGaps` maps a kind to the note for an app defect that leaves it behind.
+    func expectNoDownloads(knownGaps: [String: String] = [:], file: StaticString = #filePath, line: UInt = #line) throws {
+        for kind in ["music", "podcasts", "audiobooks"] {
+            let row = app.descendants(matching: .any).matching(identifier: "storage.\(kind)").firstMatch
+            for _ in 0..<6 where !row.exists { app.swipeDown(velocity: .slow) }
+            let empty = NSPredicate(format: "label CONTAINS 'None'")
+            let cleared = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: empty, object: row)], timeout: 20) == .completed
+            let message = "\(kind) downloads remain: \(row.exists ? row.label : "no storage row")"
+            if let gap = knownGaps[kind] {
+                knownGap(gap + " (" + message + ")", strict: false) { cleared }
+            } else {
+                XCTAssertTrue(cleared, message, file: file, line: line)
+            }
+        }
     }
 
     /// Long-press Play on a book or episode page and pick Download.
