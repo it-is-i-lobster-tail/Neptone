@@ -6,6 +6,7 @@ struct StreamingSettingsScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dependencies) private var dependencies
     @State private var quality = PlaybackQuality()
+    @State private var ladders = ServerQualityLadders(account: nil)
     @State private var loaded = false
 
     var body: some View {
@@ -35,13 +36,17 @@ struct StreamingSettingsScreen: View {
             }
 
             Section {
-                ForEach(AudioQuality.allCases) { option in
-                    LabeledContent(option.title) {
-                        Text(option.detail).foregroundStyle(theme.secondary)
+                if ladders.profiles.isEmpty {
+                    ForEach(AudioQuality.allCases) { option in
+                        LabeledContent(option.title) {
+                            Text(option.detail).foregroundStyle(theme.secondary)
+                        }
                     }
                 }
             } footer: {
-                Text("When the server doesn’t offer the chosen quality for an item, the next lower one plays, or the original.")
+                Text(ladders.profiles.isEmpty
+                     ? "When the server doesn’t offer the chosen quality for an item, the next lower one plays, or the original."
+                     : "These are the qualities your server offers. Lower ones use \(AudioProfile.codecName(ladders.lossyCodec)). When an item isn’t offered at the chosen quality, the next lower one plays, or the original.")
                     .foregroundStyle(theme.secondary)
             }
             .settingsRows(theme)
@@ -51,6 +56,7 @@ struct StreamingSettingsScreen: View {
         .task {
             guard !loaded else { return }
             quality = dependencies.streamingQuality.quality()
+            ladders = ServerQualityLadders(account: await dependencies.account.state().account)
             loaded = true
         }
     }
@@ -63,16 +69,18 @@ struct StreamingSettingsScreen: View {
     }
 
     private func picker(_ title: String, symbol: String, kind: MediaKind, keyPath: WritableKeyPath<PlaybackQuality.Choice, AudioQuality>) -> some View {
-        Picker(selection: Binding(get: { quality[kind][keyPath: keyPath] }, set: { value in
-            quality[kind][keyPath: keyPath] = value
-            dependencies.streamingQuality.setQuality(quality)
-        })) {
-            ForEach(AudioQuality.allCases) { option in
-                Text(option.title).tag(option)
-            }
-        } label: {
-            SettingsLabel(title, symbol: symbol)
-        }
-        .accessibilityIdentifier("streaming.\(kind.rawValue).\(keyPath == \.wifi ? "wifi" : "cellular")")
+        let profileKey: WritableKeyPath<PlaybackQuality.Choice, AudioProfile?> = keyPath == \.wifi ? \.wifiProfile : \.cellularProfile
+        return QualityPicker(
+            title: title, symbol: symbol, kind: kind, ladders: ladders,
+            quality: Binding(get: { quality[kind][keyPath: keyPath] }, set: { value in
+                quality[kind][keyPath: keyPath] = value
+                dependencies.streamingQuality.setQuality(quality)
+            }),
+            profile: Binding(get: { quality[kind][keyPath: profileKey] }, set: { value in
+                quality[kind][keyPath: profileKey] = value
+                dependencies.streamingQuality.setQuality(quality)
+            }),
+            identifier: "streaming.\(kind.rawValue).\(keyPath == \.wifi ? "wifi" : "cellular")"
+        )
     }
 }

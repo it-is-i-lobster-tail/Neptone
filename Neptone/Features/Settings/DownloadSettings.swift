@@ -127,6 +127,7 @@ struct DownloadSettingsScreen: View {
     @Environment(ListeningSession.self) private var session
     @State private var model = DownloadsModel()
     @State private var confirmsRemoveAll = false
+    @State private var ladders = ServerQualityLadders(account: nil)
 
     var body: some View {
         let theme = NeptoneTheme(colorScheme)
@@ -150,10 +151,10 @@ struct DownloadSettingsScreen: View {
             .settingsRows(theme)
 
             Section {
-                profilePicker("Music", symbol: "music.note", keyPath: \.musicProfile)
-                profilePicker("Podcasts", symbol: "mic", keyPath: \.podcastProfile)
-                profilePicker("Audiobooks", symbol: "book", keyPath: \.audiobookProfile)
-                profilePicker("On Cellular", symbol: "antenna.radiowaves.left.and.right", keyPath: \.cellularProfile)
+                profilePicker("Music", symbol: "music.note", kind: .music, key: "music", keyPath: \.musicProfile)
+                profilePicker("Podcasts", symbol: "mic", kind: .podcasts, key: "podcasts", keyPath: \.podcastProfile)
+                profilePicker("Audiobooks", symbol: "book", kind: .audiobooks, key: "audiobooks", keyPath: \.audiobookProfile)
+                profilePicker("On Cellular", symbol: "antenna.radiowaves.left.and.right", kind: .music, key: "cellular", keyPath: \.cellularProfile)
             } header: {
                 Text("Download Quality")
             } footer: {
@@ -234,7 +235,10 @@ struct DownloadSettingsScreen: View {
         }
         .settingsForm(theme)
         .settingsPage("Downloads")
-        .task { await model.bind(dependencies.downloads) }
+        .task {
+            ladders = ServerQualityLadders(account: await dependencies.account.state().account)
+            await model.bind(dependencies.downloads)
+        }
         .confirmationDialog("Remove all downloads?", isPresented: $confirmsRemoveAll, titleVisibility: .visible) {
             Button("Remove All Downloads", role: .destructive) { model.removeAll() }
         } message: {
@@ -242,14 +246,13 @@ struct DownloadSettingsScreen: View {
         }
     }
 
-    private func profilePicker(_ title: String, symbol: String, keyPath: WritableKeyPath<DownloadSettings, AudioQuality>) -> some View {
-        Picker(selection: Binding(get: { model.settings[keyPath: keyPath] }, set: { value in model.update { $0[keyPath: keyPath] = value } })) {
-            ForEach(AudioQuality.allCases) { profile in
-                Text(profile.title).tag(profile)
-            }
-        } label: {
-            SettingsLabel(title, symbol: symbol)
-        }
+    private func profilePicker(_ title: String, symbol: String, kind: MediaKind, key: String, keyPath: WritableKeyPath<DownloadSettings, AudioQuality>) -> some View {
+        QualityPicker(
+            title: title, symbol: symbol, kind: kind, ladders: ladders,
+            quality: Binding(get: { model.settings[keyPath: keyPath] }, set: { value in model.update { $0[keyPath: keyPath] = value } }),
+            profile: Binding(get: { model.settings.profileChoices[key] }, set: { value in model.update { $0.profileChoices[key] = value } }),
+            identifier: "downloads.quality.\(key)"
+        )
     }
 }
 

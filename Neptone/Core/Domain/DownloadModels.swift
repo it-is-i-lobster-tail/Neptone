@@ -34,6 +34,36 @@ struct AudioProfile: RawRepresentable, Hashable, Sendable, Codable, CustomString
         }
     }
 
+    /// "320 kbps · Opus", "Lossless · FLAC", "Original · as published": the label quality
+    /// pickers show, with the server's codecs (`/v1/me` `transcoding`).
+    func label(lossyCodec: String?) -> String {
+        switch self {
+        case .original: "Original"
+        case .flac: "Lossless · FLAC"
+        default: kbps.map { "\($0) kbps · \(Self.codecName(lossyCodec))" } ?? rawValue
+        }
+    }
+
+    static func codecName(_ codec: String?) -> String {
+        switch codec {
+        case "aac": "AAC"
+        case "opus-mp4", "opus-ogg", "opus-caf", nil: "Opus"
+        case let other?: other.uppercased()
+        }
+    }
+
+    /// The best of `offered` at or below this profile (`original` when nothing fits). Lossless
+    /// falls back to the highest lossy profile offered.
+    func resolve(offered: [AudioProfile]) -> AudioProfile {
+        guard self != .original else { return .original }
+        if offered.contains(self) { return self }
+        let target = kbps ?? Int.max
+        let lower = offered.compactMap { profile in profile.kbps.map { (profile, $0) } }
+            .filter { $0.1 <= target }
+            .max { $0.1 < $1.1 }
+        return lower?.0 ?? .original
+    }
+
     /// The contract's ladder per kind, best first.
     static func ladder(for kind: MediaKind) -> [AudioProfile] {
         switch kind {
@@ -87,13 +117,7 @@ enum AudioQuality: String, CaseIterable, Identifiable, Hashable, Sendable, Codab
     /// The best offered profile at or below this quality's target (`original` when the item
     /// offers nothing smaller, e.g. a low-bitrate source).
     func resolve(for kind: MediaKind, offered: [AudioProfile]) -> AudioProfile {
-        let wanted = profile(for: kind)
-        guard wanted != .original, let target = wanted.kbps else { return .original }
-        if offered.contains(wanted) { return wanted }
-        let lower = offered.compactMap { profile in profile.kbps.map { (profile, $0) } }
-            .filter { $0.1 <= target }
-            .max { $0.1 < $1.1 }
-        return lower?.0 ?? .original
+        profile(for: kind).resolve(offered: offered)
     }
 }
 
@@ -194,6 +218,9 @@ struct DownloadSettings: Hashable, Sendable, Codable {
     var autoDownloadNewEpisodes = false
     /// Followed shows left out of auto-download.
     var autoDownloadExcludedShows: Set<String> = []
+    /// Profiles picked from the server's ladder (`/v1/me` `transcoding.profiles`), keyed by
+    /// `music`, `podcasts`, `audiobooks` or `cellular`; they replace the fixed qualities above.
+    var profileChoices: [String: AudioProfile] = [:]
 
     func autoDownloads(show id: String) -> Bool {
         autoDownloadNewEpisodes && !autoDownloadExcludedShows.contains(id)
@@ -209,7 +236,12 @@ struct DownloadSettings: Hashable, Sendable, Codable {
     }
 
     func profile(for kind: MediaKind, onCellular: Bool) -> AudioProfile {
-        quality(for: kind, onCellular: onCellular).profile(for: kind)
+        let chosen = profileChoices[onCellular ? "cellular" : kind.rawValue]
+        // A cellular choice is one ladder for every kind: spoken kinds use the nearest of theirs.
+        if let chosen, kind != .music, chosen == .flac || (chosen.kbps ?? 0) > 64 {
+            return AudioProfile("64")
+        }
+        return chosen ?? quality(for: kind, onCellular: onCellular).profile(for: kind)
     }
 
     init() {}
@@ -225,6 +257,7 @@ struct DownloadSettings: Hashable, Sendable, Codable {
         cellularProfile = try container.decodeIfPresent(AudioQuality.self, forKey: .cellularProfile) ?? defaults.cellularProfile
         autoDownloadNewEpisodes = try container.decodeIfPresent(Bool.self, forKey: .autoDownloadNewEpisodes) ?? false
         autoDownloadExcludedShows = try container.decodeIfPresent(Set<String>.self, forKey: .autoDownloadExcludedShows) ?? []
+        profileChoices = try container.decodeIfPresent([String: AudioProfile].self, forKey: .profileChoices) ?? [:]
     }
 
     static let storageCapChoices: [Int64?] = [
@@ -249,6 +282,9 @@ struct PlaybackQuality: Hashable, Sendable, Codable {
     struct Choice: Hashable, Sendable, Codable {
         var wifi: AudioQuality = .original
         var cellular: AudioQuality = .standard
+        /// Profiles picked from the server's ladder; they replace the qualities above.
+        var wifiProfile: AudioProfile?
+        var cellularProfile: AudioProfile?
     }
 
     var music = Choice()
@@ -285,6 +321,13 @@ struct PlaybackQuality: Hashable, Sendable, Codable {
 
     func quality(for kind: MediaKind, onCellular: Bool) -> AudioQuality {
         onCellular ? self[kind].cellular : self[kind].wifi
+    }
+
+    /// The server profile to ask for.
+    func profile(for kind: MediaKind, onCellular: Bool) -> AudioProfile {
+        let choice = self[kind]
+        let picked = onCellular ? choice.cellularProfile : choice.wifiProfile
+        return picked ?? quality(for: kind, onCellular: onCellular).profile(for: kind)
     }
 
     private enum CodingKeys: String, CodingKey { case music, podcasts, audiobooks, streamOnCellular, wifi, cellular }
