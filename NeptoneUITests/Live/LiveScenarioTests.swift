@@ -262,15 +262,15 @@ final class E05_TwoDevices: LiveE2ETestCase {
         try tab("Settings")
         popToRoot()
         try waitFor(app.buttons["settings.sync"].firstMatch).tap()
-        if !app.descendants(matching: .any)["sync.progressConflict"].waitForExistence(timeout: 30) {
+        if !app.descendants(matching: .any).matching(identifier: "sync.progressConflict").firstMatch.waitForExistence(timeout: 30) {
             try waitFor(app.buttons["sync.now"].firstMatch).tap()
         }
-        let conflict = try waitFor(app.descendants(matching: .any)["sync.progressConflict"], timeout: 60)
+        let conflict = try waitFor(app.descendants(matching: .any).matching(identifier: "sync.progressConflict").firstMatch, timeout: 60)
         attachScreenshot("progress conflict")
         conflict.tap()
         let keepServer = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'other' OR label CONTAINS[c] 'server' OR label CONTAINS '1:30'")).firstMatch
         try waitFor(keepServer).tap()
-        XCTAssertTrue(app.descendants(matching: .any)["sync.progressConflict"].waitForNonExistence(timeout: 30), "conflict still listed")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "sync.progressConflict").firstMatch.waitForNonExistence(timeout: 30), "conflict still listed")
     }
 
     override func tearDown() async throws {
@@ -300,6 +300,8 @@ final class E06_Downloads: LiveE2ETestCase {
         try tab("Settings")
         popToRoot()
         try waitFor(app.buttons["Downloads"].firstMatch).tap()
+        // The list of downloads is the page's last section.
+        for _ in 0..<6 { app.swipeUp(velocity: .fast) }
         let book = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'The Selfish Giant' AND label CONTAINS 'Downloaded'")).firstMatch
         let episode = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Episode 123' AND label CONTAINS 'Downloaded'")).firstMatch
         XCTAssertTrue(book.waitForExistence(timeout: 180), app.debugDescription)
@@ -341,8 +343,10 @@ final class E06_Downloads: LiveE2ETestCase {
         }
         XCTAssertTrue(book.waitForNonExistence(timeout: 10) && episode.waitForNonExistence(timeout: 10))
         let removeAll = app.buttons["storage.removeAll"].firstMatch
+        for _ in 0..<6 where !(removeAll.exists && removeAll.isHittable) { app.swipeDown(velocity: .slow) }
         try scrollTo(removeAll).tap()
         try waitFor(app.buttons.matching(NSPredicate(format: "label CONTAINS 'Remove All'")).element(boundBy: app.buttons.matching(NSPredicate(format: "label CONTAINS 'Remove All'")).count - 1)).tap()
+        for _ in 0..<6 { app.swipeUp(velocity: .fast) }
         try waitFor(app.staticTexts["Nothing downloaded yet."], timeout: 20)
     }
 }
@@ -372,6 +376,7 @@ final class E08_Revocation: LiveE2ETestCase {
         try tab("Settings")
         popToRoot()
         try waitFor(app.buttons["Downloads"].firstMatch).tap()
+        for _ in 0..<6 { app.swipeUp(velocity: .fast) }
         try waitFor(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Episode 129' AND label CONTAINS 'Downloaded'")).firstMatch, timeout: 180)
         popToRoot()
 
@@ -385,6 +390,7 @@ final class E08_Revocation: LiveE2ETestCase {
         attachScreenshot("signed out after revocation")
         popToRoot()
         try waitFor(app.buttons["Downloads"].firstMatch).tap()
+        for _ in 0..<6 { app.swipeUp(velocity: .fast) }
         try waitFor(app.staticTexts["Nothing downloaded yet."], timeout: 20)
     }
 }
@@ -406,11 +412,11 @@ final class E09_AccountDisabled: LiveE2ETestCase {
         try tab("Settings")
         popToRoot()
         try waitFor(app.buttons["NeptoneD"].firstMatch).tap()
-        try waitFor(app.descendants(matching: .any)["account.disabled"], timeout: 60)
+        try waitFor(app.descendants(matching: .any).matching(identifier: "account.disabled").firstMatch, timeout: 60)
         attachScreenshot("account disabled")
         try await control("POST", "account", ["account": account, "disabled": false])
         backgroundAndReturn()
-        XCTAssertTrue(app.descendants(matching: .any)["account.disabled"].waitForNonExistence(timeout: 60), "still shown as disabled")
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "account.disabled").firstMatch.waitForNonExistence(timeout: 60), "still shown as disabled")
         try tab("Audiobooks")
         popToRoot()
         try waitFor(button(containing: "Oscar Wilde,"), timeout: 30)
@@ -474,7 +480,7 @@ final class E12_WeakServer: LiveE2ETestCase {
         try waitFor(app.buttons["signInToNeptoneD"]).tap()
         try waitFor(app.buttons["signInContinue"]).tap()
         try waitFor(app.buttons["signInConfirm"], timeout: 15).tap()
-        let error = try waitFor(app.descendants(matching: .any)["signInError"], timeout: 30)
+        let error = try waitFor(app.staticTexts.matching(identifier: "signInError").firstMatch, timeout: 30)
         attachScreenshot("weak server refused")
         XCTAssertFalse(error.label.isEmpty)
         let hits = try await control("GET", "weak-hits")

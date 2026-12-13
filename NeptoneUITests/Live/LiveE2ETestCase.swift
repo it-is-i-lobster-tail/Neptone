@@ -148,6 +148,12 @@ class LiveE2ETestCase: XCTestCase {
         app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", text)).firstMatch
     }
 
+    /// A row whose label starts with `text`: the library roots also list recent items whose
+    /// labels carry the author or show name after the title.
+    func button(startingWith text: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+    }
+
     struct UIError: Error, CustomStringConvertible { var description: String }
 
     @discardableResult
@@ -199,7 +205,7 @@ class LiveE2ETestCase: XCTestCase {
     func openBook(_ title: String, author: String = "Oscar Wilde") throws {
         try tab("Audiobooks")
         popToRoot()
-        try waitFor(button(containing: author + ","), timeout: 60).tap()
+        try waitFor(button(startingWith: author + ","), timeout: 60).tap()
         try scrollTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", title + ",")).firstMatch).tap()
         try waitFor(app.buttons["Play"].firstMatch.exists ? app.buttons["Play"].firstMatch : button(containing: "Resume"))
     }
@@ -207,9 +213,10 @@ class LiveE2ETestCase: XCTestCase {
     func openEpisode(_ prefix: String, show: String = "LibriVox Community Podcast") throws {
         try tab("Podcasts")
         popToRoot()
-        try waitFor(button(containing: show + ","), timeout: 60).tap()
+        try waitFor(button(startingWith: show + ","), timeout: 60).tap()
         try scrollTo(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", prefix)).firstMatch).tap()
-        try waitFor(app.buttons["Play"].firstMatch)
+        // Play, Resume, or Now Playing for the episode that is playing.
+        try waitFor(app.buttons.matching(NSPredicate(format: "label IN %@ OR label BEGINSWITH 'Resume'", ["Play", "Now Playing"])).firstMatch)
     }
 
     /// Back to the tab's root (the tab's own navigation stack).
@@ -229,10 +236,12 @@ class LiveE2ETestCase: XCTestCase {
         }
     }
 
-    /// The detail screen's Play (or Resume) button.
+    /// The detail screen's Play (or Resume, or Now Playing) button.
     var playButton: XCUIElement {
         let play = app.buttons["Play"].firstMatch
-        return play.exists ? play : button(containing: "Resume")
+        if play.exists { return play }
+        let nowPlaying = app.buttons["Now Playing"].firstMatch
+        return nowPlaying.exists ? nowPlaying : button(containing: "Resume")
     }
 
     /// Long-press Play on a book or episode page and pick Download.
