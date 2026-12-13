@@ -82,6 +82,94 @@ struct SettingsCompletenessTests {
         return false
     }
 
+    /// Writes settings after a delay that shrinks with each call, so unordered writes would
+    /// land out of order.
+    private actor SlowSettingsRepository: DownloadsRepository {
+        private var stored = DownloadSettings()
+        private var delay = 60
+        private(set) var writes = 0
+        func downloads() -> [DownloadRecord] { [] }
+        nonisolated func updates() -> AsyncStream<Void> { AsyncStream { _ in } }
+        func enqueue(_ request: DownloadRequest) {}
+        func pause(_ ref: MediaRef) {}
+        func resume(_ ref: MediaRef) {}
+        func cancel(_ ref: MediaRef) {}
+        func settings() -> DownloadSettings { stored }
+        func updateSettings(_ settings: DownloadSettings) async {
+            let wait = delay
+            delay = max(0, delay - 15)
+            try? await Task.sleep(for: .milliseconds(wait))
+            stored = settings
+            writes += 1
+        }
+        func offlineAvailability() -> OfflineAvailability { .available(daysRemaining: 30) }
+        func removeAll() {}
+    }
+
+    @Test func rapidSettingsChangesAreStoredInOrderAndTheLastWins() async throws {
+        let repository = SlowSettingsRepository()
+        let model = DownloadsModel()
+        await model.bind(repository)
+        for on in [true, false, true, false, true] {
+            model.update { $0.musicOverCellular = on }
+        }
+        model.update { $0.podcastsOverCellular = true }
+        #expect(await poll { await repository.writes == 6 })
+        let stored = await repository.settings()
+        #expect(stored.musicOverCellular && stored.podcastsOverCellular, "the last change wins: \(stored)")
+        await model.reload()
+        #expect(model.settings == stored)
+    }
+
+    @Test func turningAutoDownloadBackOnSkipsEpisodesPublishedWhileItWasOff() async throws {
+        let server = FakeNeptoneServer()
+        let dependencies = try #require(AppDependencies.fakeServer(server, network: ManualNetworkMonitor(.wifi)))
+        #expect(await dependencies.server?.refresh() == true)
+        await server.follow(FakeNeptoneServer.showID)
+        #expect(await dependencies.server?.refresh() == true)
+        // An old checkpoint, as if it was turned off a while ago.
+        let database = try #require((dependencies.syncIssues as? StoreSyncIssuesRepository)?.database)
+        try database.setCodable(Date().addingTimeInterval(-5 * 86_400), for: .autoDownloadCheckpoint)
+        await server.putEpisode(FakeNeptoneServer.id(0xE9), title: "While Off", published: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-86_400)))
+        #expect(await dependencies.server?.refresh() == true)
+
+        var settings = await dependencies.downloads.settings()
+        settings.autoDownloadNewEpisodes = true
+        await dependencies.downloads.updateSettings(settings)
+        #expect(await dependencies.server?.refresh() == true)
+        #expect(await dependencies.downloads.downloads().isEmpty, "published while it was off")
+
+        await server.putEpisode(FakeNeptoneServer.id(0xEA), title: "After", published: ISO8601DateFormatter().string(from: Date().addingTimeInterval(3_600)))
+        #expect(await dependencies.server?.refresh() == true)
+        #expect(await dependencies.downloads.downloads().map(\.ref) == [MediaRef(.podcasts, FakeNeptoneServer.id(0xEA))])
+    }
+
+    @Test func signOutForgetsAccountStateButKeepsQualityAndCellularChoices() throws {
+        let database = try AppDatabase.inMemory()
+        var settings = DownloadSettings()
+        settings.musicProfile = .original
+        settings.podcastsOverCellular = true
+        settings.audiobookCellularProfile = .standard
+        settings.autoDownloadNewEpisodes = true
+        settings.autoDownloadExcludedShows = ["show-1"]
+        settings.profileChoices["cellular.music"] = AudioProfile("160")
+        try database.setCodable(settings, for: .downloadSettings)
+        try database.setCodable(Date(), for: .autoDownloadCheckpoint)
+        try database.setCodable(ServerReachability(lastAttempt: Date(), lastSuccess: Date(), failure: nil), for: .serverReachability)
+        var quality = PlaybackQuality()
+        quality.podcasts.cellular = .low
+        try database.setCodable(quality, for: .playbackQuality)
+
+        try database.eraseAccountContent()
+
+        #expect(try database.value(for: .autoDownloadCheckpoint) == nil)
+        #expect(try database.value(for: .serverReachability) == nil)
+        var expected = settings
+        expected.autoDownloadExcludedShows = []
+        #expect(try database.codable(DownloadSettings.self, for: .downloadSettings) == expected)
+        #expect(try database.codable(PlaybackQuality.self, for: .playbackQuality) == quality)
+    }
+
     @Test func streamingQualityIsChosenPerKind() async throws {
         let server = FakeNeptoneServer()
         let network = ManualNetworkMonitor(.wifi)

@@ -418,7 +418,9 @@ extension AppDatabase {
 
 extension AppDatabase {
     /// Removes everything tied to the signed-in account: catalog cache, listening state,
-    /// unsent mutations and the sync cursor. Download files are erased by the download manager.
+    /// unsent mutations, the sync cursor, server reachability, the auto-download checkpoint
+    /// and the shows left out of auto-download. Quality and cellular preferences stay.
+    /// Download files are erased by the download manager.
     func eraseAccountContent() throws {
         try writer.write { db in
             for table in ["playlist", "track", "album", "artist", "episode", "show", "book",
@@ -426,8 +428,16 @@ extension AppDatabase {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
             for key in [Key.syncCursor, .offlineClock, .home, .episodeQueueRevision, .musicQueueRevision, .feedKinds,
-                        .listOnlyKinds, .snapshotProbe, .episodeQueue, .musicQueue, .episodeInbox] {
+                        .listOnlyKinds, .snapshotProbe, .episodeQueue, .musicQueue, .episodeInbox,
+                        .serverReachability, .autoDownloadCheckpoint] {
                 try Self.setValue(nil, for: key, in: db)
+            }
+            // Show ids belong to the account; the rest of the download settings are the listener's.
+            if let text = try String.fetchOne(db, sql: "SELECT value FROM keyValue WHERE key = ?", arguments: [Key.downloadSettings.rawValue]),
+               var settings = try? JSONDecoder().decode(DownloadSettings.self, from: Data(text.utf8)),
+               !settings.autoDownloadExcludedShows.isEmpty {
+                settings.autoDownloadExcludedShows = []
+                try Self.setValue(String(decoding: try JSONEncoder().encode(settings), as: UTF8.self), for: .downloadSettings, in: db)
             }
         }
     }

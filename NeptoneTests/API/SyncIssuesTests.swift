@@ -106,6 +106,30 @@ struct SyncIssuesTests {
         #expect(model.progressConflicts.isEmpty && model.health == .ok)
     }
 
+    @Test func aRefusedPlaylistEditIsShownThenTheServersCopyIsAccepted() async throws {
+        let playlistID = await server.createPlaylist(name: "Road", trackIDs: Array(FakeNeptoneServer.trackIDs.prefix(2)))
+        let (dependencies, model) = try await start(nil)
+        let store = try database(dependencies).database
+        // This device renamed it; the server refused the edit for good.
+        try await store.writer.write { db in
+            try db.execute(sql: "UPDATE playlist SET title = ? WHERE id = ?", arguments: ["Mine", playlistID])
+            var entry = try OutboxEntry.enqueue(.renamePlaylist(playlistID: playlistID, name: "Mine"), in: db)
+            entry.state = .failed
+            entry.attempts = 1
+            entry.lastError = "rejected(\"invalid_request\")"
+            try entry.update(db)
+        }
+        await server.renamePlaylist(playlistID, to: "Theirs")
+        #expect(await dependencies.server?.refresh() == true)
+
+        let title = try await store.writer.read { db in try Playlist.fetchOne(db, key: playlistID)?.title }
+        #expect(title == "Theirs", "the server's copy is accepted")
+        await model.reload()
+        #expect(model.health.name == "failed", "\(model.health)")
+        let change = try #require(model.issues.failedChanges.first)
+        #expect(change.summary == "Rename \u{201C}Theirs\u{201D} to \u{201C}Mine\u{201D}", "the refused edit stays listed: \(change.summary)")
+    }
+
     @Test func refusedChangesCanBeRetriedOrDiscarded() async throws {
         let (dependencies, model) = try await start(.failedChange)
         let change = try #require(model.issues.failedChanges.first)

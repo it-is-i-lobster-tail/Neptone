@@ -127,31 +127,73 @@ actor ServerDownloadFetcher: DownloadFetcher {
     }
 
     func release(_ ref: MediaRef) async {
-        let key = Self.key(ref, group: nil)
-        let id = jobs.removeValue(forKey: ref)?.downloadID ?? downloadIDs[key]
-        downloadIDs[key] = nil
-        var found = id
-        if found == nil { found = await serverDownloadID(kind: Self.kind(ref), item: ref.id) }
-        guard let found else { return }
-        await delete(found)
+        await releaseAll(refs: [ref], groups: [])
     }
 
-    /// Finds a download this device made in an earlier run.
-    private func serverDownloadID(kind: Schemas.DownloadKind, item: String) async -> String? {
-        guard let (output, _) = try? await api.call({ client in try await client.listDownloads(query: .init()) }),
-              case .ok(let ok) = output, let list = try? ok.body.json else { return nil }
-        return list.downloads.first { $0.kind == kind && $0.itemId == item }?.id
-    }
-
-    /// Deletes the group's server download (found by kind and item if this run never made it).
+    /// Deletes the group's current server download (found by kind and item if this run never
+    /// made it). Only that one: a playlist's newer snapshot shares its kind and item.
     func release(group: DownloadGroup) async {
         let key = Self.key(MediaRef(.music, ""), group: group)
-        let cached = downloadIDs.removeValue(forKey: key)
-        var found = cached
-        if found == nil { found = await serverDownloadID(kind: Self.kind(group), item: group.id) }
+        var found = downloadIDs.removeValue(forKey: key)
+        if found == nil {
+            found = await serverDownloads().first { Self.keys(kind: $0.kind, item: $0.itemId).contains(key) }?.id
+        }
         guard let id = found else { return }
         jobs = jobs.filter { $0.value.downloadID != id }
         await delete(id)
+    }
+
+    /// Deletes every server download of these items and groups, whatever its profile or
+    /// snapshot, with one listing of this device's downloads for the lot (Remove All, and
+    /// removing an item).
+    func releaseAll(refs: [MediaRef], groups: [DownloadGroup]) async {
+        guard !refs.isEmpty || !groups.isEmpty else { return }
+        var targets = Set<String>()
+        var ids = Set<String>()
+        for ref in refs {
+            let key = Self.key(ref, group: nil)
+            targets.insert(key)
+            if let id = jobs.removeValue(forKey: ref)?.downloadID { ids.insert(id) }
+            if let id = downloadIDs.removeValue(forKey: key) { ids.insert(id) }
+        }
+        for group in groups {
+            let key = Self.key(MediaRef(.music, ""), group: group)
+            targets.insert(key)
+            if let id = downloadIDs.removeValue(forKey: key) { ids.insert(id) }
+        }
+        // Earlier runs, and the same item at another profile, made downloads this run never saw.
+        for summary in await serverDownloads() where !targets.isDisjoint(with: Self.keys(kind: summary.kind, item: summary.itemId)) {
+            ids.insert(summary.id)
+        }
+        jobs = jobs.filter { !ids.contains($0.value.downloadID) }
+        for id in ids { await delete(id) }
+    }
+
+    /// Every download of this device, all pages.
+    private func serverDownloads() async -> [Schemas.DownloadSummary] {
+        var all: [Schemas.DownloadSummary] = []
+        var cursor: String?
+        repeat {
+            let page = cursor
+            guard let (output, _) = try? await api.call({ client in try await client.listDownloads(query: .init(cursor: page, limit: 100)) }),
+                  case .ok(let ok) = output, let list = try? ok.body.json else { break }
+            all += list.downloads
+            cursor = list.nextCursor.isEmpty ? nil : list.nextCursor
+        } while cursor != nil
+        return all
+    }
+
+    /// The keys (`key(_:group:)`) a server download of this kind and item can be held under.
+    private static func keys(kind: Schemas.DownloadKind, item: String) -> [String] {
+        switch kind {
+        case .musicTrack: ["\(MediaKind.music.rawValue):\(item)"]
+        case .episode: ["\(MediaKind.podcasts.rawValue):\(item)"]
+        // A single-file book is fetched on its own; a multi-file one as a group.
+        case .book: ["\(MediaKind.audiobooks.rawValue):\(item)", "\(DownloadGroup.Kind.book.rawValue):\(item)"]
+        case .album: ["\(DownloadGroup.Kind.album.rawValue):\(item)"]
+        case .playlist: ["\(DownloadGroup.Kind.playlist.rawValue):\(item)"]
+        case ._unknown: []
+        }
     }
 
     private func delete(_ id: String) async {

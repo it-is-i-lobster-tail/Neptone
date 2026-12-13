@@ -52,16 +52,17 @@ struct AudioProfile: RawRepresentable, Hashable, Sendable, Codable, CustomString
         }
     }
 
-    /// The best of `offered` at or below this profile (`original` when nothing fits). Lossless
-    /// falls back to the highest lossy profile offered.
+    /// The best of `offered` at or below this profile; when nothing lossy is that small, the
+    /// smallest lossy profile above it (Data Saver never pulls the original while a lossy
+    /// profile is offered). `original` only when no lossy profile is offered. Lossless falls
+    /// back to the highest lossy profile offered.
     func resolve(offered: [AudioProfile]) -> AudioProfile {
         guard self != .original else { return .original }
         if offered.contains(self) { return self }
         let target = kbps ?? Int.max
-        let lower = offered.compactMap { profile in profile.kbps.map { (profile, $0) } }
-            .filter { $0.1 <= target }
-            .max { $0.1 < $1.1 }
-        return lower?.0 ?? .original
+        let lossy = offered.compactMap { profile in profile.kbps.map { (profile, $0) } }
+        if let lower = lossy.filter({ $0.1 <= target }).max(by: { $0.1 < $1.1 }) { return lower.0 }
+        return lossy.min { $0.1 < $1.1 }?.0 ?? .original
     }
 
     /// The contract's ladder per kind, best first.
@@ -114,8 +115,7 @@ enum AudioQuality: String, CaseIterable, Identifiable, Hashable, Sendable, Codab
         }
     }
 
-    /// The best offered profile at or below this quality's target (`original` when the item
-    /// offers nothing smaller, e.g. a low-bitrate source).
+    /// The best offered profile at or below this quality's target (see `AudioProfile.resolve`).
     func resolve(for kind: MediaKind, offered: [AudioProfile]) -> AudioProfile {
         profile(for: kind).resolve(offered: offered)
     }

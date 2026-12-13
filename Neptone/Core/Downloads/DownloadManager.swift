@@ -119,7 +119,8 @@ actor DownloadManager: DownloadsRepository {
         let settings = settings()
         let status = network.current()
         let now = clock.now()
-        let profile = settings.profile(for: request.ref.kind, onCellular: status.isExpensive && settings.downloadsOverCellular(request.ref.kind))
+        // Shown while queued; the transfer resolves it again for the network it starts on.
+        let profile = Self.profile(for: request.ref.kind, settings: settings, status: status)
         func newRecord(_ ref: MediaRef, audioVersion: AudioVersion, group: DownloadGroup?, partCount: Int = 0) -> DownloadRecord {
             DownloadRecord(
                 ref: ref, title: request.title, profile: profile,
@@ -174,7 +175,7 @@ actor DownloadManager: DownloadsRepository {
         schedule(retryStorage: true)
         let fetcher = fetcher
         if record.partCount > 0, let group = record.group {
-            Task { await fetcher.release(group: group) }
+            Task { await fetcher.releaseAll(refs: [], groups: [group]) }
         } else {
             Task { await fetcher.release(ref) }
         }
@@ -227,10 +228,7 @@ actor DownloadManager: DownloadsRepository {
         _ = try? database.writer.write { db in try DownloadRow.deleteAll(db) }
         broadcaster.send()
         let fetcher = fetcher
-        Task {
-            for group in groups { await fetcher.release(group: group) }
-            for ref in singles { await fetcher.release(ref) }
-        }
+        Task { await fetcher.releaseAll(refs: singles, groups: Array(groups)) }
     }
 
     /// Any record, including the parts of a multi-file book.
@@ -241,6 +239,11 @@ actor DownloadManager: DownloadsRepository {
     }
 
     func updateSettings(_ settings: DownloadSettings) {
+        if settings.autoDownloadNewEpisodes, !self.settings().autoDownloadNewEpisodes {
+            // Turned (back) on: only episodes published from now on, not everything since it
+            // was turned off.
+            try? database.setCodable(clock.now(), for: .autoDownloadCheckpoint)
+        }
         try? database.setCodable(settings, for: .downloadSettings)
         // Stop anything the new settings forbid; let anything they now allow continue.
         holdForWiFi(settings)
@@ -371,6 +374,10 @@ actor DownloadManager: DownloadsRepository {
         }
     }
 
+    static func profile(for kind: MediaKind, settings: DownloadSettings, status: NetworkStatus) -> AudioProfile {
+        settings.profile(for: kind, onCellular: status.isExpensive && settings.downloadsOverCellular(kind))
+    }
+
     private func networkChanged() {
         holdForWiFi(settings())
         schedule()
@@ -403,6 +410,20 @@ actor DownloadManager: DownloadsRepository {
         guard !Task.isCancelled, var record = record(ref), record.state == .queued else { return }
         do {
             record.state = .downloading
+            // The quality of the network the transfer actually starts on. A partial file at
+            // another profile is a different file: start it again rather than mix the two.
+            let wanted = Self.profile(for: ref.kind, settings: settings(), status: network.current())
+            if record.profile != wanted {
+                try? FileManager.default.removeItem(at: fileURL(record.fileName))
+                record.profile = wanted
+                record.receivedBytes = 0
+                record.totalBytes = nil
+                record.expectedDigest = nil
+                if record.isBookPart, let group = record.group, var book = self.record(MediaRef(ref.kind, group.id)), book.profile != wanted {
+                    book.profile = wanted
+                    save(book)
+                }
+            }
             save(record)
 
             let info = try await fetcher.contentInfo(for: ref, group: record.group, profile: record.profile)

@@ -21,13 +21,16 @@ final class FakeDownloadFetcher: DownloadFetcher {
     }
 
     let content: [MediaRef: Data]
+    /// Different bytes per profile, where given (a transcode is a different file).
+    let byProfile: [AudioProfile: [MediaRef: Data]]
     let contentType: String
     let chunk: Int
     let delay: Duration
     private let state = Mutex(State())
 
-    init(content: [MediaRef: Data], chunk: Int = 16 * 1_024, delay: Duration = .zero, contentType: String = "public.mpeg-4-audio") {
+    init(content: [MediaRef: Data], byProfile: [AudioProfile: [MediaRef: Data]] = [:], chunk: Int = 16 * 1_024, delay: Duration = .zero, contentType: String = "public.mpeg-4-audio") {
         self.content = content
+        self.byProfile = byProfile
         self.contentType = contentType
         self.chunk = chunk
         self.delay = delay
@@ -38,7 +41,7 @@ final class FakeDownloadFetcher: DownloadFetcher {
     var profiles: [AudioProfile] { state.withLock { $0.profiles } }
 
     func contentInfo(for ref: MediaRef, profile: AudioProfile) async throws -> MediaContentInfo {
-        guard let data = content[ref] else { throw MediaDataError.notConnected }
+        guard let data = byProfile[profile]?[ref] ?? content[ref] else { throw MediaDataError.notConnected }
         state.withLock {
             $0.contentInfoCalls += 1
             $0.profiles.append(profile)
@@ -51,7 +54,7 @@ final class FakeDownloadFetcher: DownloadFetcher {
             state.requestedOffsets.append(offset)
             return state.faults.isEmpty ? nil : state.faults.removeFirst()
         }
-        var payload = content[ref] ?? Data()
+        var payload = byProfile[profile]?[ref] ?? content[ref] ?? Data()
         if case .corrupt = fault, !payload.isEmpty {
             payload[payload.count / 2] ^= 0xFF
         }

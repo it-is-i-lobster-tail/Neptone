@@ -252,7 +252,7 @@ struct AppDependencies: Sendable {
                     let outcome = try await transport.renewIfDue(force: force)
                     Self.transportLog.info("renewal: \(String(describing: outcome), privacy: .public)")
                 } catch {
-                    Self.transportLog.error("renewal failed: \(String(describing: error), privacy: .public)")
+                    Self.transportLog.error("renewal failed: \(String(describing: error), privacy: .private)")
                 }
                 force = false
             }
