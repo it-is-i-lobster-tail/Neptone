@@ -9,6 +9,11 @@ on:
     - cron: "43 6 * * *"
   workflow_dispatch:
     inputs:
+      storage:
+        description: Storage for the live simulator journeys
+        type: choice
+        options: [sqlite, postgresql]
+        default: sqlite
       only:
         description: Scenario classes to run (comma-separated, empty for all)
         required: false
@@ -45,6 +50,7 @@ jobs:
 
       - name: Run the suite
         env:
+          E2E_STORAGE: ${{ inputs.storage || 'sqlite' }}
           ONLY: ${{ inputs.only }}
           E2E_RUN: ci${{ github.run_number }}
         run: |

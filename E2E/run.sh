@@ -32,7 +32,12 @@ out="$here/results/$run_id"
 export E2E_STACK_ID
 E2E_STACK_ID=$(openssl rand -hex 8)
 [[ -z ${E2E_IMAGE_SUFFIX:-} || $E2E_IMAGE_SUFFIX =~ ^[a-z0-9]+$ ]] || exit 2
-api_image="neptone-api:iose2e${E2E_IMAGE_SUFFIX:-}"
+export E2E_STORAGE=${E2E_STORAGE:-sqlite}
+case "$E2E_STORAGE" in
+  sqlite) api_image="neptone-api:iose2e${E2E_IMAGE_SUFFIX:-}" ;;
+  postgresql) api_image="neptone-api-postgres:iose2e${E2E_IMAGE_SUFFIX:-}" ;;
+  *) echo "E2E_STORAGE must be sqlite or postgresql" >&2; exit 2 ;;
+esac
 control_port=58446 relay_port=58447
 dev_out="$here/.build/neptoned/deploy/compose/.dev"
 classes=(E01_SignInAndLibrary E02_Music E03_Audiobook E04_Podcast E05_TwoDevices E06_Downloads
@@ -61,6 +66,7 @@ mkdir -p "$out"
 log() { printf '\n== %s  %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$out/run.log"; }
 control_pid=""
 started_stack=0
+# shellcheck disable=SC2329 # EXIT handler
 cleanup() {
   status=$?
   log "collect server logs"
@@ -74,10 +80,10 @@ cleanup() {
     log "stack down"
     if (( started_stack )); then "$here/stack.sh" clean >/dev/null 2>&1 || echo "Cleanup failed for neptone-iose2e-$E2E_STACK_ID" >&2; fi
   else
-    echo "KEEP=1: stack and control (pid $control_pid) left running. Use E2E_STACK_ID=$E2E_STACK_ID E2E/stack.sh clean"
+    echo "KEEP=1: stack and control (pid $control_pid) left running. Use E2E_STORAGE=$E2E_STORAGE E2E_STACK_ID=$E2E_STACK_ID E2E/stack.sh clean"
   fi
   echo "results: $out"
-  exit $status
+  exit "$status"
 }
 trap cleanup EXIT
 
@@ -88,6 +94,7 @@ if [[ -n $(git -C "$root" status --porcelain --untracked-files=normal) ]]; then
   app_revision="$app_revision-dirty"
 fi
 printf 'app=%s\nbackend_checkout=%s\n' "$app_revision" "$(cat "$here/.build/neptoned.rev")" >"$out/revisions.txt"
+printf 'storage=%s\n' "$E2E_STORAGE" >>"$out/revisions.txt"
 if [[ ${SKIP_IMAGES:-0} == 1 ]] && docker image inspect "$api_image" >/dev/null 2>&1; then
   echo "reusing neptone-*:iose2e images"
   echo "image_source=reused-unverified" >>"$out/revisions.txt"

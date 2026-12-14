@@ -30,8 +30,52 @@ export FIXTURE_SET=${FIXTURE_SET:-real}
 fixture_cache="${FIXTURE_CACHE:-$HOME/repos/NeptoneD/.worktrees/fixtures-ci/fixtures/cache}"
 if [[ $FIXTURE_SET == real ]]; then
   export NEPTONE_MEDIA_ROOT="$fixture_cache/real/libraries" NEPTONE_PODCAST_BUNDLES="$fixture_cache/real/podcasts/bundles"
+else
+  export NEPTONE_MEDIA_ROOT="$copy/fixtures/cache/synthetic/libraries" NEPTONE_PODCAST_BUNDLES="$copy/fixtures/cache/synthetic/podcasts/bundles"
 fi
-compose() { docker compose --project-name "$NEPTONE_COMPOSE_PROJECT" -f "$copy/deploy/compose/compose.yaml" "$@"; }
+compose_files=(-f "$copy/deploy/compose/compose.yaml")
+case ${E2E_STORAGE:-sqlite} in
+  sqlite) ;;
+  postgresql)
+    export NEPTONE_COMPOSE_EXTRA=e2e-postgresql.compose.yaml
+    compose_files+=(-f "$copy/deploy/compose/$NEPTONE_COMPOSE_EXTRA")
+    export NEPTONE_CONFIG_OVERLAY="$build/pg-config.json"
+    ;;
+  *) echo "E2E_STORAGE must be sqlite or postgresql" >&2; exit 2 ;;
+esac
+compose() { docker compose --project-name "$NEPTONE_COMPOSE_PROJECT" "${compose_files[@]}" "$@"; }
+
+# The disposable server and private database network are shared with the
+# NeptoneD system-test design. Only the reviewer identity leaves pgfixture.
+start_database() {
+  compose up -d --wait --wait-timeout 90 pgfixture
+  compose exec -T pgfixture tar -C /tmp/fixture -cf - ca.crt reviewer.crt reviewer.key |
+    compose run --rm -T --no-deps --user 0 --entrypoint bash pgfixture -ec '
+      tar --no-same-owner -C /client -xf -
+      chmod 0400 /client/*
+      chown 65532:65532 /client/*
+    '
+  python3 -I - "$NEPTONE_CONFIG_OVERLAY" <<'PY'
+import json, sys
+storage = dict(engine="postgresql", host="pgfixture", port=5432,
+               database="neptone", user="reviewer", root_ca="/db-certs/ca.crt",
+               certificate="/db-certs/reviewer.crt", key="/db-certs/reviewer.key")
+with open(sys.argv[1], "w") as f:
+    json.dump({section: {"storage": storage} for section in ("init", "api")}, f)
+PY
+}
+
+check_database() {
+  # Require live application sessions, including the long-lived writer.
+  # A healthy but unused PostgreSQL fixture cannot satisfy this check.
+  local verified
+  verified=$(compose exec -T pgfixture psql -XAt -v ON_ERROR_STOP=1 -h /tmp/fixture -U postgres postgres -c "
+    SELECT count(*) > 0 AND bool_and(s.ssl AND s.version = 'TLSv1.3' AND s.client_dn IS NOT NULL)
+    FROM pg_stat_activity a JOIN pg_stat_ssl s USING (pid)
+    WHERE a.datname = 'neptone' AND a.usename = 'reviewer'")
+  [[ $verified == t ]] || { echo "Missing authenticated TLS 1.3 database sessions" >&2; exit 1; }
+  echo "PostgreSQL application sessions verified over mutual TLS 1.3"
+}
 
 sync_copy() {
   mkdir -p "$build"
@@ -67,6 +111,11 @@ case "${1:-}" in
   images)
     [[ -d $copy ]] || sync_copy
     (cd "$copy" && NEPTONE_SOURCE_REVISION="$(cat "$build/neptoned.rev")" NEPTONE_E2E_NO_CONSOLE=1 GO_IMAGE=$(sed -n 's/^GO_IMAGE ?= //p' Makefile) scripts/build-images.sh stack)
+    if [[ ${E2E_STORAGE:-sqlite} == postgresql ]]; then
+      (cd "$copy" && docker build --build-arg FFMPEG_IMAGE="neptone-ffmpeg:$NEPTONE_IMAGE_TAG" \
+        --build-arg NEPTONE_REVISION="$(cat "$build/neptoned.rev")" --target api \
+        -f deploy/images/Dockerfile.postgres18 -t "neptone-api-postgres:$NEPTONE_IMAGE_TAG" .)
+    fi
     (cd "$copy" && make go-cache-volume)
     ;;
   up)
@@ -74,7 +123,9 @@ case "${1:-}" in
     if [[ $FIXTURE_SET == synthetic && ! -f $copy/fixtures/cache/synthetic/libraries/music-main/.neptone-library ]]; then
       (cd "$copy" && make fixtures-synthetic)
     fi
+    if [[ ${E2E_STORAGE:-sqlite} == postgresql ]]; then start_database; fi
     NEPTONE_SOURCE_REVISION="$(cat "$build/neptoned.rev")" NEPTONE_E2E_NO_CONSOLE=1 "$copy/scripts/dev-stack.sh" up
+    if [[ ${E2E_STORAGE:-sqlite} == postgresql ]]; then check_database; fi
     ;;
   enroll-code) "$copy/scripts/dev-stack.sh" enroll-code "$2" "$3" ;;
   down) "$copy/scripts/dev-stack.sh" down ;;
