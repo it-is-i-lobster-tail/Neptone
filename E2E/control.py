@@ -21,6 +21,7 @@ import re
 import os
 import pathlib
 import shutil
+import signal
 import ssl
 import subprocess
 import sys
@@ -379,17 +380,19 @@ def main():
     args = ap.parse_args()
     log_dir = pathlib.Path(args.log_dir)
     log_dir.mkdir(parents=True, exist_ok=True)
-    workdir = pathlib.Path(tempfile.mkdtemp(prefix="control-", dir=str(HERE / ".build")))
-    relay = Relay(args.relay_port, args.api_port, log_dir / "tls-evidence.jsonl")
-    threading.Thread(target=relay.run, daemon=True).start()
-    weak = WeakServer(workdir)
-    control = Control(args, relay, weak, workdir)
-    server = ThreadingHTTPServer(("127.0.0.1", args.control_port), make_handler(control))
-    print("control: http://127.0.0.1:%d relay :%d -> :%d weak :%d" % (args.control_port, args.relay_port, args.api_port, weak.port), flush=True)
-    try:
-        server.serve_forever()
-    finally:
-        shutil.rmtree(workdir, ignore_errors=True)
+    # run.sh stops us with SIGTERM. Unwind the context so the probe device
+    # and temporary TLS private keys are deleted on shutdown and startup failure.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    with tempfile.TemporaryDirectory(prefix="control-", dir=HERE / ".build") as temp:
+        workdir = pathlib.Path(temp)
+        relay = Relay(args.relay_port, args.api_port, log_dir / "tls-evidence.jsonl")
+        threading.Thread(target=relay.run, daemon=True).start()
+        weak = WeakServer(workdir)
+        control = Control(args, relay, weak, workdir)
+        server = ThreadingHTTPServer(("127.0.0.1", args.control_port), make_handler(control))
+        print("control: http://127.0.0.1:%d relay :%d -> :%d weak :%d" % (args.control_port, args.relay_port, args.api_port, weak.port), flush=True)
+        with server:
+            server.serve_forever()
 
 
 if __name__ == "__main__":

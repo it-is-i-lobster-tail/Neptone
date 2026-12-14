@@ -67,7 +67,10 @@ cleanup() {
   if (( started_stack )); then "$here/stack.sh" logs "$out/server" >/dev/null 2>&1 || true; fi
   cp "$here/.build/control-$run_id/tls-evidence.jsonl" "$out/" 2>/dev/null || true
   if [[ ${KEEP:-0} != 1 ]]; then
-    [[ -n $control_pid ]] && kill "$control_pid" 2>/dev/null || true
+    if [[ -n $control_pid ]]; then
+      kill "$control_pid" 2>/dev/null || true
+      wait "$control_pid" 2>/dev/null || true
+    fi
     log "stack down"
     if (( started_stack )); then "$here/stack.sh" clean >/dev/null 2>&1 || echo "Cleanup failed for neptone-iose2e-$E2E_STACK_ID" >&2; fi
   else
