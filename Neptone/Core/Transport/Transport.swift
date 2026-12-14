@@ -47,11 +47,6 @@ actor Transport {
         var headers: [String: String]
         var body: Data
 
-        /// The authenticated server's clock for this response: its HTTP `Date`, which the engine
-        /// passes through as `X-Neptone-Server-Date` (a header the loopback proxy never makes
-        /// up). Nil if the server sent none.
-        var serverTime: Date? { header("X-Neptone-Server-Date").flatMap(Transport.parseHTTPDate) }
-
         func header(_ name: String) -> String? {
             headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value
         }
@@ -297,15 +292,6 @@ actor Transport {
             throw TransportError.invalidResponse("/v1/me: \(error)")
         }
         return me
-    }
-
-    /// RFC 9110 IMF-fixdate, e.g. `Sun, 13 Dec 2026 09:00:00 GMT`.
-    nonisolated static func parseHTTPDate(_ text: String) -> Date? {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "GMT")
-        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
-        return formatter.date(from: text)
     }
 
     /// The server refuses an expired leaf in the handshake, so the app checks its own copy of

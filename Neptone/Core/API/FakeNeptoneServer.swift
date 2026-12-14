@@ -599,8 +599,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         fields[HTTPField.Name("X-Request-ID")!] = nextID()
         return AuthenticatedHTTPResponse(
             response: HTTPResponse(status: .init(code: status), headerFields: fields),
-            body: body.isEmpty ? nil : HTTPBody(body),
-            serverDate: now
+            body: body.isEmpty ? nil : HTTPBody(body)
         )
     }
 

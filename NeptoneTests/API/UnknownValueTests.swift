@@ -14,26 +14,6 @@ struct UnknownValueTests {
         return try decoder.decode(T.self, from: FixtureHTTP.data(file))
     }
 
-    /// Downloads have no offline limit: `offline_policy` and `offline_until` are never read, and
-    /// a NeptoneD that still sends them or has stopped sending them both decode.
-    @Test func offlineLimitFieldsAreOptional() throws {
-        func stripped(_ file: String, _ key: String) throws -> Data {
-            var object = try #require(try JSONSerialization.jsonObject(with: FixtureHTTP.data(file)) as? [String: Any])
-            #expect(object[key] != nil, "\(file) still carries \(key)")
-            object[key] = nil
-            return try JSONSerialization.data(withJSONObject: object)
-        }
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        _ = try decode(Schemas.Me.self, "me.json")
-        let me = try decoder.decode(Schemas.Me.self, from: try stripped("me.json", "offline_policy"))
-        #expect(me.offlinePolicy == nil)
-        _ = try decode(Schemas.Download.self, "download-ready.json")
-        _ = try decoder.decode(Schemas.Download.self, from: try stripped("download-ready.json", "offline_until"))
-        let account = AccountAPI.account(try decoder.decode(Schemas.Me.self, from: try stripped("me.json", "offline_policy")))
-        #expect(!account.grants.isEmpty)
-    }
-
     @Test func everyConsumedSchemaDecodesWithUnknownValues() throws {
         let me = try decode(Schemas.Me.self, "unknown-me.json")
         #expect(me.role.rawValue == Self.future)

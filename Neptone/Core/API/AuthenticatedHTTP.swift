@@ -17,7 +17,6 @@ import OpenAPIRuntime
 /// * Return **every** HTTP response the server sent, including 3xx/4xx/5xx, unchanged. The API
 ///   layer reads `Problem` bodies and branches on their `code`.
 /// * Throw `AuthenticatedHTTPError` only when no HTTP response came from the server.
-/// * Set `serverDate` from the server's own HTTP `Date` (never a locally made-up value).
 protocol AuthenticatedHTTP: Sendable {
     func send(_ request: HTTPRequest, body: HTTPBody?) async throws -> AuthenticatedHTTPResponse
 }
@@ -25,13 +24,10 @@ protocol AuthenticatedHTTP: Sendable {
 struct AuthenticatedHTTPResponse: Sendable {
     var response: HTTPResponse
     var body: HTTPBody?
-    /// The authenticated server's clock for this response (its HTTP `Date`), or nil.
-    var serverDate: Date?
 
-    init(response: HTTPResponse, body: HTTPBody? = nil, serverDate: Date? = nil) {
+    init(response: HTTPResponse, body: HTTPBody? = nil) {
         self.response = response
         self.body = body
-        self.serverDate = serverDate
     }
 }
 

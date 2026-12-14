@@ -1,7 +1,6 @@
 import Foundation
 
-/// `GET /v1/me`: grants, features and certificate dates. Its `offline_policy` is not read:
-/// downloads have no offline time limit.
+/// `GET /v1/me`: grants, features and certificate dates.
 struct AccountAPI: Sendable {
     let api: NeptoneAPI
 
