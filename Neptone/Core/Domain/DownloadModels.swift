@@ -208,9 +208,9 @@ struct DownloadRecord: Identifiable, Hashable, Sendable, Codable {
 struct DownloadSettings: Hashable, Sendable, Codable {
     /// nil means no cap beyond the device's free space.
     var storageCapBytes: Int64? = 10 * 1_024 * 1_024 * 1_024
-    var musicProfile: AudioQuality = .high
+    var musicProfile: AudioQuality = .standard
     var podcastProfile: AudioQuality = .standard
-    var audiobookProfile: AudioQuality = .standard
+    var audiobookProfile: AudioQuality = .high
     /// Off (the default): that kind downloads on Wi-Fi only and waits for Wi-Fi on cellular.
     var musicOverCellular = false
     var podcastsOverCellular = false

@@ -7,6 +7,17 @@ import Testing
 @Suite("Settings")
 @MainActor
 struct SettingsCompletenessTests {
+    @Test func newDownloadDefaultsPreserveSavedChoices() throws {
+        let defaults = DownloadSettings()
+        #expect(defaults.profile(for: .music, onCellular: false) == AudioProfile("160"))
+        #expect(defaults.profile(for: .audiobooks, onCellular: false) == AudioProfile("64"))
+        #expect(defaults.profile(for: .podcasts, onCellular: false) == AudioProfile("32"))
+        let saved = Data(#"{"musicProfile":"high","audiobookProfile":"standard"}"#.utf8)
+        let restored = try JSONDecoder().decode(DownloadSettings.self, from: saved)
+        #expect(restored.musicProfile == .high)
+        #expect(restored.audiobookProfile == .standard)
+    }
+
     @Test func olderSavedStreamingQualityAppliesToEveryKind() throws {
         let legacy = Data(#"{"wifi":"high","cellular":"low"}"#.utf8)
         let quality = try JSONDecoder().decode(PlaybackQuality.self, from: legacy)
