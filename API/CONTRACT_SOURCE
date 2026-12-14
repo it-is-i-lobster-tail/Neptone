@@ -1,4 +1,4 @@
 repository: NeptoneD
-commit: a4e629357ddbb669b338a6100864916797fa7ca0
-branch: claude/admin-pages-no-offline-limit
-sha256: c8f09f2a3717a434974987e999f0160d2f7a4b115aa472ad2b3c9cfd9b68b17a
+commit: 4942dfc6c53e9687a58bb185701f3a10cba917e2
+branch: codex/production-readiness
+sha256: 299e6ef8d48eb6974ba6b418cecffdda3b002b7c903c50345b65b6cc7189ee4b
