@@ -56,12 +56,11 @@ type stats struct {
 
 type proxy struct {
 	token  string
-	cfg    *tls.Config
 	dialTo string
 	signer *swiftSigner
 	ln     net.Listener
 	srv    *http.Server
-	tr     *http.Transport
+	tr     moduleTransports
 	rp     *httputil.ReverseProxy
 	st     stats
 }
@@ -76,7 +75,7 @@ type kindError struct {
 func (e *kindError) Error() string { return e.err.Error() }
 func (e *kindError) Unwrap() error { return e.err }
 
-func (p *proxy) dialTLS(ctx context.Context, network, addr string) (net.Conn, error) {
+func (p *proxy) dialTLS(ctx context.Context, network, addr string, cfg *tls.Config) (net.Conn, error) {
 	if p.dialTo != "" {
 		addr = p.dialTo
 	}
@@ -86,7 +85,7 @@ func (p *proxy) dialTLS(ctx context.Context, network, addr string) (net.Conn, er
 		return nil, &kindError{"network", err}
 	}
 	start := time.Now()
-	tc := tls.Client(raw, p.cfg)
+	tc := tls.Client(raw, cfg)
 	err = tc.HandshakeContext(ctx)
 	ms := float64(time.Since(start).Microseconds()) / 1000
 	p.st.mu.Lock()
@@ -220,15 +219,25 @@ func startWith(sc startConfig, signer *swiftSigner, now time.Time) (*proxy, *sta
 	} else if !tokenPattern.MatchString(token) {
 		return nil, nil, fail("invalid_input", "token must be 64 lowercase hex characters")
 	}
-	p := &proxy{token: token, cfg: cfg, dialTo: sc.Connect, signer: signer}
-	p.tr = &http.Transport{
-		DialTLSContext:        p.dialTLS,
-		ForceAttemptHTTP2:     false,
-		MaxIdleConnsPerHost:   6,
-		IdleConnTimeout:       60 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
-		DisableCompression:    true,
-		Proxy:                 nil,
+	p := &proxy{token: token, tr: make(moduleTransports), dialTo: sc.Connect, signer: signer}
+	for _, hint := range []string{coreHint, audiobooksHint, musicHint, podcastsHint} {
+		client := cfg.Clone()
+		if hint != coreHint {
+			// The first offer is a routing hint. Even legacy single-server
+			// deployments can still negotiate the actual protocol, HTTP/1.1.
+			client.NextProtos = append([]string{hint}, cfg.NextProtos...)
+		}
+		p.tr[hint] = &http.Transport{
+			DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return p.dialTLS(ctx, network, addr, client)
+			},
+			ForceAttemptHTTP2:     false,
+			MaxIdleConnsPerHost:   6,
+			IdleConnTimeout:       60 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+			DisableCompression:    true,
+			Proxy:                 nil,
+		}
 	}
 	up := &url.URL{Scheme: "https", Host: sc.APIAddress}
 	p.rp = &httputil.ReverseProxy{

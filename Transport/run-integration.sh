@@ -55,6 +55,9 @@ done
 go build -C "$here/go" -o "$d/bin/testbed" ./cmd/neptone-testbed
 pki="$d/bin/pki"
 
+log "verify media routing between the iOS transport and this NeptoneD edge"
+NEPTONE_TEST_EDGE_BINARY="$d/bin/api" go test -C "$here/go" -count=1 -run '^TestNeptoneDEdge$' ./mobile/neptonetls
+
 log "three roots, issuing intermediate, server certificate for localhost"
 "$pki" ca -role server -dir "$d/server-ca" >/dev/null
 "$pki" ca -role listener -dir "$d/listener-ca" >/dev/null
