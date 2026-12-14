@@ -102,7 +102,6 @@ struct SettingsCompletenessTests {
             stored = settings
             writes += 1
         }
-        func offlineAvailability() -> OfflineAvailability { .available(daysRemaining: 30) }
         func removeAll() {}
     }
 

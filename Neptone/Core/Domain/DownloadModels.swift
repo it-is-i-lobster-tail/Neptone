@@ -318,13 +318,6 @@ struct DownloadSettings: Hashable, Sendable, Codable {
     ]
 }
 
-/// Whether downloaded media may be played right now under the 30-day offline rule.
-enum OfflineAvailability: Hashable, Sendable {
-    case available(daysRemaining: Int)
-    /// More than 30 days since the last successful server check.
-    case lockedUntilReconnect
-}
-
 /// Streaming quality, separate from downloads: a Wi-Fi and a cellular choice per kind, and
 /// whether to stream on cellular at all.
 struct PlaybackQuality: Hashable, Sendable, Codable {

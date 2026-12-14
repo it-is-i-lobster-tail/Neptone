@@ -26,7 +26,7 @@ struct SyncIssuesTests {
 
     @Test(arguments: [
         (FakeScenario.revoked, "revoked"), (.disabled, "disabled"), (.reenroll, "reenroll"),
-        (.unreachable, "unreachable"), (.offlineApproaching, "offlineApproaching"), (.offlineExpired, "offlineExpired"),
+        (.unreachable, "unreachable"), (.unreachableForAYear, "unreachable"),
         (.progressConflict, "conflicts"), (.playlistConflict, "conflicts"), (.failedChange, "failed"),
     ])
     func eachScenarioHasItsStatus(_ scenario: FakeScenario, _ name: String) async throws {
@@ -41,9 +41,14 @@ struct SyncIssuesTests {
         #expect(model.issues.reachability?.lastSuccess != nil)
     }
 
-    @Test func offlineApproachingCountsDownTheThirtyDays() async throws {
-        let (_, model) = try await start(.offlineApproaching)
-        #expect(model.health == .offlineApproaching(days: 4))
+    @Test func aYearWithoutTheServerIsOnlyUnreachable() async throws {
+        let (_, model) = try await start(.unreachableForAYear)
+        guard case .unreachable(let lastSuccess?) = model.health else {
+            Issue.record("expected unreachable, got \(model.health)")
+            return
+        }
+        #expect(lastSuccess < Date().addingTimeInterval(-365 * 86_400))
+        #expect(model.health.message.contains("Downloads keep playing"))
     }
 
     @Test func keepMineReplaysTheEditOnTheServersVersion() async throws {

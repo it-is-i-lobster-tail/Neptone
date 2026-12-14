@@ -82,7 +82,7 @@ paths:
     get:
       operationId: getMe
       tags: [account]
-      summary: Describe the calling account, device, grants, certificate, limits and offline policy
+      summary: Describe the calling account, device, grants, certificate, and limits
       description: |
         Served to listener and operator principals. `certificate` describes the
         certificate presented on this connection; `renew_after` is half-way
@@ -344,9 +344,10 @@ paths:
         recorded with the same `play_id` and identical content is counted in
         `duplicates` and never applied twice; the same `play_id` with different
         content is listed in `rejected` with `idempotency_key_reused`. Offline
-        clients replay their whole backlog safely. Plays older than
-        `offline_policy.max_offline_days` + 1 day are rejected with
-        `play_too_old`.
+        clients replay their whole backlog safely, however old: there is no
+        age limit, because a device may stay offline indefinitely. A play
+        that starts more than an hour in the future is rejected with
+        `invalid_request`.
       x-neptone-status: implemented
       parameters:
         - {$ref: '#/components/parameters/IdempotencyKey'}
@@ -2153,6 +2154,53 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenOperator'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /admin/security:
+    get:
+      operationId: getAdminSecurity
+      tags: [admin]
+      summary: Certificate, device credential, enrollment and security-event overview
+      description: |
+        Read-only. Public certificate details only (subject, issuer,
+        algorithms, validity, SHA-256 of the DER): never keys, CSRs, codes,
+        fingerprints of pending keys or other secrets. `events` are the 50
+        newest security-relevant audit entries of the last 90 days:
+        revocations, enrollments, renewals and their refusals, locked
+        enrollments, disabled accounts, restores and refused self-lockout or
+        last-operator changes (`refused-self-lockout`, `refused-last-operator`).
+        Takes no query parameters.
+      x-neptone-status: implemented
+      responses:
+        '200':
+          description: Security overview
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminSecurity'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/DeviceRequired'}
+        '403': {$ref: '#/components/responses/ForbiddenOperator'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /admin/system:
+    get:
+      operationId: getAdminSystem
+      tags: [admin]
+      summary: Version, runtime, database, cache, library, backup and configuration summary
+      description: |
+        Read-only. The configuration summary lists addresses, directories,
+        limits and counts only; it never includes key material, codes or
+        other secrets. Takes no query parameters.
+      x-neptone-status: implemented
+      responses:
+        '200':
+          description: System overview
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AdminSystem'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/DeviceRequired'}
+        '403': {$ref: '#/components/responses/ForbiddenOperator'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /admin/scans:
     get:
       operationId: listScans
@@ -3474,7 +3522,6 @@ components:
         - playlist_item_limit
         - playlist_order_mismatch
         - playlist_entry_missing
-        - play_too_old
         - download_limit
         - download_not_ready
         - digest_mismatch
@@ -3512,7 +3559,7 @@ components:
         audit_id: {$ref: '#/components/schemas/OpaqueId'}
     Me:
       type: object
-      required: [account, device, role, grants, certificate, limits, features, offline_policy, transcoding]
+      required: [account, device, role, grants, certificate, limits, features, transcoding]
       properties:
         account: {$ref: '#/components/schemas/MeAccount'}
         device: {$ref: '#/components/schemas/MeDevice'}
@@ -3524,7 +3571,6 @@ components:
           type: array
           description: 'Enabled modules (`audiobook`, `podcast`, `music`, `downloads`, `enrollment`) plus `certificate_renewal`, `transcoding` and `live_transcoding`; ignore unknown values'
           items: {type: string}
-        offline_policy: {$ref: '#/components/schemas/OfflinePolicy'}
         transcoding: {$ref: '#/components/schemas/MeTranscoding'}
     MeTranscoding:
       type: object
@@ -3590,16 +3636,6 @@ components:
         library_id: {$ref: '#/components/schemas/LibraryId'}
         name: {type: string, maxLength: 200}
         media: {type: array, uniqueItems: true, items: {$ref: '#/components/schemas/MediaKind'}}
-    OfflinePolicy:
-      type: object
-      description: |
-        Downloaded media may be played offline for at most `max_offline_days`
-        after the device's last successful authenticated request to the main
-        listener. After that the client must keep downloads locked until it
-        reconnects and re-checks grants (`GET /me` or `GET /sync`).
-      required: [max_offline_days]
-      properties:
-        max_offline_days: {type: integer, minimum: 1, example: 30}
     Home:
       type: object
       required: [recently_added, recently_played, continue_listening]
@@ -3878,7 +3914,7 @@ components:
       required: [play_id, code]
       properties:
         play_id: {$ref: '#/components/schemas/Uuid'}
-        code: {type: string, description: '`not_found`, `idempotency_key_reused`, `play_too_old` or `invalid_request`'}
+        code: {type: string, description: '`not_found`, `idempotency_key_reused` or `invalid_request`'}
     # ------------------------------------------------------- representations
     Representation:
       type: object
@@ -4492,7 +4528,7 @@ components:
         downloads: {type: array, items: {$ref: '#/components/schemas/Download'}}
     DownloadSummary:
       type: object
-      required: [id, device_id, kind, item_id, profile, state, revision, files_total, files_ready, estimated_bytes, bytes, failure_code, created_at, updated_at, offline_until]
+      required: [id, device_id, kind, item_id, profile, state, revision, files_total, files_ready, estimated_bytes, bytes, failure_code, created_at, updated_at]
       properties:
         id: {$ref: '#/components/schemas/OpaqueId'}
         device_id: {$ref: '#/components/schemas/OpaqueId'}
@@ -4508,10 +4544,9 @@ components:
         failure_code: {type: string, nullable: true, enum: [encode_failed, output_verification_failed, timeout, cancelled, cache_full, disk_full, transcode_queue_full, transcode_stopping, profile_unavailable, item_removed, access_revoked, media_revision_changed, representation_changed, episode_audio_unavailable], description: 'Why a file is `failed` (`encode_failed`: the encoder refused or failed on the source; `output_verification_failed`: the output did not match the source, e.g. a truncated or corrupt source; `timeout`; `cancelled`; `cache_full`; `disk_full`; `transcode_queue_full`; `transcode_stopping`; `profile_unavailable`) or `stale` (`item_removed`: the library no longer offers the item; `access_revoked`; `media_revision_changed`; `representation_changed`; `episode_audio_unavailable`); for a download, the first such file. A closed set; see docs/transcoding.md.'}
         created_at: {$ref: '#/components/schemas/Timestamp'}
         updated_at: {$ref: '#/components/schemas/Timestamp'}
-        offline_until: {type: string, format: date-time, nullable: true, description: Last moment this device may play the files offline (rolls forward on each successful contact)}
     Download:
       type: object
-      required: [id, device_id, kind, item_id, profile, state, revision, files_total, files_ready, estimated_bytes, bytes, failure_code, created_at, updated_at, offline_until, files]
+      required: [id, device_id, kind, item_id, profile, state, revision, files_total, files_ready, estimated_bytes, bytes, failure_code, created_at, updated_at, files]
       properties:
         id: {$ref: '#/components/schemas/OpaqueId'}
         device_id: {$ref: '#/components/schemas/OpaqueId'}
@@ -4527,7 +4562,6 @@ components:
         failure_code: {type: string, nullable: true, enum: [encode_failed, output_verification_failed, timeout, cancelled, cache_full, disk_full, transcode_queue_full, transcode_stopping, profile_unavailable, item_removed, access_revoked, media_revision_changed, representation_changed, episode_audio_unavailable], description: 'Why a file is `failed` (`encode_failed`: the encoder refused or failed on the source; `output_verification_failed`: the output did not match the source, e.g. a truncated or corrupt source; `timeout`; `cancelled`; `cache_full`; `disk_full`; `transcode_queue_full`; `transcode_stopping`; `profile_unavailable`) or `stale` (`item_removed`: the library no longer offers the item; `access_revoked`; `media_revision_changed`; `representation_changed`; `episode_audio_unavailable`); for a download, the first such file. A closed set; see docs/transcoding.md.'}
         created_at: {$ref: '#/components/schemas/Timestamp'}
         updated_at: {$ref: '#/components/schemas/Timestamp'}
-        offline_until: {type: string, format: date-time, nullable: true}
         files: {type: array, items: {$ref: '#/components/schemas/DownloadFile'}}
     DownloadFile:
       type: object
@@ -4626,6 +4660,212 @@ components:
         progress_conflicts: {type: integer, format: int64, minimum: 0}
         stream_write_failures: {type: integer, format: int64, minimum: 0}
         active_streams: {type: integer, minimum: 0}
+    AdminSecurity:
+      type: object
+      additionalProperties: false
+      required: [generated_at, certificates, devices, soonest_expiries, pending_renewals, enrollment, events]
+      properties:
+        generated_at: {type: integer, format: int64, description: Unix seconds}
+        certificates: {type: array, items: {$ref: '#/components/schemas/CertificateSummary'}}
+        devices: {$ref: '#/components/schemas/DeviceCredentialCounts'}
+        soonest_expiries:
+          type: array
+          maxItems: 10
+          description: Active devices with a known certificate expiry, soonest first
+          items: {$ref: '#/components/schemas/DeviceExpiry'}
+        pending_renewals:
+          type: array
+          maxItems: 50
+          description: Renewed certificates issued but not yet used, newest first
+          items: {$ref: '#/components/schemas/PendingRenewal'}
+        enrollment: {$ref: '#/components/schemas/EnrollmentLimits'}
+        events: {type: array, maxItems: 50, items: {$ref: '#/components/schemas/AuditEntry'}}
+    CertificateSummary:
+      type: object
+      additionalProperties: false
+      required: [role, subject, issuer, names, key_algorithm, signature_algorithm, not_before, not_after, sha256]
+      properties:
+        role: {type: string, enum: [server, server_intermediate, server_root, listener_root, operator_root, legacy_root, issuing]}
+        subject: {type: string, description: 'RFC 2253 distinguished name; empty for a leaf identified only by its subject alternative names'}
+        issuer: {type: string}
+        names: {type: array, items: {type: string}, description: Subject alternative names (DNS names and URIs)}
+        key_algorithm: {type: string, example: ML-DSA-65}
+        signature_algorithm: {type: string, example: ML-DSA-65}
+        not_before: {type: integer, format: int64, description: Unix seconds}
+        not_after: {type: integer, format: int64, description: Unix seconds}
+        sha256: {type: string, pattern: '^[0-9a-f]{64}$', description: SHA-256 of the certificate DER}
+    DeviceCredentialCounts:
+      type: object
+      additionalProperties: false
+      required: [active, listener, operator, console, expired, expiring_30d, unknown_expiry, revoked]
+      properties:
+        active: {type: integer, minimum: 0}
+        listener: {type: integer, minimum: 0, description: Active listener devices}
+        operator: {type: integer, minimum: 0, description: Active operator devices other than admin consoles}
+        console: {type: integer, minimum: 0, description: Active admin-console identities}
+        expired: {type: integer, minimum: 0, description: Active devices whose last known certificate has expired}
+        expiring_30d: {type: integer, minimum: 0, description: Active devices whose certificate expires within 30 days}
+        unknown_expiry: {type: integer, minimum: 0, description: Active devices the server never saw a certificate for}
+        revoked: {type: integer, minimum: 0}
+    DeviceExpiry:
+      type: object
+      additionalProperties: false
+      required: [device_id, account_id, uri, role, not_after]
+      properties:
+        device_id: {$ref: '#/components/schemas/OpaqueId'}
+        account_id: {$ref: '#/components/schemas/AccountId'}
+        uri: {$ref: '#/components/schemas/ClientUri'}
+        role: {type: string, enum: [listener, operator]}
+        not_after: {type: integer, format: int64}
+    PendingRenewal:
+      type: object
+      additionalProperties: false
+      required: [device_id, account_id, uri, issued_at, not_after, current_not_after]
+      properties:
+        device_id: {$ref: '#/components/schemas/OpaqueId'}
+        account_id: {$ref: '#/components/schemas/AccountId'}
+        uri: {$ref: '#/components/schemas/ClientUri'}
+        issued_at: {type: integer, format: int64, description: Unix seconds; 0 when unknown}
+        not_after: {type: integer, format: int64, description: Renewed certificate expiry; 0 when unknown}
+        current_not_after: {type: integer, format: int64, nullable: true}
+    EnrollmentLimits:
+      type: object
+      additionalProperties: false
+      required: [enabled, issuing_loaded, code_ttl_seconds, leaf_validity_days, renewal_grace_hours, max_failures, per_ip_per_minute, ip_failure_limit, max_connections, max_new_connections_per_second, per_source_connections, per_source_new_connections_per_second, open_enrollments, locked_enrollments, unknown_code_attempts]
+      properties:
+        enabled: {type: boolean, description: The enrollment listener is configured}
+        issuing_loaded: {type: boolean, description: An online issuing intermediate is loaded}
+        code_ttl_seconds: {type: integer}
+        leaf_validity_days: {type: integer}
+        renewal_grace_hours: {type: integer}
+        max_failures: {type: integer, description: Wrong codes per enrollment before it locks}
+        per_ip_per_minute: {type: integer}
+        ip_failure_limit: {type: integer, description: Failures per source IP per 15 minutes before a block}
+        max_connections: {type: integer}
+        max_new_connections_per_second: {type: integer}
+        per_source_connections: {type: integer}
+        per_source_new_connections_per_second: {type: integer}
+        open_enrollments: {type: integer, minimum: 0}
+        locked_enrollments: {type: integer, minimum: 0}
+        unknown_code_attempts: {type: integer, minimum: 0, description: Redeem attempts with an unknown code since the database was created}
+    AdminSystem:
+      type: object
+      additionalProperties: false
+      required: [generated_at, server, database, transcode, libraries, backup, config]
+      properties:
+        generated_at: {type: integer, format: int64}
+        server:
+          type: object
+          additionalProperties: false
+          required: [version, revision, build_time, modified, go_version, platform, started_at, uptime_seconds]
+          properties:
+            version: {type: string, example: 0.3.0}
+            revision: {type: string, description: 'Source revision; `unknown` when not recorded'}
+            build_time: {type: string, description: VCS commit time when recorded; empty otherwise}
+            modified: {type: boolean, description: Built from a modified working tree}
+            go_version: {type: string, example: go1.27.5}
+            platform: {type: string, example: linux/amd64}
+            started_at: {$ref: '#/components/schemas/Timestamp'}
+            uptime_seconds: {type: integer, format: int64, minimum: 0}
+        database:
+          type: object
+          additionalProperties: false
+          required: [schema, size_bytes, free_bytes, wal_bytes, state_free_bytes, migrations]
+          properties:
+            schema: {type: integer}
+            size_bytes: {type: integer, format: int64, minimum: 0}
+            free_bytes: {type: integer, format: int64, minimum: 0, description: Unused pages inside the database file}
+            wal_bytes: {type: integer, format: int64, minimum: 0}
+            state_free_bytes: {type: integer, format: int64, minimum: 0, description: Free space on the state volume}
+            migrations:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [module, version, name, applied_at]
+                properties:
+                  module: {type: string}
+                  version: {type: integer}
+                  name: {type: string}
+                  applied_at: {$ref: '#/components/schemas/Timestamp'}
+        transcode:
+          type: object
+          nullable: true
+          additionalProperties: false
+          description: Null when the downloads module is not served
+          required: [enabled, available, ffmpeg_version, codec, lossless, workers, live_streams, uncached_original_only, cache_used_bytes, cache_limit_bytes, cache_entries, cache_free_bytes]
+          properties:
+            enabled: {type: boolean, description: A transcode section is configured}
+            available: {type: boolean, description: The encoder is usable (false in original-only mode)}
+            ffmpeg_version: {type: string, description: ffmpeg version line; empty when unavailable}
+            codec: {type: string}
+            lossless: {type: string}
+            workers: {type: integer}
+            live_streams: {type: integer}
+            uncached_original_only: {type: boolean}
+            cache_used_bytes: {type: integer, format: int64, minimum: 0}
+            cache_limit_bytes: {type: integer, format: int64, minimum: 0}
+            cache_entries: {type: integer, format: int64, minimum: 0}
+            cache_free_bytes: {type: integer, format: int64, minimum: 0}
+        libraries:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, kinds, roots, counts]
+            properties:
+              id: {$ref: '#/components/schemas/LibraryId'}
+              kinds: {type: array, items: {type: string, enum: [audiobook, music, podcast]}, description: 'Scanned media kinds, primary first'}
+              roots: {type: array, items: {type: string}, description: 'Scanned root directories, in the order of kinds'}
+              counts:
+                type: array
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [kind, count]
+                  properties:
+                    kind: {type: string, enum: [books, music_tracks, music_albums, podcast_shows, podcast_episodes]}
+                    count: {type: integer, format: int64, minimum: 0}
+        backup:
+          type: object
+          additionalProperties: false
+          required: [last_backup_at, age_seconds, interval_seconds, free_bytes]
+          properties:
+            last_backup_at: {type: string, format: date-time, nullable: true, description: Null before the first backup since start-up discovery}
+            age_seconds: {type: integer, format: int64, nullable: true}
+            interval_seconds: {type: integer}
+            free_bytes: {type: integer, format: int64, minimum: 0}
+        config:
+          type: object
+          additionalProperties: false
+          required: [listen, server_name, state_dir, backup_dir, exchange_dir, scratch_dir, tls_dir, max_connections, max_new_connections_per_second, enrollment, podcasts]
+          properties:
+            listen: {type: string}
+            server_name: {type: string}
+            state_dir: {type: string}
+            backup_dir: {type: string}
+            exchange_dir: {type: string}
+            scratch_dir: {type: string}
+            tls_dir: {type: string, description: Directory only; certificate and key contents are never returned}
+            max_connections: {type: integer}
+            max_new_connections_per_second: {type: integer}
+            enrollment:
+              type: object
+              nullable: true
+              additionalProperties: false
+              required: [listen, enroll_address, api_address]
+              properties:
+                listen: {type: string}
+                enroll_address: {type: string}
+                api_address: {type: string}
+            podcasts:
+              type: object
+              nullable: true
+              additionalProperties: false
+              required: [sources, max_bytes]
+              properties:
+                sources: {type: integer, minimum: 0}
+                max_bytes: {type: integer, format: int64}
     AdminMetrics:
       type: object
       required: [uptime_seconds, routes, counters]

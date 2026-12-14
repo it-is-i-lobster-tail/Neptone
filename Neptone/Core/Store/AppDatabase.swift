@@ -106,7 +106,7 @@ final class AppDatabase: Sendable {
 
     // MARK: Migrations
 
-    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites", "v6-track-ratings"]
+    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites", "v6-track-ratings", "v7-no-offline-limit"]
 
     /// Migrations are append-only. Never edit a shipped migration; add a new one.
     static var migrator: DatabaseMigrator {
@@ -312,6 +312,11 @@ final class AppDatabase: Sendable {
             }
         }
 
+        // Downloads no longer expire offline: forget the clock state the 30-day rule kept.
+        migrator.registerMigration("v7-no-offline-limit") { db in
+            try db.execute(sql: "DELETE FROM keyValue WHERE key = 'offlineClock'")
+        }
+
         return migrator
     }
 
@@ -336,9 +341,6 @@ final class AppDatabase: Sendable {
 extension AppDatabase {
     enum Key: String {
         case syncCursor
-        /// `OfflineClockState` (JSON): server time of the last contact and the clock high-water
-        /// mark used by the 30-day offline rule.
-        case offlineClock
         case account
         /// `disabled` or `reenroll` while the account can't be used; nil when active.
         case accountStatus
@@ -427,7 +429,7 @@ extension AppDatabase {
                           "progress", "favorite", "collectionFavorite", "queueEntry", "recent", "outbox", "bookmark"] {
                 try db.execute(sql: "DELETE FROM \(table)")
             }
-            for key in [Key.syncCursor, .offlineClock, .home, .episodeQueueRevision, .musicQueueRevision, .feedKinds,
+            for key in [Key.syncCursor, .home, .episodeQueueRevision, .musicQueueRevision, .feedKinds,
                         .listOnlyKinds, .snapshotProbe, .episodeQueue, .musicQueue, .episodeInbox,
                         .serverReachability, .autoDownloadCheckpoint] {
                 try Self.setValue(nil, for: key, in: db)

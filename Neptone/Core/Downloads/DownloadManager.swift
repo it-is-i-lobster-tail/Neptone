@@ -13,8 +13,10 @@ import GRDB
 /// * Each kind's "Download over Cellular" choice, the storage cap and the free-space reserve
 ///   hold items in `waitingForWiFi` / `waitingForStorage` until conditions change; on
 ///   cellular only the kinds that are Wi-Fi only wait (and pause if already downloading).
-/// * Files are erased when the device is signed out or revoked, and when the server deletes
-///   or withdraws an item (`purge`).
+/// * A finished download stays playable for as long as it is kept: there is no offline time
+///   limit. Files are erased when the device is signed out, revoked or its account disabled
+///   (seen while the server is reachable), and when the server deletes or withdraws an item
+///   (`purge`).
 actor DownloadManager: DownloadsRepository {
     static let maxConcurrent = 2
     static let maxVerificationAttempts = 3
@@ -28,7 +30,6 @@ actor DownloadManager: DownloadsRepository {
     private let network: any NetworkMonitoring
     private let storage: any StorageInspecting
     private let clock: any WallClock
-    private let monotonic: any MonotonicClock
     private let syncInterval: Int64
     private let broadcaster = Broadcaster<Void>()
 
@@ -44,7 +45,6 @@ actor DownloadManager: DownloadsRepository {
         network: any NetworkMonitoring,
         storage: (any StorageInspecting)? = nil,
         clock: any WallClock = SystemWallClock(),
-        monotonic: any MonotonicClock = SystemMonotonicClock(),
         syncInterval: Int64 = 1_024 * 1_024
     ) {
         self.database = database
@@ -54,7 +54,6 @@ actor DownloadManager: DownloadsRepository {
         self.network = network
         self.storage = storage ?? SystemStorageInspector(directory: directory)
         self.clock = clock
-        self.monotonic = monotonic
         self.syncInterval = syncInterval
     }
 
@@ -251,27 +250,12 @@ actor DownloadManager: DownloadsRepository {
         broadcaster.send()
     }
 
-    func offlineAvailability() -> OfflineAvailability {
-        let state = observeClock()
-        return OfflinePolicy.availability(state: state, wallClock: clock.now(), monotonic: monotonic.reading())
-    }
-
     // MARK: Integration
 
-    /// Called after every successful authenticated exchange with the server, with the server's
-    /// own time for that exchange (HTTP `Date` or a server timestamp): restarts the 30-day
-    /// window and resets the clock high-water mark to the server's time.
-    func noteServerContact(serverTime: Date) {
-        let state = OfflinePolicy.contact(serverTime: serverTime, wallClock: clock.now(), monotonic: monotonic.reading())
-        try? database.setCodable(state, for: .offlineClock)
-        broadcaster.send()
-    }
-
-    /// The encrypted file for a finished download, if the offline rule allows playing it and
-    /// the file can actually be decrypted on this device.
+    /// The encrypted file for a finished download, if it can actually be decrypted on this
+    /// device. No time limit: it plays however long the device has been offline.
     func playableFile(for ref: MediaRef) -> URL? {
-        guard let record = record(ref), record.state == .completed, record.partCount == 0,
-              case .available = offlineAvailability() else { return nil }
+        guard let record = record(ref), record.state == .completed, record.partCount == 0 else { return nil }
         let url = fileURL(record.fileName)
         guard FileManager.default.fileExists(atPath: url.path) else {
             markUnreadable(record)
@@ -333,7 +317,7 @@ actor DownloadManager: DownloadsRepository {
         case .signedIn(let account): enforceGrants(Set(account.grants.map(\.kind)))
         case .signedOut, .revoked: if !allRecords().isEmpty { eraseAll() }
         // Kept: a disabled account may be re-enabled, and re-enrolling the same server keeps
-        // the library. The offline rule locks playback once the server can't be reached.
+        // the library.
         case .disabled, .needsReenrollment: break
         }
     }
@@ -644,17 +628,9 @@ actor DownloadManager: DownloadsRepository {
             try? FileManager.default.removeItem(at: file)
         }
     }
-
-    /// Ratchets the persisted high-water mark with the current clock and returns the state.
-    private func observeClock() -> OfflineClockState? {
-        guard let state = try? database.codable(OfflineClockState.self, for: .offlineClock) else { return nil }
-        let observed = OfflinePolicy.observe(state, wallClock: clock.now())
-        if observed != state { try? database.setCodable(observed, for: .offlineClock) }
-        return observed
-    }
 }
 
-/// Plays downloaded copies when they exist and the offline rule allows it, otherwise streams.
+/// Plays downloaded copies when they exist, otherwise streams.
 struct DownloadAwareSourceResolver: PlayableSourceResolver {
     let downloads: DownloadManager
     let fallback: any PlayableSourceResolver

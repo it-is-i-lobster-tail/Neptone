@@ -97,7 +97,6 @@ actor StoreAccountRepository: AccountRepository {
         account.features = me.features
         account.certificateNotAfter = me.certificateNotAfter
         account.certificateRenewAfter = me.certificateRenewAfter
-        account.maxOfflineDays = me.maxOfflineDays
         account.deviceName = me.deviceName
         account.renewalAvailable = me.renewalAvailable
         account.transcodingProfiles = me.transcodingProfiles

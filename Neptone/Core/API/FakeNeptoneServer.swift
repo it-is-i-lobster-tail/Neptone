@@ -599,8 +599,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         fields[HTTPField.Name("X-Request-ID")!] = nextID()
         return AuthenticatedHTTPResponse(
             response: HTTPResponse(status: .init(code: status), headerFields: fields),
-            body: body.isEmpty ? nil : HTTPBody(body),
-            serverDate: now
+            body: body.isEmpty ? nil : HTTPBody(body)
         )
     }
 
@@ -887,7 +886,6 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             "features": ["audiobook", "podcast", "music"].filter(kinds.contains) + ["enrollment"],
             "grants": grants,
             "limits": ["max_request_body_bytes": 16_384, "requests_per_minute": 600, "streams_per_device": 4],
-            "offline_policy": ["max_offline_days": 30],
             "transcoding": [
                 "lossy_codec": "opus-mp4", "lossless_codec": "flac-mp4", "live_streaming": true,
                 "profiles": ["music": ["original", "flac", "320", "160", "96", "24"], "podcast": ["original", "64", "32", "24"], "audiobook": ["original", "64", "32", "24"]],
@@ -1270,8 +1268,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
                 "id": job.id, "device_id": deviceID, "kind": job.kind, "item_id": job.itemID, "profile": job.profile,
                 "state": download.state.rawValue, "revision": job.revision, "files_total": download.filesTotal,
                 "files_ready": download.filesReady, "estimated_bytes": download.estimatedBytes, "bytes": download.bytes as Any? ?? NSNull(),
-                "failure_code": NSNull(), "created_at": timestamp(job.created), "updated_at": timestamp(),
-                "offline_until": job.confirmed.map { timestamp($0.addingTimeInterval(30 * 86_400)) } as Any? ?? NSNull()
+                "failure_code": NSNull(), "created_at": timestamp(job.created), "updated_at": timestamp()
             ]
         }
         listDownloadCalls += 1
@@ -1309,7 +1306,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             profile: Schemas.Profile(rawValue: job.profile) ?? .original, state: state, revision: job.revision,
             filesTotal: files.count, filesReady: state == .ready ? files.count : 0,
             estimatedBytes: files.reduce(0) { $0 + $1.estimatedBytes }, bytes: state == .ready ? files.reduce(0) { $0 + ($1.bytes ?? 0) } : nil,
-            createdAt: job.created, updatedAt: now, offlineUntil: job.confirmed.map { $0.addingTimeInterval(30 * 86_400) },
+            createdAt: job.created, updatedAt: now,
             files: files
         )
     }

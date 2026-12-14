@@ -1,6 +1,6 @@
 import Foundation
 
-/// `GET /v1/me`: grants, features, certificate dates and the offline policy.
+/// `GET /v1/me`: grants, features and certificate dates.
 struct AccountAPI: Sendable {
     let api: NeptoneAPI
 
@@ -10,13 +10,12 @@ struct AccountAPI: Sendable {
 
     struct Me: Hashable, Sendable {
         var account: ServerAccount
-        var serverTime: Date?
     }
 
     func me() async throws -> Me {
         let (output, capture) = try await api.call { client in try await client.getMe() }
         guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
-        return Me(account: Self.account(try ok.body.json), serverTime: capture.serverDate)
+        return Me(account: Self.account(try ok.body.json))
     }
 
     /// The `ServerAccount` fields `/me` knows; name and address come from enrollment.
@@ -40,7 +39,6 @@ struct AccountAPI: Sendable {
             features: Set(me.features),
             certificateNotAfter: Date(timeIntervalSince1970: TimeInterval(me.certificate.notAfter)),
             certificateRenewAfter: Date(timeIntervalSince1970: TimeInterval(me.certificate.renewAfter)),
-            maxOfflineDays: me.offlinePolicy.maxOfflineDays,
             deviceName: me.device.uri.split(separator: ":").last.map(String.init),
             renewalAvailable: me.certificate.renewalAvailable,
             transcodingProfiles: me.transcoding.map { transcoding in

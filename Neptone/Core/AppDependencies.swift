@@ -163,8 +163,7 @@ struct AppDependencies: Sendable {
     }
 
     /// The sync engine for a connected transport, wired to downloads and the account: deleted
-    /// items lose their downloads, each authenticated server exchange renews the offline window
-    /// (stamped with the server's time), and a revoked device signs out (erasing content and
+    /// items lose their downloads, and a revoked device signs out (erasing content and
     /// downloads).
     func makeSyncEngine(database: AppDatabase, remote: any RemoteAPI) -> SyncEngine {
         let downloads = downloads as? DownloadManager
@@ -173,7 +172,6 @@ struct AppDependencies: Sendable {
             database: database,
             remote: remote,
             onItemsDeleted: { refs in await downloads?.purge(Set(refs)) },
-            onServerContact: { serverTime in await downloads?.noteServerContact(serverTime: serverTime) },
             onRevoked: { await account.markRevoked() },
             onAccountProblem: { error in await ServerSession.route(error, to: account) }
         )
@@ -229,7 +227,7 @@ struct AppDependencies: Sendable {
                 await account.markNeedsReenrollment()
             case .accountDisabled: await account.markDisabled()
             case .renewed: server?.requestRefresh() // new certificate dates for the account
-            case .serverContact, .renewalConflict: break // ServerSession / the account screen
+            case .renewalConflict: break // ServerSession / the account screen
             }
         }
     }

@@ -8,7 +8,7 @@ import OpenAPIRuntime
 /// Every HTTP response the server sent is returned unchanged, 4xx/5xx included, with its body
 /// streamed. Only failures before a server response throw `AuthenticatedHTTPError`: the
 /// engine's 502s (`X-Neptone-Transport-Error`) and the loopback hop. Headers pass through
-/// byte-exact; `serverDate` is the server's own `Date` (`X-Neptone-Server-Date`).
+/// byte-exact.
 extension Transport: AuthenticatedHTTP {
     /// Request bodies up to this size are sent from memory (and can be replayed after a proxy
     /// restart); larger or unknown-length bodies are streamed.
@@ -104,8 +104,7 @@ extension Transport: AuthenticatedHTTP {
         let response = HTTPResponse(status: .init(code: head.statusCode), headerFields: fields)
         let length: HTTPBody.Length = head.expectedContentLength >= 0 ? .known(head.expectedContentLength) : .unknown
         let body = HTTPBody(chunks.map { ArraySlice($0) }, length: length, iterationBehavior: .single)
-        let serverDate = head.value(forHTTPHeaderField: "X-Neptone-Server-Date").flatMap(Transport.parseHTTPDate)
-        return AuthenticatedHTTPResponse(response: response, body: body, serverDate: serverDate)
+        return AuthenticatedHTTPResponse(response: response, body: body)
     }
 
     /// Hop-by-hop and loopback-only headers the API layer must not set.

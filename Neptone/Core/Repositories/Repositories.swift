@@ -124,7 +124,6 @@ protocol DownloadsRepository: Sendable {
     func cancel(_ ref: MediaRef) async
     func settings() async -> DownloadSettings
     func updateSettings(_ settings: DownloadSettings) async
-    func offlineAvailability() async -> OfflineAvailability
     /// Several items at once (an album or playlist).
     func enqueue(_ requests: [DownloadRequest]) async
     /// Erases every download (Settings → Storage → Remove All Downloads).

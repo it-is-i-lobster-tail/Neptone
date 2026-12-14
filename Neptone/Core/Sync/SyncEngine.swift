@@ -30,7 +30,6 @@ actor SyncEngine {
     private let remote: any RemoteAPI
     private let pageSize: Int
     private let onItemsDeleted: @Sendable ([MediaRef]) async -> Void
-    private let onServerContact: @Sendable (_ serverTime: Date) async -> Void
     private let onRevoked: @Sendable () async -> Void
     private let onAccountProblem: @Sendable (RemoteAPIError) async -> Void
 
@@ -39,7 +38,6 @@ actor SyncEngine {
         remote: any RemoteAPI,
         pageSize: Int = 200,
         onItemsDeleted: @escaping @Sendable ([MediaRef]) async -> Void = { _ in },
-        onServerContact: @escaping @Sendable (_ serverTime: Date) async -> Void = { _ in },
         onRevoked: @escaping @Sendable () async -> Void = {},
         onAccountProblem: @escaping @Sendable (RemoteAPIError) async -> Void = { _ in }
     ) {
@@ -48,7 +46,6 @@ actor SyncEngine {
         self.remote = remote
         self.pageSize = pageSize
         self.onItemsDeleted = onItemsDeleted
-        self.onServerContact = onServerContact
         self.onRevoked = onRevoked
     }
 
@@ -70,7 +67,6 @@ actor SyncEngine {
             while true {
                 let page = try await fetch(since: cursor)
                 if resuming, report.pages == 0, page.isFullSnapshot { throw RemoteAPIError.cursorExpired }
-                latestServerTime = Self.later(latestServerTime, page.serverTime)
                 let deleted = try await database.writer.write { db in
                     try Self.apply(page, in: db)
                 }
@@ -92,7 +88,6 @@ actor SyncEngine {
             let after = try await database.writer.read { db in try Self.catalogRefs(in: db) }
             report.deletedItems = baseline.subtracting(after).sorted { $0.description < $1.description }
         }
-        await reportContact()
         if !report.deletedItems.isEmpty {
             await onItemsDeleted(report.deletedItems)
         }
@@ -113,7 +108,6 @@ actor SyncEngine {
             try await handleAccountError(error)
             throw error
         }
-        latestServerTime = Self.later(latestServerTime, snapshot.serverTime)
         // Changes sent while the snapshot was on its way may be missing from it: they count as
         // unsent until the next pull, so a favourite doesn't flicker off and on.
         let sentDuringPull = sentDuringPull
@@ -217,7 +211,6 @@ actor SyncEngine {
         var cursor: String?
         repeat {
             let page = try await fetch(since: cursor)
-            latestServerTime = Self.later(latestServerTime, page.serverTime)
             pages.append(page)
             cursor = page.nextCursor
         } while pages.last?.hasMore == true
@@ -422,7 +415,6 @@ actor SyncEngine {
 
             do {
                 let receipt = try await remote.send(entry.mutation, idempotencyKey: entry.id)
-                latestServerTime = Self.later(latestServerTime, receipt.serverTime)
                 try? await database.writer.write { db in try Self.acknowledge(entry, receipt: receipt, in: db) }
                 if activePulls > 0, let key = entry.coalesceKey { sentDuringPull.insert(key) }
                 report.sent += 1
@@ -470,31 +462,12 @@ actor SyncEngine {
                 return report
             }
         }
-        // Only a successful authenticated exchange counts as contact: an empty outbox (no
-        // request at all) or a run that stopped on an error proves nothing.
-        await reportContact()
         return report
     }
 
-    /// The newest server time seen since the last report.
-    private var latestServerTime: Date?
     /// Account-state pulls in progress, and the coalesce keys of changes sent meanwhile.
     private var activePulls = 0
     private var sentDuringPull = Set<String>()
-
-    private func reportContact() async {
-        guard let serverTime = latestServerTime else { return }
-        latestServerTime = nil
-        await onServerContact(serverTime)
-    }
-
-    private static func later(_ a: Date?, _ b: Date?) -> Date? {
-        switch (a, b) {
-        case let (a?, b?): max(a, b)
-        case let (a?, nil): a
-        case let (nil, b): b
-        }
-    }
 
     private static func acknowledge(_ entry: OutboxEntry, receipt: MutationReceipt, in db: Database) throws {
         try entry.delete(db)
