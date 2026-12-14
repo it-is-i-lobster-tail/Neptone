@@ -6,16 +6,10 @@ enum SyncHealth: Equatable {
     case revoked(server: String)
     case disabled(server: String)
     case needsReenrollment(server: String)
-    /// More than 30 days without reaching the server: downloads are locked.
-    case offlineExpired
-    /// Downloads lock in this many days unless the server is reached.
-    case offlineApproaching(days: Int)
     case unreachable(lastSuccess: Date?)
     case needsChoice(Int)
     case failedChanges(Int)
     case ok
-
-    static let approachingDays = 7
 
     /// Stable names for UI tests (`sync.status.<name>`).
     var name: String {
@@ -24,8 +18,6 @@ enum SyncHealth: Equatable {
         case .revoked: "revoked"
         case .disabled: "disabled"
         case .needsReenrollment: "reenroll"
-        case .offlineExpired: "offlineExpired"
-        case .offlineApproaching: "offlineApproaching"
         case .unreachable: "unreachable"
         case .needsChoice: "conflicts"
         case .failedChanges: "failed"
@@ -39,8 +31,6 @@ enum SyncHealth: Equatable {
         case .revoked: "iphone.slash"
         case .disabled: "person.crop.circle.badge.xmark"
         case .needsReenrollment: "key"
-        case .offlineExpired: "lock"
-        case .offlineApproaching: "clock.badge.exclamationmark"
         case .unreachable: "wifi.slash"
         case .needsChoice: "arrow.triangle.branch"
         case .failedChanges: "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90"
@@ -54,8 +44,6 @@ enum SyncHealth: Equatable {
         case .revoked: "This iPhone was removed"
         case .disabled: "Account turned off"
         case .needsReenrollment: "Sign in again"
-        case .offlineExpired: "Downloads paused"
-        case .offlineApproaching(let days): days == 1 ? "Downloads pause tomorrow" : "Downloads pause in \(days) days"
         case .unreachable: "Can’t reach your server"
         case .needsChoice(let count): count == 1 ? "A change needs your choice" : "\(count) changes need your choice"
         case .failedChanges(let count): count == 1 ? "A change wasn’t saved" : "\(count) changes weren’t saved"
@@ -69,13 +57,11 @@ enum SyncHealth: Equatable {
         case .revoked(let server): "\(server) removed this iPhone, and its downloads were erased. Sign in again with a new code from the server."
         case .disabled(let server): "Your account on \(server) is turned off. Ask the person who runs the server to turn it back on. Your library and downloads stay on this iPhone."
         case .needsReenrollment(let server): "This iPhone’s sign-in to \(server) has expired. Sign in again with a new code from the server. Your downloads stay on this iPhone."
-        case .offlineExpired: "Neptone hasn’t reached your server for 30 days. Connect to it to keep listening to downloads."
-        case .offlineApproaching: "Downloads stay playable for 30 days after Neptone last reaches your server. Connect to it to keep them playing."
         case .unreachable(let lastSuccess):
             if let lastSuccess {
-                "Last synced \(lastSuccess.formatted(.relative(presentation: .named))). Changes are saved on this iPhone and sent when the server is back."
+                "Last synced \(lastSuccess.formatted(.relative(presentation: .named))). Downloads keep playing. Changes are saved on this iPhone and sent when the server is back."
             } else {
-                "Changes are saved on this iPhone and sent when the server is back."
+                "Downloads keep playing. Changes are saved on this iPhone and sent when the server is back."
             }
         case .needsChoice: "This iPhone and another device changed the same thing. Choose which to keep."
         case .failedChanges: "The server refused some changes. Try them again or discard them."
@@ -105,8 +91,6 @@ final class SyncModel {
     private(set) var issues = SyncIssues()
     private(set) var progressConflicts: [ProgressConflict] = []
     private(set) var account: AccountState = .signedOut
-    private(set) var availability: OfflineAvailability?
-    private(set) var hasDownloads = false
     @ObservationIgnored private var dependencies: AppDependencies?
     @ObservationIgnored private var observations: [Task<Void, Never>] = []
 
@@ -139,8 +123,6 @@ final class SyncModel {
         account = await dependencies.account.state()
         issues = (try? await dependencies.syncIssues?.issues()) ?? SyncIssues()
         progressConflicts = (try? await dependencies.listening.progressConflicts()) ?? []
-        availability = await dependencies.downloads.offlineAvailability()
-        hasDownloads = !(await dependencies.downloads.downloads()).isEmpty
     }
 
     var health: SyncHealth {
@@ -150,14 +132,6 @@ final class SyncModel {
         case .disabled(let account): return .disabled(server: account.serverName)
         case .needsReenrollment(let account): return .needsReenrollment(server: account.serverName)
         case .signedIn: break
-        }
-        // The 30-day rule matters once there's something it locks or a sync it counts from.
-        if hasDownloads || issues.reachability?.lastSuccess != nil {
-            switch availability {
-            case .lockedUntilReconnect: return .offlineExpired
-            case .available(let days) where days <= SyncHealth.approachingDays: return .offlineApproaching(days: days)
-            default: break
-            }
         }
         if let reachability = issues.reachability, reachability.isUnreachable {
             return .unreachable(lastSuccess: reachability.lastSuccess)

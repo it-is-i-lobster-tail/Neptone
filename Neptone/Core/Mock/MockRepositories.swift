@@ -287,6 +287,5 @@ actor MockDownloadsRepository: DownloadsRepository {
         broadcaster.send()
     }
 
-    func offlineAvailability() -> OfflineAvailability { .available(daysRemaining: 30) }
 }
 #endif

@@ -26,7 +26,6 @@ struct FakeServerSyncTests {
             engine = SyncEngine(
                 database: database, remote: remote, pageSize: 2,
                 onItemsDeleted: { refs in events.add(refs.map { "deleted \($0)" }) },
-                onServerContact: { time in events.add(["contact \(Int(time.timeIntervalSince1970))"]) },
                 onRevoked: { events.add(["revoked"]) },
                 onAccountProblem: { error in events.add(["problem \(error)"]) }
             )
@@ -59,8 +58,6 @@ struct FakeServerSyncTests {
         let episode = try #require(try await rig.read { db in try Episode.fetchOne(db, key: FakeNeptoneServer.episodeIDs[1]) })
         #expect(episode.showTitle == "Fake Show")
         #expect(episode.editionID != nil)
-        let now = await rig.server.now
-        #expect(rig.log.contains("contact \(Int(now.timeIntervalSince1970))"), "the server's Date counts as contact")
     }
 
     @Test func incrementalChangesUseTheCursor() async throws {

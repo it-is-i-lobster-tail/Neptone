@@ -11,10 +11,6 @@ struct ChangePage: Hashable, Sendable {
     /// Opaque; pass back unchanged to continue from here.
     var nextCursor: String
     var hasMore: Bool
-    /// The server's clock for this response (HTTP `Date` or a body timestamp). Required for
-    /// the exchange to count as server contact for the 30-day offline rule: without it the
-    /// device can't prove the server was reached at a particular time, so it fails closed.
-    var serverTime: Date? = nil
     /// The server answered a cursor with a complete snapshot (grants changed): local rows it
     /// doesn't list must go, so the engine restarts as a full resync.
     var isFullSnapshot = false
@@ -90,7 +86,6 @@ struct AccountSnapshot: Hashable, Sendable {
     var books: [Book]?
     var shows: [Show]?
     var episodes: [Episode]?
-    var serverTime: Date?
 }
 
 struct MutationReceipt: Hashable, Sendable {
@@ -100,8 +95,6 @@ struct MutationReceipt: Hashable, Sendable {
     var createdID: String?
     /// The playlist as the server now has it, after a playlist write.
     var playlist: Playlist?
-    /// The server's clock for this response; see `ChangePage.serverTime`.
-    var serverTime: Date? = nil
 }
 
 enum RemoteAPIError: Error, Hashable, Sendable {

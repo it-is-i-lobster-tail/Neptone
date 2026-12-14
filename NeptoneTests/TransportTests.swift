@@ -414,12 +414,9 @@ struct TransportRenewalTests {
         _ = try await relaunched.me()
     }
 
-    @Test func meReportsServerContactWithServerTime() async throws {
+    @Test func responsesCarryTheServersDate() async throws {
         let transport = try await enrolled()
-        let events = transport.events()
         _ = try await transport.me()
-        var iterator = events.makeAsyncIterator()
-        #expect(await iterator.next() == .serverContact(serverTime: Date(timeIntervalSince1970: 1_797_152_400)))
         let response = try await transport.send(.init("GET", "/v1/me"))
         #expect(response.serverTime == Date(timeIntervalSince1970: 1_797_152_400))
     }
@@ -588,11 +585,7 @@ struct MediaRouteTests {
     }
 }
 
-/// The next event other than routine server contact.
+/// The next account event.
 func nextAccountEvent(_ iterator: inout AsyncStream<Transport.Event>.Iterator) async -> Transport.Event? {
-    while let event = await iterator.next() {
-        if case .serverContact = event { continue }
-        return event
-    }
-    return nil
+    await iterator.next()
 }

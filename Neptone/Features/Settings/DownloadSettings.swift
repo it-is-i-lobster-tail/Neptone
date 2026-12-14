@@ -6,7 +6,6 @@ import SwiftUI
 final class DownloadsModel {
     private(set) var downloads: [DownloadRecord] = []
     private(set) var settings = DownloadSettings()
-    private(set) var availability: OfflineAvailability = .available(daysRemaining: 30)
     @ObservationIgnored private var repository: (any DownloadsRepository)?
     @ObservationIgnored private var observation: Task<Void, Never>?
     /// The latest settings write; each waits for the one before it.
@@ -33,7 +32,6 @@ final class DownloadsModel {
         // A reload between a change and its write would show the older stored settings.
         let stored = await repository.settings()
         if pendingSettingsWrites == 0 { settings = stored }
-        availability = await repository.offlineAvailability()
     }
 
     func record(for ref: MediaRef) -> DownloadRecord? {
@@ -156,7 +154,7 @@ struct DownloadSettingsScreen: View {
                     SettingsLabel("Storage Limit", symbol: "internaldrive")
                 }
             } footer: {
-                Text("Using \(ByteCount.format(model.usedBytes)). Downloads are encrypted on this iPhone and stay playable for 30 days after Neptone last reaches your server.")
+                Text("Using \(ByteCount.format(model.usedBytes)). Downloads are encrypted on this iPhone and stay playable, however long you are offline.")
                     .foregroundStyle(theme.secondary)
             }
             .settingsRows(theme)
@@ -215,14 +213,6 @@ struct DownloadSettingsScreen: View {
                     .foregroundStyle(theme.secondary)
             }
             .settingsRows(theme)
-
-            if case .lockedUntilReconnect = model.availability, !model.downloads.isEmpty {
-                Section {
-                    Label("Connect to your server to keep listening to downloads.", systemImage: "lock")
-                        .foregroundStyle(theme.secondary)
-                }
-                .settingsRows(theme)
-            }
 
             Section("Downloads") {
                 if model.downloads.isEmpty {

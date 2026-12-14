@@ -14,7 +14,9 @@ generator="$(swift build --package-path "$tools" -c release --show-bin-path)/swi
 
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
-"$generator" generate "$here/neptone.yaml" \
+# Fields the app tolerates missing (see relax-required.py); the contract itself stays verbatim.
+python3 -I "$here/relax-required.py" "$here/neptone.yaml" "$scratch/contract.yaml"
+"$generator" generate "$scratch/contract.yaml" \
     --config "$here/openapi-generator-config.yaml" \
     --output-directory "$scratch" >/dev/null 2>"$scratch.log" || { cat "$scratch.log" >&2; exit 1; }
 rm -f "$scratch.log"

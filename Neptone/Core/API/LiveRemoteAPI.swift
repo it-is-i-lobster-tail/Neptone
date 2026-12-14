@@ -269,7 +269,7 @@ struct LiveRemoteAPI: RemoteAPI {
                 }
             }
         }
-        return ChangePage(upserts: upserts, deletions: deletions, nextCursor: page.nextCursor, hasMore: page.hasMore, serverTime: capture.serverDate, isFullSnapshot: page.fullSnapshot)
+        return ChangePage(upserts: upserts, deletions: deletions, nextCursor: page.nextCursor, hasMore: page.hasMore, isFullSnapshot: page.fullSnapshot)
     }
 
     private func showTitle(_ id: Show.ID, known: [Show.ID: String]) async -> String {
@@ -322,7 +322,6 @@ struct LiveRemoteAPI: RemoteAPI {
         var snapshot = AccountSnapshot()
         let (output, capture) = try await api.call { client in try await client.listContinueListening() }
         guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
-        snapshot.serverTime = capture.serverDate
         let continuing = try ok.body.json
 
         // Which kinds to take from the feed: those it has delivered, plus (kind-level detection)
@@ -541,7 +540,7 @@ struct LiveRemoteAPI: RemoteAPI {
                 try await client.putRating(path: .init(kind: kind, id: id), headers: .init(idempotencyKey: key), body: .json(.init(rating: stars)))
             }
             guard case .ok = output else { throw NeptoneAPI.failure(capture) }
-            return MutationReceipt(serverTime: capture.serverDate)
+            return MutationReceipt()
 
         case .createPlaylist(_, let name, let trackIDs):
             let (output, capture) = try await api.call { client in
@@ -552,7 +551,7 @@ struct LiveRemoteAPI: RemoteAPI {
             }
             guard case .created(let created) = output else { throw NeptoneAPI.failure(capture) }
             let playlist = CatalogMapping.playlist(try created.body.json)
-            return MutationReceipt(newRevision: playlist.revision, createdID: playlist.id, playlist: playlist, serverTime: capture.serverDate)
+            return MutationReceipt(newRevision: playlist.revision, createdID: playlist.id, playlist: playlist)
 
         case .renamePlaylist(let id, let name):
             let revision = try await playlistRevision(id)
@@ -571,8 +570,8 @@ struct LiveRemoteAPI: RemoteAPI {
                 try await client.deletePlaylist(path: .init(id: id), headers: .init(ifMatch: Self.etag(revision), idempotencyKey: key))
             }
             switch output {
-            case .noContent: return MutationReceipt(serverTime: capture.serverDate)
-            case .notFound: return MutationReceipt(serverTime: capture.serverDate) // already gone
+            case .noContent: return MutationReceipt()
+            case .notFound: return MutationReceipt() // already gone
             default: throw try await playlistFailure(capture, id: id)
             }
 
@@ -628,17 +627,17 @@ struct LiveRemoteAPI: RemoteAPI {
                 )
             }
             guard case .noContent = output else { throw NeptoneAPI.failure(capture) }
-            return MutationReceipt(serverTime: capture.serverDate)
+            return MutationReceipt()
 
         case .setFollowing(let id, let isFollowing):
             if isFollowing {
                 let (output, capture) = try await api.call { client in try await client.followShow(path: .init(id: id), headers: .init(idempotencyKey: key)) }
                 guard case .noContent = output else { throw NeptoneAPI.failure(capture) }
-                return MutationReceipt(serverTime: capture.serverDate)
+                return MutationReceipt()
             } else {
                 let (output, capture) = try await api.call { client in try await client.unfollowShow(path: .init(id: id), headers: .init(idempotencyKey: key)) }
                 guard case .noContent = output else { throw NeptoneAPI.failure(capture) }
-                return MutationReceipt(serverTime: capture.serverDate)
+                return MutationReceipt()
             }
 
         case .replaceEpisodeQueue(let ids, let base):
@@ -653,7 +652,7 @@ struct LiveRemoteAPI: RemoteAPI {
                     )
                 }
                 guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
-                return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag), serverTime: capture.serverDate)
+                return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag))
             }
 
         case .replaceMusicQueue(let ids, let index, let positionMs, let base):
@@ -665,7 +664,7 @@ struct LiveRemoteAPI: RemoteAPI {
                     )
                 }
                 guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
-                return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag), serverTime: capture.serverDate)
+                return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag))
             }
 
         case .createBookmark(let ref, let position, let note, _):
@@ -687,12 +686,12 @@ struct LiveRemoteAPI: RemoteAPI {
             case .EpisodeBookmark(let mark): mark.id
             case nil: nil
             }
-            return MutationReceipt(createdID: id, serverTime: capture.serverDate)
+            return MutationReceipt(createdID: id)
 
         case .deleteBookmark(let id):
             let (output, capture) = try await api.call { client in try await client.deleteBookmark(path: .init(id: id), headers: .init(idempotencyKey: key)) }
             switch output {
-            case .noContent, .notFound: return MutationReceipt(serverTime: capture.serverDate)
+            case .noContent, .notFound: return MutationReceipt()
             default: throw NeptoneAPI.failure(capture)
             }
 
@@ -710,7 +709,7 @@ struct LiveRemoteAPI: RemoteAPI {
             )
             let (output, capture) = try await api.call { client in try await client.reportPlays(headers: .init(idempotencyKey: key), body: .json(.init(plays: [report]))) }
             guard case .ok = output else { throw NeptoneAPI.failure(capture) }
-            return MutationReceipt(serverTime: capture.serverDate)
+            return MutationReceipt()
         }
     }
 
@@ -733,7 +732,7 @@ struct LiveRemoteAPI: RemoteAPI {
             }
             switch output {
             case .ok(let ok):
-                return MutationReceipt(newRevision: try ok.body.json.revision, serverTime: capture.serverDate)
+                return MutationReceipt(newRevision: try ok.body.json.revision)
             default:
                 if capture.status == 412 { throw try await currentProgress(ref, book: book) }
                 throw NeptoneAPI.failure(capture)
@@ -751,7 +750,7 @@ struct LiveRemoteAPI: RemoteAPI {
             }
             switch output {
             case .ok(let ok):
-                return MutationReceipt(newRevision: try ok.body.json.revision, serverTime: capture.serverDate)
+                return MutationReceipt(newRevision: try ok.body.json.revision)
             default:
                 if capture.status == 412 { throw try await currentProgress(ref, book: nil) }
                 throw NeptoneAPI.failure(capture)
@@ -787,11 +786,11 @@ struct LiveRemoteAPI: RemoteAPI {
         if isFavorite {
             let (output, capture) = try await api.call { client in try await client.addFavourite(path: .init(kind: kind, id: id), headers: .init(idempotencyKey: key)) }
             guard case .noContent = output else { throw NeptoneAPI.failure(capture) }
-            return MutationReceipt(serverTime: capture.serverDate)
+            return MutationReceipt()
         } else {
             let (output, capture) = try await api.call { client in try await client.removeFavourite(path: .init(kind: kind, id: id), headers: .init(idempotencyKey: key)) }
             guard case .noContent = output else { throw NeptoneAPI.failure(capture) }
-            return MutationReceipt(serverTime: capture.serverDate)
+            return MutationReceipt()
         }
     }
 
@@ -802,7 +801,7 @@ struct LiveRemoteAPI: RemoteAPI {
     }
 
     private func playlistReceipt(_ playlist: Playlist, _ capture: ResponseCapture) -> MutationReceipt {
-        MutationReceipt(newRevision: playlist.revision, playlist: playlist, serverTime: capture.serverDate)
+        MutationReceipt(newRevision: playlist.revision, playlist: playlist)
     }
 
     /// A 412 on a playlist reports the server's current revision so the edit can be rebased.

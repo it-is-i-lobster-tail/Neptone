@@ -6,7 +6,8 @@ import GRDB
 /// the fake server and the store into a state the sync screens must explain.
 enum FakeScenario: String, CaseIterable, Sendable {
     case revoked, disabled, reenroll, unreachable
-    case offlineApproaching, offlineExpired
+    /// The server was last reached a year ago: still only "unreachable", downloads play.
+    case unreachableForAYear
     case progressConflict, playlistConflict, failedChange
     /// Two songs and a book downloaded (Settings › Downloads › Storage).
     case downloaded
@@ -25,8 +26,7 @@ enum FakeScenario: String, CaseIterable, Sendable {
         case .disabled: await server.set(accountDisabled: true)
         case .reenroll: await server.set(certificateExpired: true)
         case .unreachable: try await lastReached(daysAgo: 2, server: server, database: database)
-        case .offlineApproaching: try await lastReached(daysAgo: 26, server: server, database: database)
-        case .offlineExpired: try await lastReached(daysAgo: 31, server: server, database: database)
+        case .unreachableForAYear: try await lastReached(daysAgo: 400, server: server, database: database)
         case .progressConflict:
             let book = FakeNeptoneServer.bookID
             await server.setBookProgress(book, trackID: FakeNeptoneServer.bookTrackID, positionMs: 20_000)
@@ -70,7 +70,6 @@ enum FakeScenario: String, CaseIterable, Sendable {
     /// The last successful contact was `daysAgo` days ago and the server can't be reached now.
     private func lastReached(daysAgo: Double, server: FakeNeptoneServer, database: AppDatabase) async throws {
         let then = Date().addingTimeInterval(-daysAgo * 86_400)
-        try database.setCodable(OfflinePolicy.contact(serverTime: then, wallClock: then, monotonic: nil), for: .offlineClock)
         try database.setCodable(ServerReachability(lastAttempt: then, lastSuccess: then, failure: nil), for: .serverReachability)
         await server.set(unreachable: true)
     }

@@ -457,7 +457,7 @@ extension Components {
             /// - Remark: Generated from `#/components/schemas/Me/features`.
             internal var features: [Swift.String]
             /// - Remark: Generated from `#/components/schemas/Me/offline_policy`.
-            internal var offlinePolicy: Components.Schemas.OfflinePolicy
+            internal var offlinePolicy: Components.Schemas.OfflinePolicy?
             /// - Remark: Generated from `#/components/schemas/Me/transcoding`.
             internal var transcoding: Components.Schemas.MeTranscoding?
             /// Creates a new `Me`.
@@ -480,7 +480,7 @@ extension Components {
                 certificate: Components.Schemas.MeCertificate,
                 limits: Components.Schemas.MeLimits,
                 features: [Swift.String],
-                offlinePolicy: Components.Schemas.OfflinePolicy,
+                offlinePolicy: Components.Schemas.OfflinePolicy? = nil,
                 transcoding: Components.Schemas.MeTranscoding? = nil
             ) {
                 self.account = account

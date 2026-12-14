@@ -393,13 +393,12 @@ final class SyncStateUITests: XCTestCase {
         expectStatus(launch("unreachable"), "unreachable")
     }
 
-    func testOfflineLimitApproaching() {
-        let app = expectStatus(launch("offlineApproaching"), "offlineApproaching")
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Downloads pause in 4 days")).firstMatch.exists)
-    }
-
-    func testOfflineLimitExpired() {
-        expectStatus(launch("offlineExpired"), "offlineExpired")
+    /// No offline time limit: a year without the server is still only "can't reach", and
+    /// downloads keep playing.
+    func testAYearOfflineIsOnlyUnreachable() {
+        let app = expectStatus(launch("unreachableForAYear"), "unreachable")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Downloads keep playing")).firstMatch.exists)
+        XCTAssertFalse(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Downloads pause")).firstMatch.exists)
     }
 
     func testProgressConflictTakesTheServersPosition() {

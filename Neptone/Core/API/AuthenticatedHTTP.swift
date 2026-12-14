@@ -17,8 +17,7 @@ import OpenAPIRuntime
 /// * Return **every** HTTP response the server sent, including 3xx/4xx/5xx, unchanged. The API
 ///   layer reads `Problem` bodies and branches on their `code`.
 /// * Throw `AuthenticatedHTTPError` only when no HTTP response came from the server.
-/// * Set `serverDate` from the server's own HTTP `Date` (never a locally made-up value); it
-///   feeds the 30-day offline rule.
+/// * Set `serverDate` from the server's own HTTP `Date` (never a locally made-up value).
 protocol AuthenticatedHTTP: Sendable {
     func send(_ request: HTTPRequest, body: HTTPBody?) async throws -> AuthenticatedHTTPResponse
 }
@@ -59,19 +58,16 @@ final class ResponseCapture: @unchecked Sendable {
     private let lock = NSLock()
     private var _status = 0
     private var _headers = HTTPFields()
-    private var _serverDate: Date?
     private var _errorBody = Data()
 
     var status: Int { lock.withLock { _status } }
     var headers: HTTPFields { lock.withLock { _headers } }
-    var serverDate: Date? { lock.withLock { _serverDate } }
     var errorBody: Data { lock.withLock { _errorBody } }
 
-    func record(_ response: HTTPResponse, serverDate: Date?, errorBody: Data) {
+    func record(_ response: HTTPResponse, errorBody: Data) {
         lock.withLock {
             _status = response.status.code
             _headers = response.headerFields
-            _serverDate = serverDate
             _errorBody = errorBody
         }
     }
@@ -140,7 +136,7 @@ struct NeptoneClientTransport: ClientTransport {
             errorBody = (try? await Data(collecting: body, upTo: errorBodyLimit)) ?? Data()
             responseBody = HTTPBody(errorBody)
         }
-        ResponseCapture.current?.record(result.response, serverDate: result.serverDate, errorBody: errorBody)
+        ResponseCapture.current?.record(result.response, errorBody: errorBody)
         return (result.response, responseBody)
     }
 

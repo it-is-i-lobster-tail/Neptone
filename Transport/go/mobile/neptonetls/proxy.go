@@ -240,7 +240,7 @@ func startWith(sc startConfig, signer *swiftSigner, now time.Time) (*proxy, *sta
 		FlushInterval: -1,
 		// The server's HTTP Date, copied to a header only the server can fill: the proxy's own
 		// http.Server adds a Date from the device clock when a response lacks one, and the
-		// app's offline rule must never mistake that for server time.
+		// app must never mistake that for server time.
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del(serverDateHeader)
 			if d := res.Header.Get("Date"); d != "" {

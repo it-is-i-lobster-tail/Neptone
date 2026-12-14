@@ -20,9 +20,6 @@ actor Transport {
         case accountDisabled
         /// A renewed certificate is in use.
         case renewed(notAfter: Date)
-        /// An authenticated `/v1/me` succeeded; `serverTime` is the server's clock (HTTP `Date`).
-        /// Feeds the offline rule (`DownloadManager.noteServerContact(serverTime:)`).
-        case serverContact(serverTime: Date)
         /// The server holds a pending renewal for a key this device never had: the device key
         /// was probably copied. The operator should revoke the device; it must re-enroll.
         case renewalConflict
@@ -52,8 +49,7 @@ actor Transport {
 
         /// The authenticated server's clock for this response: its HTTP `Date`, which the engine
         /// passes through as `X-Neptone-Server-Date` (a header the loopback proxy never makes
-        /// up). Nil if the server sent none. Use it for `ChangePage.serverTime` and
-        /// `MutationReceipt.serverTime`.
+        /// up). Nil if the server sent none.
         var serverTime: Date? { header("X-Neptone-Server-Date").flatMap(Transport.parseHTTPDate) }
 
         func header(_ name: String) -> String? {
@@ -291,7 +287,7 @@ actor Transport {
         return components.url!
     }
 
-    /// `GET /v1/me`. A success counts as server contact (see `Event.serverContact`).
+    /// `GET /v1/me`.
     func me() async throws -> MeResponse {
         let response = try await send(Request("GET", "/v1/me"))
         let me: MeResponse
@@ -299,9 +295,6 @@ actor Transport {
             me = try JSONDecoder().decode(MeResponse.self, from: response.body)
         } catch {
             throw TransportError.invalidResponse("/v1/me: \(error)")
-        }
-        if let serverTime = response.serverTime {
-            broadcaster.send(.serverContact(serverTime: serverTime))
         }
         return me
     }

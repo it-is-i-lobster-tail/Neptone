@@ -339,7 +339,8 @@ final class E05_TwoDevices: LiveE2ETestCase {
 }
 
 /// 6. Downloads: book and episode (album has no download control), offline playback with
-/// the server cut off, the storage screen lists them, delete.
+/// the server cut off, including after a relaunch that can't reach it (downloads have no
+/// offline time limit), the storage screen lists them, delete.
 final class E06_Downloads: LiveE2ETestCase {
     override func tearDown() async throws {
         try? await setRelay(cut: false)
@@ -387,6 +388,22 @@ final class E06_Downloads: LiveE2ETestCase {
         closePlayer()
         try openAlbum("The Complete Works of Frédéric Chopin")
         try waitFor(button(containing: "Prelude op. 28 no. 7, 8,")).tap()
+        try openPlayer()
+        try waitForPlayback(past: 3)
+        app.buttons["player.playPause"].tap()
+        closePlayer()
+
+        // A cold launch that can't reach the server: still only "unreachable", and the
+        // downloads still play.
+        launch()
+        try tab("Settings")
+        popToRoot()
+        try waitFor(app.buttons["Sync"].firstMatch).tap()
+        try waitFor(app.descendants(matching: .any)["sync.status.unreachable"], timeout: 60)
+        attachScreenshot("relaunched offline")
+        popToRoot()
+        try openBook("The Selfish Giant")
+        playButton.tap()
         try openPlayer()
         try waitForPlayback(past: 3)
         app.buttons["player.playPause"].tap()
