@@ -1,4 +1,7 @@
 import SwiftUI
+#if DEBUG
+import MediaPlayer
+#endif
 
 struct NowPlayingScreen: View {
     @Environment(ListeningSession.self) private var session
@@ -142,6 +145,19 @@ struct NowPlayingScreen: View {
         }
     }
 
+    #if DEBUG
+    // The UI runner lives in another process. Read back the system center,
+    // not the session snapshot, so a missing publication fails the live test.
+    private static let verifyNowPlaying = ProcessInfo.processInfo.arguments.contains("--verify-now-playing")
+    private var publishedPlayback: String {
+        guard Self.verifyNowPlaying, let info = MPNowPlayingInfoCenter.default().nowPlayingInfo,
+              let title = info[MPMediaItemPropertyTitle] as? String,
+              let artist = info[MPMediaItemPropertyArtist] as? String,
+              let rate = info[MPNowPlayingInfoPropertyPlaybackRate] as? NSNumber else { return "" }
+        return [title, artist, rate.doubleValue > 0 ? "playing" : "paused"].joined(separator: " • ")
+    }
+    #endif
+
     private var transport: some View {
         HStack(spacing: 5) {
             PlayerTransportButton(icon: "backward.end.fill", label: "Previous item") {
@@ -165,6 +181,9 @@ struct NowPlayingScreen: View {
             .buttonStyle(.plain)
             .accessibilityLabel(session.isPlaying ? "Pause" : "Play")
             .accessibilityIdentifier("player.playPause")
+            #if DEBUG
+            .accessibilityValue(Text(verbatim: publishedPlayback), isEnabled: Self.verifyNowPlaying)
+            #endif
             .padding(.horizontal, 2)
 
             PlayerTransportButton(icon: "goforward.30", label: "Forward 30 seconds") {

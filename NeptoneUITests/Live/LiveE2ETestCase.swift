@@ -102,6 +102,7 @@ class LiveE2ETestCase: XCTestCase {
     func launch(enrollment text: String? = nil) {
         app.terminate()
         app.launchArguments = text.map { ["-enrollmentPayload", $0] } ?? []
+        app.launchArguments.append("--verify-now-playing")
         app.launch()
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 20), "app did not launch")
     }

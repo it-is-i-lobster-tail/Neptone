@@ -74,7 +74,12 @@ final class E02_Music: LiveE2ETestCase {
         try waitFor(app.staticTexts["Prelude op. 28 no. 1"])
         try waitForPlayback(past: 1)
 
-        knownGap("Lock screen / Now Playing info can't be read from XCUITest on the simulator (MPNowPlayingInfoCenter is not exposed to the UI test runner); device-only check.") {
+        // The debug hook reads the OS metadata after publication. SpringBoard
+        // rendering and remote controls still need a locked physical device.
+        try await eventually("Now Playing metadata for the previous track", timeout: 5, interval: 0.25) {
+            self.app.buttons["player.playPause"].value as? String == "Prelude op. 28 no. 1 • Jeannette Fang • playing"
+        }
+        knownGap("Verify the lock screen presentation on a physical device. The simulator cannot expose the locked UI to XCUITest.") {
             XCUIApplication(bundleIdentifier: "com.apple.springboard").staticTexts["Prelude op. 28 no. 1"].exists
         }
 
