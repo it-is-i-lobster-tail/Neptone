@@ -176,7 +176,17 @@ enum OutboxMutation: Hashable, Sendable, Codable {
     /// Edits sharing a serial key are sent strictly in order, and a conflict on one holds back
     /// the rest (per item for coalescing writes, per playlist for playlist edits).
     var serialKey: String? {
-        coalesceKey ?? playlistID.map { "playlist:\($0)" }
+        switch self {
+        case .createBookmark(_, _, _, let id?), .deleteBookmark(let id): "bookmark:\(id)"
+        default: coalesceKey ?? playlistID.map { "playlist:\($0)" }
+        }
+    }
+
+    var isCreation: Bool {
+        switch self {
+        case .createPlaylist, .createBookmark: true
+        default: false
+        }
     }
 
     /// The playlist this edits, if any (serialized per playlist; conflicts block later edits).

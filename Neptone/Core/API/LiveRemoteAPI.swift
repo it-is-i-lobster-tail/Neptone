@@ -517,6 +517,28 @@ struct LiveRemoteAPI: RemoteAPI {
 
     // MARK: Mutations
 
+    func recoverCreation(_ mutation: OutboxMutation) async throws -> MutationReceipt? {
+        let ambiguous = RemoteAPIError.rejected(status: 409, code: "ambiguous_offline_create")
+        switch mutation {
+        case .createBookmark(let ref, let position, let note, _):
+            guard let bookmarks = try await allBookmarks(books: nil) else { throw ambiguous }
+            let matches = bookmarks.filter {
+                $0.ref == ref && $0.note == note &&
+                    CatalogMapping.milliseconds($0.position) == CatalogMapping.milliseconds(position)
+            }
+            guard matches.count <= 1 else { throw ambiguous }
+            return matches.first.map { MutationReceipt(createdID: $0.id) }
+        case .createPlaylist(_, let name, let trackIDs):
+            guard let playlists = try await allPlaylists() else { throw ambiguous }
+            let matches = playlists.filter { $0.title == name }
+            guard let match = matches.first else { return nil }
+            guard matches.count == 1, match.trackIDs == trackIDs else { throw ambiguous }
+            return MutationReceipt(newRevision: match.revision, createdID: match.id, playlist: match)
+        default:
+            return nil
+        }
+    }
+
     func send(_ mutation: OutboxMutation, idempotencyKey: UUID) async throws -> MutationReceipt {
         let key = idempotencyKey.uuidString.lowercased()
         switch mutation {

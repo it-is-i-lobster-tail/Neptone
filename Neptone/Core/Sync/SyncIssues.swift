@@ -139,7 +139,22 @@ struct StoreSyncIssuesRepository: SyncIssuesRepository {
     }
 
     func discard(_ change: FailedChange) async throws {
-        _ = try await database.writer.write { db in try OutboxEntry.deleteOne(db, key: change.id) }
+        try await database.writer.write { db in
+            guard let entry = try OutboxEntry.fetchOne(db, key: change.id), entry.state == .failed else { return }
+            if entry.mutation.isCreation, let key = entry.mutation.serialKey {
+                // Local IDs have no meaning on the server if the create is discarded.
+                for edit in try OutboxEntry.filter(Column("sequence") > entry.sequence).fetchAll(db)
+                where edit.mutation.serialKey == key {
+                    try edit.delete(db)
+                }
+                switch entry.mutation {
+                case .createBookmark(_, _, _, let id?): _ = try BookmarkRecord.deleteOne(db, key: id)
+                case .createPlaylist(let id, _, _): _ = try Playlist.deleteOne(db, key: id)
+                default: break
+                }
+            }
+            try entry.delete(db)
+        }
     }
 
     func changes() -> AsyncStream<Void> {
@@ -148,6 +163,9 @@ struct StoreSyncIssuesRepository: SyncIssuesRepository {
 
     private static func reason(_ error: String?) -> String {
         guard let error else { return "The server refused this change." }
+        if error.contains("ambiguous_offline_create") {
+            return "Check the server library first. Retrying may create another copy."
+        }
         if error.hasPrefix("notFound") { return "It’s no longer on the server." }
         if error.hasPrefix("rejected") { return "The server refused this change." }
         if error.hasPrefix("cursorExpired") { return "The server asked for a full resync." }

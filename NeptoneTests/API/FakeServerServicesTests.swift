@@ -158,6 +158,28 @@ struct AccountRefreshTests {
         return (database, account)
     }
 
+    @Test func successfulPullDoesNotSuppressRetryOfLostPushReceipt() async throws {
+        let (database, account) = try await signedIn()
+        let remote = FakeRemoteAPI()
+        let repo = StoreListeningStateRepository(database: database)
+        try await repo.saveProgress(MediaRef(.audiobooks, "book"), position: 12, isFinished: false, sync: true)
+        let key = try #require(try database.outboxEntries().first?.id)
+        await remote.failNextSends([.lostResponse])
+        let session = ServerSession(http: FakeNeptoneServer(), database: database, account: account,
+                                    downloads: nil, engine: SyncEngine(database: database, remote: remote),
+                                    retryDelays: [.milliseconds(20)])
+        let runner = Task { await session.run() }
+        defer { runner.cancel() }
+        for _ in 0..<200 {
+            if try database.outboxEntries().isEmpty, await session.lastError == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await remote.sentKeys == [key, key])
+        #expect(await remote.appliedMutations.count == 1)
+        #expect(try database.outboxEntries().isEmpty)
+        #expect(await session.lastError == nil)
+    }
+
     @Test func refreshUpdatesGrantsFeaturesAndCertificateDates() async throws {
         let server = FakeNeptoneServer()
         let (database, account) = try await signedIn()

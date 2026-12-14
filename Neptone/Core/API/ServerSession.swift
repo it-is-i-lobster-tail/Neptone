@@ -18,10 +18,14 @@ actor ServerSession {
     private var flushedIDs: Set<UUID> = []
     private let flushDelay: Duration
 
-    private enum Wake { case refresh, flush }
+    private enum Wake { case refresh, flush, retry }
+    private var retryRequested = false
+    private let retryDelays: [Duration]
     private(set) var lastError: RemoteAPIError?
 
-    init(http: any AuthenticatedHTTP, database: AppDatabase, account: any AccountRepository, downloads: DownloadManager?, engine: SyncEngine?, interval: Duration = .seconds(900), flushDelay: Duration = .milliseconds(300)) {
+    init(http: any AuthenticatedHTTP, database: AppDatabase, account: any AccountRepository, downloads: DownloadManager?, engine: SyncEngine?, interval: Duration = .seconds(900), flushDelay: Duration = .milliseconds(300),
+         retryDelays: [Duration] = [.seconds(5), .seconds(30), .seconds(120)]) {
+        self.retryDelays = retryDelays
         self.flushDelay = flushDelay
         accountAPI = AccountAPI(http: http)
         self.engine = engine
@@ -61,16 +65,37 @@ actor ServerSession {
                 await self?.flushIfNewChanges()
             }
         }
+        var retry: Task<Void, Never>?
+        var attempt = 0
         defer {
             ticker.cancel()
             watcher.cancel()
+            retry?.cancel()
+            wake = nil
         }
-        await refresh()
+        continuation.yield(.refresh)
         for await reason in stream {
             if Task.isCancelled { break }
             switch reason {
             case .refresh: await refresh()
             case .flush: await flush()
+            case .retry:
+                guard retryRequested else { continue }
+                await refresh()
+            }
+            retry?.cancel()
+            guard retryRequested else {
+                attempt = 0
+                continue
+            }
+            // A bounded burst, then rely on the periodic or explicit refresh.
+            // Never schedule a retry for a revoked or disabled account.
+            guard attempt < retryDelays.count else { continue }
+            let delay = retryDelays[attempt]
+            attempt += 1
+            retry = Task {
+                do { try await Task.sleep(for: delay) } catch { return }
+                continuation.yield(.retry)
             }
         }
     }
@@ -93,14 +118,18 @@ actor ServerSession {
 
     /// Sends the outbox now (no pull: the next refresh brings other devices' changes).
     private func flush() async {
+        retryRequested = false
         guard let engine, case .signedIn = await account.state() else { return }
         flushedIDs.formUnion(unsentIDs())
-        _ = await engine.push()
+        let report = await engine.push()
+        retryRequested = report.shouldRetry
+        if let error = report.stoppedOnTransientError { lastError = .transient(error) }
     }
 
     /// One full round: account, then sync, then auto-downloads.
     @discardableResult
     func refresh() async -> Bool {
+        retryRequested = false
         // A disabled account keeps asking, so re-enabling it on the server takes effect.
         switch await account.state() {
         case .signedIn, .disabled: break
@@ -109,7 +138,14 @@ actor ServerSession {
         do {
             let me = try await accountAPI.me()
             await account.update(from: me.account)
-            if let engine { _ = try await engine.sync() }
+            let result = try await engine?.sync()
+            if let message = result?.push.stoppedOnTransientError {
+                // A successful pull proves connectivity only.
+                noteReachability(failure: nil)
+                retryRequested = result?.push.shouldRetry == true
+                lastError = .transient(message)
+                return false
+            }
             await queueNewEpisodes()
             await refreshPlaylistDownloads()
             lastError = nil
@@ -117,7 +153,10 @@ actor ServerSession {
             return true
         } catch let error as RemoteAPIError {
             lastError = error
-            if case .transient(let message) = error { noteReachability(failure: message) }
+            if case .transient(let message) = error {
+                retryRequested = true
+                noteReachability(failure: message)
+            }
             await Self.route(error, to: account)
             return false
         } catch {

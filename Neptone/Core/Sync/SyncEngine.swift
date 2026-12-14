@@ -22,8 +22,9 @@ actor SyncEngine {
         var sent = 0
         var conflicts = 0
         var failed = 0
-        /// Set when draining stopped early on a transport error; the rest stays queued.
+        /// Set on transport or local storage failure. The remaining changes stay queued.
         var stoppedOnTransientError: String?
+        var shouldRetry = false
     }
 
     private let database: AppDatabase
@@ -382,9 +383,30 @@ actor SyncEngine {
 
     // MARK: Push
 
+    private var activePush: Task<PushReport, Never>?
+
     func push() async -> PushReport {
+        // A foreground refresh can overlap the outbox watcher during an await.
+        if let activePush { return await activePush.value }
+        let task = Task { await self.drainOutbox() }
+        activePush = task
+        defer { activePush = nil }
+        return await task.value
+    }
+
+    private func drainOutbox() async -> PushReport {
         var report = PushReport()
-        var blockedKeys = Set<String>()
+        var blockedKeys: Set<String>
+        do {
+            blockedKeys = try await database.writer.read { db in
+                let unresolved = try OutboxEntry.filter(Column("state") != OutboxState.pending.rawValue).fetchAll(db)
+                return Set(unresolved.filter { $0.state == .conflicted || $0.mutation.isCreation }.compactMap(\.mutation.serialKey))
+            }
+        } catch {
+            report.stoppedOnTransientError = "Couldn’t read pending changes on this iPhone."
+            report.shouldRetry = true
+            return report
+        }
         var lastSequence = 0
 
         while true {
@@ -393,13 +415,20 @@ actor SyncEngine {
             let after = lastSequence
             do {
                 next = try await database.writer.write { db -> OutboxEntry? in
-                    let candidates = try OutboxEntry
-                        .filter(Column("state") == OutboxState.pending.rawValue && Column("sequence") > after)
-                        .order(Column("sequence"))
-                        .fetchAll(db)
-                    guard var entry = candidates.first(where: { $0.mutation.serialKey.map { !blocked.contains($0) } ?? true }) else {
+                    // Walk the (state, sequence) index only until an eligible row
+                    // is found. Release the read cursor before updating that row.
+                    let next = try { () -> OutboxEntry? in
+                        let rows = try OutboxEntry
+                            .filter(Column("state") == OutboxState.pending.rawValue && Column("sequence") > after)
+                            .order(Column("sequence"))
+                            .fetchCursor(db)
+                        while let row = try rows.next() {
+                            if let key = row.mutation.serialKey, blocked.contains(key) { continue }
+                            return row
+                        }
                         return nil
-                    }
+                    }()
+                    guard var entry = next else { return nil }
                     // Count the attempt before sending: from now on the server may have seen
                     // this key, so its payload must never be coalesced or changed.
                     entry.attempts += 1
@@ -407,62 +436,79 @@ actor SyncEngine {
                     return entry
                 }
             } catch {
-                report.stoppedOnTransientError = error.localizedDescription
+                report.stoppedOnTransientError = "Couldn’t save sync progress on this iPhone."
+                report.shouldRetry = true
                 return report
             }
             guard let entry = next else { break }
             lastSequence = entry.sequence
 
             do {
-                let receipt = try await remote.send(entry.mutation, idempotencyKey: entry.id)
-                try? await database.writer.write { db in try Self.acknowledge(entry, receipt: receipt, in: db) }
-                if activePulls > 0, let key = entry.coalesceKey { sentDuringPull.insert(key) }
-                report.sent += 1
-            } catch let error as RemoteAPIError {
-                switch error {
-                case .preconditionFailed(let server):
-                    try? await database.writer.write { db in try Self.markConflicted(entry, server: server, in: db) }
-                    if let key = entry.mutation.serialKey { blockedKeys.insert(key) }
-                    report.conflicts += 1
-                case .staleRevision(let current):
-                    // A playlist or queue changed elsewhere. Later edits to it wait behind this
-                    // one until the listener retries (rebased) or discards it.
-                    try? await database.writer.write { db in
-                        try db.execute(sql: "UPDATE outbox SET state = ?, conflictRevision = ?, lastError = ? WHERE id = ?",
-                                       arguments: [OutboxState.conflicted.rawValue, current, "stale_revision", entry.id])
+                do {
+                    let receipt = try await sendOrReconcile(entry)
+                    try await database.writer.write { db in try Self.acknowledge(entry, receipt: receipt, in: db) }
+                    if activePulls > 0, let key = entry.coalesceKey { sentDuringPull.insert(key) }
+                    report.sent += 1
+                } catch let error as RemoteAPIError {
+                    switch error {
+                    case .preconditionFailed(let server):
+                        try await database.writer.write { db in try Self.markConflicted(entry, server: server, in: db) }
+                        if let key = entry.mutation.serialKey { blockedKeys.insert(key) }
+                        report.conflicts += 1
+                    case .staleRevision(let current):
+                        // A playlist or queue changed elsewhere. Later edits to it wait behind this
+                        // one until the listener retries (rebased) or discards it.
+                        try await database.writer.write { db in
+                            try db.execute(sql: "UPDATE outbox SET state = ?, conflictRevision = ?, lastError = ? WHERE id = ?",
+                                           arguments: [OutboxState.conflicted.rawValue, current, "stale_revision", entry.id])
+                        }
+                        if let key = entry.mutation.serialKey { blockedKeys.insert(key) }
+                        report.conflicts += 1
+                    case .transient(let message):
+                        try await database.writer.write { db in
+                            try db.execute(sql: "UPDATE outbox SET lastError = ? WHERE id = ?", arguments: [message, entry.id])
+                        }
+                        report.stoppedOnTransientError = message
+                        report.shouldRetry = true
+                        return report
+                    case .unauthorized:
+                        report.stoppedOnTransientError = "unauthorized"
+                        return report
+                    case .accountDisabled, .reenrollRequired:
+                        await onAccountProblem(error)
+                        report.stoppedOnTransientError = String(describing: error)
+                        return report
+                    case .deviceRevoked:
+                        await onRevoked()
+                        report.stoppedOnTransientError = "revoked"
+                        return report
+                    case .notFound, .rejected, .cursorExpired:
+                        try await database.writer.write { db in
+                            try db.execute(sql: "UPDATE outbox SET state = ?, lastError = ? WHERE id = ?",
+                                           arguments: [OutboxState.failed.rawValue, String(describing: error), entry.id])
+                        }
+                        if entry.mutation.isCreation, let key = entry.mutation.serialKey { blockedKeys.insert(key) }
+                        report.failed += 1
                     }
-                    if let key = entry.mutation.serialKey { blockedKeys.insert(key) }
-                    report.conflicts += 1
-                case .transient(let message):
-                    try? await database.writer.write { db in
-                        try db.execute(sql: "UPDATE outbox SET lastError = ? WHERE id = ?", arguments: [message, entry.id])
-                    }
-                    report.stoppedOnTransientError = message
-                    return report
-                case .unauthorized:
-                    report.stoppedOnTransientError = "unauthorized"
-                    return report
-                case .accountDisabled, .reenrollRequired:
-                    await onAccountProblem(error)
-                    report.stoppedOnTransientError = String(describing: error)
-                    return report
-                case .deviceRevoked:
-                    await onRevoked()
-                    report.stoppedOnTransientError = "revoked"
-                    return report
-                case .notFound, .rejected, .cursorExpired:
-                    try? await database.writer.write { db in
-                        try db.execute(sql: "UPDATE outbox SET state = ?, lastError = ? WHERE id = ?",
-                                       arguments: [OutboxState.failed.rawValue, String(describing: error), entry.id])
-                    }
-                    report.failed += 1
                 }
             } catch {
-                report.stoppedOnTransientError = error.localizedDescription
+                report.stoppedOnTransientError = "Couldn’t save sync progress on this iPhone."
+                report.shouldRetry = true
                 return report
             }
         }
         return report
+    }
+
+    private func sendOrReconcile(_ entry: OutboxEntry) async throws -> MutationReceipt {
+        // Attempts was incremented before sending. Only previously attempted
+        // creates can have a lost response older than the server's journal.
+        if entry.mutation.isCreation, entry.attempts > 1, Date().timeIntervalSince(entry.createdAt) >= 45 * 86_400,
+           var receipt = try await remote.recoverCreation(entry.mutation) {
+            receipt.inferredFromCatalog = true
+            return receipt
+        }
+        return try await remote.send(entry.mutation, idempotencyKey: entry.id)
     }
 
     /// Account-state pulls in progress, and the coalesce keys of changes sent meanwhile.
@@ -470,6 +516,14 @@ actor SyncEngine {
     private var sentDuringPull = Set<String>()
 
     private static func acknowledge(_ entry: OutboxEntry, receipt: MutationReceipt, in db: Database) throws {
+        if receipt.inferredFromCatalog, let key = entry.mutation.serialKey {
+            // Never aim a queued edit or deletion at an object identified only
+            // by matching content. A second identical object may already exist.
+            let followers = try OutboxEntry.filter(Column("sequence") > entry.sequence).fetchAll(db)
+            if followers.contains(where: { $0.mutation.serialKey == key }) {
+                throw RemoteAPIError.rejected(status: 409, code: "ambiguous_offline_create")
+            }
+        }
         try entry.delete(db)
         try acknowledgePlaylistAndQueue(entry.mutation, receipt: receipt, in: db)
         guard case .setProgress(let ref, _, _, let base) = entry.mutation, let revision = receipt.newRevision else { return }

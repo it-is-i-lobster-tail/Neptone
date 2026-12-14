@@ -9,6 +9,8 @@ enum SyncHealth: Equatable {
     case unreachable(lastSuccess: Date?)
     case needsChoice(Int)
     case failedChanges(Int)
+    case unreadable
+    case pending
     case ok
 
     /// Stable names for UI tests (`sync.status.<name>`).
@@ -21,6 +23,8 @@ enum SyncHealth: Equatable {
         case .unreachable: "unreachable"
         case .needsChoice: "conflicts"
         case .failedChanges: "failed"
+        case .unreadable: "unreadable"
+        case .pending: "pending"
         case .ok: "ok"
         }
     }
@@ -34,6 +38,8 @@ enum SyncHealth: Equatable {
         case .unreachable: "wifi.slash"
         case .needsChoice: "arrow.triangle.branch"
         case .failedChanges: "exclamationmark.arrow.trianglehead.2.clockwise.rotate.90"
+        case .unreadable: "externaldrive.badge.exclamationmark"
+        case .pending: "clock.arrow.circlepath"
         case .ok: "checkmark.icloud"
         }
     }
@@ -47,6 +53,8 @@ enum SyncHealth: Equatable {
         case .unreachable: "Can’t reach your server"
         case .needsChoice(let count): count == 1 ? "A change needs your choice" : "\(count) changes need your choice"
         case .failedChanges(let count): count == 1 ? "A change wasn’t saved" : "\(count) changes weren’t saved"
+        case .unreadable: "Can’t check sync status"
+        case .pending: "Waiting to sync"
         case .ok: "Up to date"
         }
     }
@@ -65,6 +73,8 @@ enum SyncHealth: Equatable {
             }
         case .needsChoice: "This iPhone and another device changed the same thing. Choose which to keep."
         case .failedChanges: "The server refused some changes. Try them again or discard them."
+        case .unreadable: "This iPhone couldn’t read your saved changes. Try Sync Now again."
+        case .pending: "Some changes are still on this iPhone. Use Sync Now to retry."
         case .ok: "Everything on this iPhone matches your server."
         }
     }
@@ -72,7 +82,7 @@ enum SyncHealth: Equatable {
     /// Whether the library shows a status line for it.
     var isAttention: Bool {
         switch self {
-        case .signedOut, .ok: false
+        case .signedOut, .pending, .ok: false
         default: true
         }
     }
@@ -89,6 +99,7 @@ enum SyncHealth: Equatable {
 @Observable
 final class SyncModel {
     private(set) var issues = SyncIssues()
+    private var readFailed = false
     private(set) var progressConflicts: [ProgressConflict] = []
     private(set) var account: AccountState = .signedOut
     @ObservationIgnored private var dependencies: AppDependencies?
@@ -121,8 +132,13 @@ final class SyncModel {
     func reload() async {
         guard let dependencies else { return }
         account = await dependencies.account.state()
-        issues = (try? await dependencies.syncIssues?.issues()) ?? SyncIssues()
-        progressConflicts = (try? await dependencies.listening.progressConflicts()) ?? []
+        do {
+            issues = try await dependencies.syncIssues?.issues() ?? SyncIssues()
+            progressConflicts = try await dependencies.listening.progressConflicts()
+            readFailed = false
+        } catch {
+            readFailed = true
+        }
     }
 
     var health: SyncHealth {
@@ -133,13 +149,14 @@ final class SyncModel {
         case .needsReenrollment(let account): return .needsReenrollment(server: account.serverName)
         case .signedIn: break
         }
+        if readFailed { return .unreadable }
         if let reachability = issues.reachability, reachability.isUnreachable {
             return .unreachable(lastSuccess: reachability.lastSuccess)
         }
         let choices = progressConflicts.count + issues.playlistConflicts.count
         if choices > 0 { return .needsChoice(choices) }
         if !issues.failedChanges.isEmpty { return .failedChanges(issues.failedChanges.count) }
-        return .ok
+        return issues.pendingCount > 0 ? .pending : .ok
     }
 
     var attentionCount: Int {
@@ -208,7 +225,7 @@ struct SyncSettingsScreen: View {
                 }
             } footer: {
                 if model.issues.pendingCount > 0 {
-                    Text(model.issues.pendingCount == 1 ? "1 change waiting to be sent." : "\(model.issues.pendingCount) changes waiting to be sent.")
+                    Text(model.issues.pendingCount == 1 ? "1 change waiting to sync." : "\(model.issues.pendingCount) changes waiting to sync.")
                         .foregroundStyle(theme.secondary)
                 }
             }
@@ -261,7 +278,7 @@ struct SyncSettingsScreen: View {
                 } header: {
                     Text("Not Saved")
                 } footer: {
-                    Text("Discarding keeps what’s on your server; this iPhone catches up at the next sync.")
+                    Text("Discarding keeps what’s on your server. Discarding a new item also removes its unsent edits from this iPhone.")
                         .foregroundStyle(theme.secondary)
                 }
                 .settingsRows(theme)

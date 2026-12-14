@@ -89,6 +89,8 @@ struct AccountSnapshot: Hashable, Sendable {
 }
 
 struct MutationReceipt: Hashable, Sendable {
+    /// A catalog match is weaker evidence than an idempotency receipt.
+    var inferredFromCatalog = false
     /// New revision of the written record (progress, playlist, queue), if it has one.
     var newRevision: Revision?
     /// The server id assigned by a create (`createPlaylist`).
@@ -138,10 +140,13 @@ protocol RemoteAPI: Sendable {
     /// Sends one mutation. The server deduplicates on `idempotencyKey` and rejects a reused key
     /// carrying a different payload.
     func send(_ mutation: OutboxMutation, idempotencyKey: UUID) async throws -> MutationReceipt
+    /// Check an attempted create after the server's replay window expired.
+    func recoverCreation(_ mutation: OutboxMutation) async throws -> MutationReceipt?
     /// Positions and the lists the change feed doesn't carry; see `AccountSnapshot`.
     func fetchAccountState() async throws -> AccountSnapshot
 }
 
 extension RemoteAPI {
+    func recoverCreation(_ mutation: OutboxMutation) async throws -> MutationReceipt? { nil }
     func fetchAccountState() async throws -> AccountSnapshot { AccountSnapshot() }
 }

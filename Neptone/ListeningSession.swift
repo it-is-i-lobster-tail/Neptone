@@ -422,6 +422,13 @@ final class ListeningSession {
         if queue.count != count { queueDidChange() }
     }
 
+    var hasUnsavedPositions: Bool { !reporter.unsaved.isEmpty }
+
+    func retryPositions() {
+        checkpoint()
+        reporter.retryFailed()
+    }
+
     /// Persists the current position, e.g. when the app moves to the background.
     func checkpoint() {
         guard let currentItem else { return }

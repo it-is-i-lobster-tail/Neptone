@@ -23,6 +23,19 @@ struct AppShell: View {
         @Bindable var router = router
 
         tabsWithMiniPlayer
+            .safeAreaInset(edge: .top) {
+                if session.hasUnsavedPositions {
+                    HStack {
+                        Label("Playback position wasn’t saved.", systemImage: "exclamationmark.triangle")
+                        Spacer()
+                        Button("Retry") { session.retryPositions() }
+                    }
+                    .font(.callout)
+                    .padding()
+                    .background(.regularMaterial)
+                    .accessibilityIdentifier("playback.unsaved")
+                }
+            }
             .tint(NeptoneTheme(colorScheme).accent)
             .sheet(item: $router.sheet) { _ in
                 NowPlayingScreen()

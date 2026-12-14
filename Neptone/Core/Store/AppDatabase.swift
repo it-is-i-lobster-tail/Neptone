@@ -106,7 +106,7 @@ final class AppDatabase: Sendable {
 
     // MARK: Migrations
 
-    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites", "v6-track-ratings", "v7-no-offline-limit"]
+    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites", "v6-track-ratings", "v7-no-offline-limit", "v8-outbox-drain"]
 
     /// Migrations are append-only. Never edit a shipped migration; add a new one.
     static var migrator: DatabaseMigrator {
@@ -317,6 +317,9 @@ final class AppDatabase: Sendable {
             try db.execute(sql: "DELETE FROM keyValue WHERE key = 'offlineClock'")
         }
 
+        migrator.registerMigration("v8-outbox-drain") { db in
+            try db.create(index: "outbox_pending_sequence", on: "outbox", columns: ["state", "sequence"])
+        }
         return migrator
     }
 
