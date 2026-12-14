@@ -181,7 +181,7 @@ private struct SettingMatch: Identifiable {
         SettingMatch("Auto-Download New Episodes", symbol: "arrow.down.circle.dotted", path: "Settings › Downloads", keywords: "podcast show automatic follow", page: .downloads),
         SettingMatch("Device and Certificate", symbol: "iphone", path: "Settings › NeptoneD", keywords: "device name certificate expiry renew", page: .account(opensSignIn: false)),
         SettingMatch("Sync", symbol: "arrow.triangle.2.circlepath", path: "Settings", keywords: "conflict outbox retry discard offline server unreachable status", page: .sync),
-        SettingMatch("NeptoneD", symbol: "server.rack", path: "Settings", keywords: "server account library libraries sign out device", page: .account(opensSignIn: false)),
+        SettingMatch("NeptoneD", symbol: "server.rack", path: "Settings", keywords: "server account library libraries sign out device media ports", page: .account(opensSignIn: false)),
         SettingMatch("Sign in to NeptoneD", symbol: "qrcode.viewfinder", path: "Settings › NeptoneD", keywords: "connect server login enroll qr code scan paste add source", page: .account(opensSignIn: true)),
         SettingMatch("FAQ", symbol: "questionmark.circle", path: "Settings", keywords: "frequently asked questions help support", page: .faq(nil))
     ] + AppAppearance.allCases.map { appearance in

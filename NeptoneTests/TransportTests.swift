@@ -148,6 +148,27 @@ struct TransportRenewalTests {
         return transport
     }
 
+    @Test func mediaPortOverrides() async throws {
+        #expect(MediaPorts.parse("  ") == 0)
+        #expect(MediaPorts.parse("65535") == 65535)
+        for invalid in ["0", "-1", "+1", "65536", "other.host:443"] {
+            #expect(MediaPorts.parse(invalid) == nil)
+        }
+
+        let transport = try await enrolled()
+        let ports = MediaPorts(audiobooks: 8451, podcasts: 8453)
+        #expect(server.with { $0.starts.last?.config.media_ports } == MediaPorts())
+        try await transport.setMediaPorts(ports, deviceID: "dev1")
+        #expect(server.with { $0.portUpdates } == [ports])
+        await transport.stop()
+        let relaunched = makeTransport()
+        try await relaunched.start()
+        #expect(server.with { $0.starts.last?.config.media_ports } == ports)
+        #expect(server.with { $0.starts.last?.config.api_address } == "127.0.0.1:28443")
+        await relaunched.eraseCredentials()
+        #expect(try secrets.data(for: CredentialStore.mediaPortsAccount) == nil)
+    }
+
     @Test func enrollStoresCredentialAndStarts() async throws {
         let transport = try await enrolled()
         let credential = try #require(try CredentialStore(secrets: secrets).current())

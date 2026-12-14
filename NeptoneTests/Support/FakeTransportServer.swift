@@ -26,6 +26,7 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
         var enrollFailures: [EngineFailure] = []
         var enrollRequests: [EngineEnrollRequest] = []
         var starts: [(config: EngineConfiguration, key: Data)] = []
+        var portUpdates: [MediaPorts] = []
         var stops = 0
         var active: (endpoint: EngineEndpoint, key: Data)?
         var nextHandle = 1
@@ -80,6 +81,10 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
             s.active = (endpoint, key.publicKeyRaw)
             return endpoint
         }
+    }
+
+    func setMediaPorts(_ ports: MediaPorts, on endpoint: EngineEndpoint) {
+        with { $0.portUpdates.append(ports) }
     }
 
     func stop(_ endpoint: EngineEndpoint) {

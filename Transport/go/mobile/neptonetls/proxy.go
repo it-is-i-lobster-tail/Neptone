@@ -17,6 +17,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 
@@ -25,15 +26,16 @@ import (
 
 // startConfig is the input of NTStart.
 type startConfig struct {
-	APIAddress string `json:"api_address"`       // host:port of the main listener
-	ServerName string `json:"server_name"`       // DNS SAN required in the server certificate (SNI)
-	RootPEM    string `json:"root_pem"`          // the pinned server root (exactly one)
-	ChainPEM   string `json:"chain_pem"`         // device leaf + issuing intermediate
-	DeviceURI  string `json:"device_uri"`        // urn:neptone:device:<label>
-	PublicKey  string `json:"public_key"`        // base64 raw ML-DSA-65 public key of the signer
-	Connect    string `json:"connect,omitempty"` // dial override (tests); SNI and Host stay server_name
-	Port       int    `json:"port,omitempty"`    // preferred loopback port (keeps capability URLs stable)
-	Token      string `json:"token,omitempty"`   // 64 hex; per-launch secret chosen by the app
+	MediaPorts mediaPorts `json:"media_ports"`
+	APIAddress string     `json:"api_address"`       // host:port of the main listener
+	ServerName string     `json:"server_name"`       // DNS SAN required in the server certificate (SNI)
+	RootPEM    string     `json:"root_pem"`          // the pinned server root (exactly one)
+	ChainPEM   string     `json:"chain_pem"`         // device leaf + issuing intermediate
+	DeviceURI  string     `json:"device_uri"`        // urn:neptone:device:<label>
+	PublicKey  string     `json:"public_key"`        // base64 raw ML-DSA-65 public key of the signer
+	Connect    string     `json:"connect,omitempty"` // dial override (tests); SNI and Host stay server_name
+	Port       int        `json:"port,omitempty"`    // preferred loopback port (keeps capability URLs stable)
+	Token      string     `json:"token,omitempty"`   // 64 hex; per-launch secret chosen by the app
 }
 
 type startResult struct {
@@ -55,6 +57,7 @@ type stats struct {
 }
 
 type proxy struct {
+	ports  atomic.Pointer[mediaPorts]
 	token  string
 	cfg    *tls.Config
 	dialTo string
@@ -230,11 +233,13 @@ func startWith(sc startConfig, signer *swiftSigner, now time.Time) (*proxy, *sta
 		DisableCompression:    true,
 		Proxy:                 nil,
 	}
-	up := &url.URL{Scheme: "https", Host: sc.APIAddress}
+	p.ports.Store(&sc.MediaPorts)
 	p.rp = &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(up)
-			pr.Out.Host = sc.APIAddress
+			// Separate connection pools by listener while retaining the enrolled TLS config.
+			address := p.ports.Load().address(sc.APIAddress, pr.In.URL.EscapedPath())
+			pr.SetURL(&url.URL{Scheme: "https", Host: address})
+			pr.Out.Host = address
 		},
 		Transport:     p.tr,
 		FlushInterval: -1,
@@ -273,6 +278,8 @@ func startWith(sc startConfig, signer *swiftSigner, now time.Time) (*proxy, *sta
 
 func (p *proxy) close() {
 	p.srv.Close()
+	// A fast restart can precede Serve registering its listener with srv.
+	p.ln.Close()
 	p.tr.CloseIdleConnections()
 }
 
