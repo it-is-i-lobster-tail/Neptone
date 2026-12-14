@@ -125,7 +125,7 @@ actor SyncEngine {
             }
             if let playlists = snapshot.playlists {
                 // Playlists with queued local edits keep their local form until those are sent.
-                let pending = Set(try OutboxEntry.filter(Column("state") != OutboxState.failed.rawValue).fetchAll(db).compactMap(\.mutation.playlistID))
+                let pending = try Self.playlistsWithLocalEdits(in: db)
                 let incoming = Set(playlists.map(\.id))
                 for local in try Playlist.fetchAll(db) where !incoming.contains(local.id) && !pending.contains(local.id) {
                     try local.delete(db)
@@ -359,7 +359,7 @@ actor SyncEngine {
     }
 
     static func playlistsWithLocalEdits(in db: Database) throws -> Set<Playlist.ID> {
-        Set(try OutboxEntry.filter(Column("state") != OutboxState.failed.rawValue).fetchAll(db).compactMap(\.mutation.playlistID))
+        Set(try OutboxEntry.fetchAll(db).filter { $0.state != .failed || $0.mutation.isCreation }.compactMap(\.mutation.playlistID))
     }
 
     /// A server position replaces the local one unless this device has an unsent or
@@ -445,7 +445,7 @@ actor SyncEngine {
 
             do {
                 do {
-                    let receipt = try await sendOrReconcile(entry)
+                    let receipt = try await send(entry)
                     try await database.writer.write { db in try Self.acknowledge(entry, receipt: receipt, in: db) }
                     if activePulls > 0, let key = entry.coalesceKey { sentDuringPull.insert(key) }
                     report.sent += 1
@@ -500,15 +500,43 @@ actor SyncEngine {
         return report
     }
 
-    private func sendOrReconcile(_ entry: OutboxEntry) async throws -> MutationReceipt {
-        // Attempts was incremented before sending. Only previously attempted
-        // creates can have a lost response older than the server's journal.
-        if entry.mutation.isCreation, entry.attempts > 1, Date().timeIntervalSince(entry.createdAt) >= 45 * 86_400,
-           var receipt = try await remote.recoverCreation(entry.mutation) {
-            receipt.inferredFromCatalog = true
-            return receipt
+    private func send(_ entry: OutboxEntry) async throws -> MutationReceipt {
+        guard entry.mutation.isCreation else {
+            return try await remote.send(entry.mutation, idempotencyKey: entry.id)
         }
-        return try await remote.send(entry.mutation, idempotencyKey: entry.id)
+        let request: CreationRequest
+        if let saved = try await database.writer.read({ db in try CreationRequest.fetchOne(db, key: entry.id) }) {
+            request = saved
+        } else {
+            // Rows already attempted before migration could only have used the
+            // original endpoint. The enqueue time bounds their journal age.
+            let first = entry.attempts == 1
+            let started = first ? Date() : entry.createdAt
+            if !first { try Self.requireReplayWindow(since: started) }
+            let body = try await remote.prepareBookmark(entry.mutation)
+            request = try await database.writer.write { db in
+                let account = try AppDatabase.codable(ServerAccount.self, for: .account, in: db)
+                let prepared = CreationRequest(id: entry.id, durable: first && account?.durableCreates == true,
+                                               firstAttempt: started, bookmark: body)
+                try prepared.insert(db)
+                return prepared
+            }
+        }
+        // Never fall back from a durable POST after a downgrade. A matching
+        // title, track list, label or position cannot establish ownership.
+        if !request.durable { try Self.requireReplayWindow(since: request.firstAttempt) }
+        let receipt = try await remote.sendCreation(entry.mutation, request: request)
+        guard let id = receipt.createdID, !id.isEmpty, !id.hasPrefix("local-"),
+              receipt.playlist == nil || receipt.playlist?.id == id else {
+            throw RemoteAPIError.transient("The server did not confirm the created item’s identity.")
+        }
+        return receipt
+    }
+
+    private static func requireReplayWindow(since start: Date) throws {
+        guard (0..<(45 * 86_400)).contains(Date().timeIntervalSince(start)) else {
+            throw RemoteAPIError.rejected(status: 409, code: "ambiguous_offline_create")
+        }
     }
 
     /// Account-state pulls in progress, and the coalesce keys of changes sent meanwhile.
@@ -516,14 +544,6 @@ actor SyncEngine {
     private var sentDuringPull = Set<String>()
 
     private static func acknowledge(_ entry: OutboxEntry, receipt: MutationReceipt, in db: Database) throws {
-        if receipt.inferredFromCatalog, let key = entry.mutation.serialKey {
-            // Never aim a queued edit or deletion at an object identified only
-            // by matching content. A second identical object may already exist.
-            let followers = try OutboxEntry.filter(Column("sequence") > entry.sequence).fetchAll(db)
-            if followers.contains(where: { $0.mutation.serialKey == key }) {
-                throw RemoteAPIError.rejected(status: 409, code: "ambiguous_offline_create")
-            }
-        }
         try entry.delete(db)
         try acknowledgePlaylistAndQueue(entry.mutation, receipt: receipt, in: db)
         guard case .setProgress(let ref, _, _, let base) = entry.mutation, let revision = receipt.newRevision else { return }

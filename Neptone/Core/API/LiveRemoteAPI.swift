@@ -120,6 +120,7 @@ struct NeptoneAPI: Sendable {
         case (_, "device_expired"), (_, "stream_ended"): return .reenrollRequired
         case (401, _): return .unauthorized
         case (404, _): return .notFound
+        case (410, "creation_deleted"): return .rejected(status: 410, code: problem.code)
         case (410, _), (_, "cursor_expired"): return .cursorExpired
         case (412, _): return .staleRevision(current: nil)
         case (409, "idempotency_in_progress"), (429, _), (408, _): return .transient(problem.description)
@@ -517,25 +518,67 @@ struct LiveRemoteAPI: RemoteAPI {
 
     // MARK: Mutations
 
-    func recoverCreation(_ mutation: OutboxMutation) async throws -> MutationReceipt? {
-        let ambiguous = RemoteAPIError.rejected(status: 409, code: "ambiguous_offline_create")
+    func prepareBookmark(_ mutation: OutboxMutation) async throws -> Data? {
+        guard case .createBookmark(let ref, let position, let note, _) = mutation else { return nil }
+        let body: Schemas.BookmarkCreate
+        switch ref.kind {
+        case .audiobooks:
+            guard let book = await catalog.book(ref.id), let (track, offset) = book.trackPosition(at: position) else { throw RemoteAPIError.notFound }
+            body = .BookBookmarkCreate(.init(bookId: ref.id, trackId: track.id, positionMs: CatalogMapping.milliseconds(offset), mediaRevision: track.audioVersion, label: note))
+        case .podcasts:
+            guard let edition = await catalog.episode(ref.id)?.editionID else { throw RemoteAPIError.notFound }
+            body = .EpisodeBookmarkCreate(.init(episodeId: ref.id, editionId: edition, positionMs: CatalogMapping.milliseconds(position), label: note))
+        case .music:
+            throw RemoteAPIError.rejected(status: 400, code: "bookmarks_not_supported_for_music")
+        }
+        return try JSONEncoder().encode(body)
+    }
+
+    func sendCreation(_ mutation: OutboxMutation, request: CreationRequest) async throws -> MutationReceipt {
+        let key = request.id.uuidString.lowercased()
         switch mutation {
-        case .createBookmark(let ref, let position, let note, _):
-            guard let bookmarks = try await allBookmarks(books: nil) else { throw ambiguous }
-            let matches = bookmarks.filter {
-                $0.ref == ref && $0.note == note &&
-                    CatalogMapping.milliseconds($0.position) == CatalogMapping.milliseconds(position)
-            }
-            guard matches.count <= 1 else { throw ambiguous }
-            return matches.first.map { MutationReceipt(createdID: $0.id) }
         case .createPlaylist(_, let name, let trackIDs):
-            guard let playlists = try await allPlaylists() else { throw ambiguous }
-            let matches = playlists.filter { $0.title == name }
-            guard let match = matches.first else { return nil }
-            guard matches.count == 1, match.trackIDs == trackIDs else { throw ambiguous }
-            return MutationReceipt(newRevision: match.revision, createdID: match.id, playlist: match)
+            let body = Schemas.PlaylistCreate(name: name, trackIds: trackIDs.isEmpty ? nil : trackIDs)
+            let value: Schemas.Playlist
+            if request.durable {
+                let (output, capture) = try await api.call { client in
+                    try await client.createDurablePlaylist(headers: .init(idempotencyKey: key), body: .json(body))
+                }
+                guard case .created(let created) = output else { throw NeptoneAPI.failure(capture) }
+                value = try created.body.json
+            } else {
+                let (output, capture) = try await api.call { client in
+                    try await client.createPlaylist(headers: .init(idempotencyKey: key), body: .json(body))
+                }
+                guard case .created(let created) = output else { throw NeptoneAPI.failure(capture) }
+                value = try created.body.json
+            }
+            let playlist = CatalogMapping.playlist(value)
+            return MutationReceipt(newRevision: playlist.revision, createdID: playlist.id, playlist: playlist)
+
+        case .createBookmark:
+            guard let data = request.bookmark else { throw RemoteAPIError.rejected(status: 400, code: "missing_bookmark_body") }
+            let body = try JSONDecoder().decode(Schemas.BookmarkCreate.self, from: data)
+            let value: Schemas.CreatedBookmark
+            if request.durable {
+                let (output, capture) = try await api.call { client in
+                    try await client.createDurableBookmark(headers: .init(idempotencyKey: key), body: .json(body))
+                }
+                guard case .created(let created) = output else { throw NeptoneAPI.failure(capture) }
+                value = try created.body.json
+            } else {
+                let (output, capture) = try await api.call { client in
+                    try await client.createBookmark(headers: .init(idempotencyKey: key), body: .json(body))
+                }
+                guard case .created(let created) = output else { throw NeptoneAPI.failure(capture) }
+                value = try created.body.json
+            }
+            switch value {
+            case .BookBookmark(let mark): return MutationReceipt(createdID: mark.id)
+            case .EpisodeBookmark(let mark): return MutationReceipt(createdID: mark.id)
+            }
         default:
-            return nil
+            throw RemoteAPIError.rejected(status: 400, code: "expected_creation")
         }
     }
 
@@ -564,16 +607,9 @@ struct LiveRemoteAPI: RemoteAPI {
             guard case .ok = output else { throw NeptoneAPI.failure(capture) }
             return MutationReceipt()
 
-        case .createPlaylist(_, let name, let trackIDs):
-            let (output, capture) = try await api.call { client in
-                try await client.createPlaylist(
-                    headers: .init(idempotencyKey: key),
-                    body: .json(.init(name: name, trackIds: trackIDs.isEmpty ? nil : trackIDs))
-                )
-            }
-            guard case .created(let created) = output else { throw NeptoneAPI.failure(capture) }
-            let playlist = CatalogMapping.playlist(try created.body.json)
-            return MutationReceipt(newRevision: playlist.revision, createdID: playlist.id, playlist: playlist)
+        case .createPlaylist, .createBookmark:
+            let request = CreationRequest(id: idempotencyKey, durable: false, firstAttempt: clock(), bookmark: try await prepareBookmark(mutation))
+            return try await sendCreation(mutation, request: request)
 
         case .renamePlaylist(let id, let name):
             let revision = try await playlistRevision(id)
@@ -688,27 +724,6 @@ struct LiveRemoteAPI: RemoteAPI {
                 guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
                 return MutationReceipt(newRevision: Self.revision(fromETag: ok.headers.eTag))
             }
-
-        case .createBookmark(let ref, let position, let note, _):
-            let body: Schemas.BookmarkCreate
-            switch ref.kind {
-            case .audiobooks:
-                guard let book = await catalog.book(ref.id), let (track, offset) = book.trackPosition(at: position) else { throw RemoteAPIError.notFound }
-                body = .BookBookmarkCreate(.init(bookId: ref.id, trackId: track.id, positionMs: CatalogMapping.milliseconds(offset), mediaRevision: track.audioVersion, label: note))
-            case .podcasts:
-                guard let edition = await catalog.episode(ref.id)?.editionID else { throw RemoteAPIError.notFound }
-                body = .EpisodeBookmarkCreate(.init(episodeId: ref.id, editionId: edition, positionMs: CatalogMapping.milliseconds(position), label: note))
-            case .music:
-                throw RemoteAPIError.rejected(status: 400, code: "bookmarks_not_supported_for_music")
-            }
-            let (output, capture) = try await api.call { client in try await client.createBookmark(headers: .init(idempotencyKey: key), body: .json(body)) }
-            guard case .created(let created) = output else { throw NeptoneAPI.failure(capture) }
-            let id: String? = switch try? created.body.json {
-            case .BookBookmark(let mark): mark.id
-            case .EpisodeBookmark(let mark): mark.id
-            case nil: nil
-            }
-            return MutationReceipt(createdID: id)
 
         case .deleteBookmark(let id):
             let (output, capture) = try await api.call { client in try await client.deleteBookmark(path: .init(id: id), headers: .init(idempotencyKey: key)) }

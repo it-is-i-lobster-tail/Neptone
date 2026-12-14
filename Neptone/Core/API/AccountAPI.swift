@@ -15,7 +15,9 @@ struct AccountAPI: Sendable {
     func me() async throws -> Me {
         let (output, capture) = try await api.call { client in try await client.getMe() }
         guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
-        return Me(account: Self.account(try ok.body.json))
+        var account = Self.account(try ok.body.json)
+        account.durableCreates = ok.headers.neptoneDurableCreates == "1"
+        return Me(account: account)
     }
 
     /// The `ServerAccount` fields `/me` knows; name and address come from enrollment.

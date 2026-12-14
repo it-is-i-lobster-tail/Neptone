@@ -98,6 +98,10 @@ paths:
       responses:
         '200':
           description: Account, device and server capabilities
+          headers:
+            Neptone-Durable-Creates:
+              description: Value 1 advertises durable playlist and bookmark creation.
+              schema: {type: string}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Me'}
@@ -193,6 +197,48 @@ paths:
         '409':
           description: Media changed, edition unavailable or bookmark limit reached
           x-neptone-error-codes: [media_revision_changed, episode_edition_unavailable, bookmark_limit, idempotency_in_progress]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /me/durable/bookmarks:
+    post:
+      operationId: createDurableBookmark
+      tags: [account]
+      summary: Create a bookmark with a permanent request identity
+      description: |
+        Requires a stable Idempotency-Key. A retry returns the same resource
+        even after the ordinary replay window expires. If the resource was
+        deleted, the key remains reserved and the server returns 410.
+      x-neptone-status: implemented
+      parameters:
+        - {$ref: '#/components/parameters/DurableCreationKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BookmarkCreate'}
+      responses:
+        '201':
+          description: Created bookmark
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CreatedBookmark'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/DeviceRequired'}
+        '403': {$ref: '#/components/responses/ForbiddenWrite'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: Media changed, edition unavailable or bookmark limit reached
+          x-neptone-error-codes: [media_revision_changed, episode_edition_unavailable, bookmark_limit, idempotency_in_progress]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '410':
+          description: The original resource was deleted
+          x-neptone-error-codes: [creation_deleted]
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -1525,6 +1571,51 @@ paths:
         '409':
           description: Playlist or item limit reached
           x-neptone-error-codes: [playlist_limit, playlist_item_limit, idempotency_in_progress]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '422': {$ref: '#/components/responses/IdempotencyKeyReused'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /me/durable/playlists:
+    post:
+      operationId: createDurablePlaylist
+      tags: [music]
+      summary: Create a playlist with a permanent request identity
+      description: |
+        Requires a stable Idempotency-Key. A retry returns the same resource
+        even after the ordinary replay window expires. If the resource was
+        deleted, the key remains reserved and the server returns 410.
+      x-neptone-status: implemented
+      parameters:
+        - {$ref: '#/components/parameters/DurableCreationKey'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PlaylistCreate'}
+      responses:
+        '201':
+          description: Created playlist
+          headers:
+            ETag: {$ref: '#/components/headers/RevisionETagRequired'}
+            Location: {$ref: '#/components/headers/Location'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Playlist'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/DeviceRequired'}
+        '403': {$ref: '#/components/responses/ForbiddenWrite'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409':
+          description: Playlist or item limit reached
+          x-neptone-error-codes: [playlist_limit, playlist_item_limit, idempotency_in_progress]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '410':
+          description: The original resource was deleted
+          x-neptone-error-codes: [creation_deleted]
           content:
             application/json:
               schema: {$ref: '#/components/schemas/Problem'}
@@ -2946,6 +3037,12 @@ components:
       in: header
       description: '`*` to create state that must not exist yet. Mutually exclusive with `If-Match`.'
       schema: {type: string, enum: ['*']}
+    DurableCreationKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Account-scoped UUID permanently identifying this creation. Reuse with a different request returns 422.
+      schema: {$ref: '#/components/schemas/Uuid'}
     IdempotencyKey:
       name: Idempotency-Key
       in: header
@@ -3509,6 +3606,7 @@ components:
         - episode_edition_unavailable
         - idempotency_key_reused
         - idempotency_in_progress
+        - creation_deleted
         - cursor_expired
         - profile_unavailable
         - representation_not_ready
@@ -5280,7 +5378,7 @@ components:
       required: [id, actor, operation, target, created_at, console_session]
       properties:
         id: {$ref: '#/components/schemas/OpaqueId'}
-        actor: {type: string, description: 'Account id, or `offline` for CLI recovery actions'}
+        actor: {type: string, description: 'Account id, `account:operator-slug` for named console operators, or `offline` for CLI recovery actions'}
         operation: {type: string, example: replace-grants}
         target: {type: string}
         created_at: {$ref: '#/components/schemas/Timestamp'}

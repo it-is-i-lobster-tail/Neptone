@@ -42,6 +42,7 @@ struct FailedChange: Hashable, Sendable, Identifiable {
     var summary: String
     var reason: String
     var createdAt: Date
+    var canRetry = true
 }
 
 struct SyncIssues: Hashable, Sendable {
@@ -86,7 +87,8 @@ struct StoreSyncIssuesRepository: SyncIssuesRepository {
             }
             issues.playlistConflicts.sort { $0.since < $1.since }
             issues.failedChanges = try entries.filter { $0.state == .failed }.map { entry in
-                FailedChange(id: entry.id, summary: try Self.describe(entry.mutation, in: db), reason: Self.reason(entry.lastError), createdAt: entry.createdAt)
+                FailedChange(id: entry.id, summary: try Self.describe(entry.mutation, in: db), reason: Self.reason(entry.lastError),
+                             createdAt: entry.createdAt, canRetry: Self.canRetry(entry.lastError))
             }
             return issues
         }
@@ -127,8 +129,16 @@ struct StoreSyncIssuesRepository: SyncIssuesRepository {
 
     func retry(_ change: FailedChange) async throws {
         try await database.writer.write { db in
-            // A new idempotency key: the server answered the old one for good.
-            guard var entry = try OutboxEntry.fetchOne(db, key: change.id), entry.state == .failed else { return }
+            guard var entry = try OutboxEntry.fetchOne(db, key: change.id), entry.state == .failed,
+                  Self.canRetry(entry.lastError) else { return }
+            // A new create key could duplicate an item after a lost response.
+            // Keep its route, payload and original replay deadline as well.
+            if entry.mutation.isCreation {
+                entry.state = .pending
+                entry.lastError = nil
+                try entry.update(db)
+                return
+            }
             try entry.delete(db)
             entry.id = UUID()
             entry.state = .pending
@@ -161,10 +171,18 @@ struct StoreSyncIssuesRepository: SyncIssuesRepository {
         database.changes(tracking: ["outbox", "keyValue", "playlist"])
     }
 
+    private static func canRetry(_ error: String?) -> Bool {
+        guard let error else { return true }
+        return !error.contains("ambiguous_offline_create") && !error.contains("creation_deleted")
+    }
+
     private static func reason(_ error: String?) -> String {
         guard let error else { return "The server refused this change." }
         if error.contains("ambiguous_offline_create") {
-            return "Check the server library first. Retrying may create another copy."
+            return "The server can no longer confirm this change. Check your library before discarding the local copy and its pending edits."
+        }
+        if error.contains("creation_deleted") {
+            return "This item was deleted on the server. Discard the local copy and its pending edits."
         }
         if error.hasPrefix("notFound") { return "It’s no longer on the server." }
         if error.hasPrefix("rejected") { return "The server refused this change." }

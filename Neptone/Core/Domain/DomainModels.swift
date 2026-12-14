@@ -202,6 +202,8 @@ struct ServerAccount: Hashable, Sendable, Codable {
     var displayName: String?
     /// Server modules (`audiobooks`, `podcast`, `music`, `downloads`, `transcoding`…).
     var features: Set<String>?
+    /// Advertised by the authenticated /me response. Missing in older account snapshots.
+    var durableCreates: Bool?
     var certificateNotAfter: Date?
     var certificateRenewAfter: Date?
     /// The device's name on the server (the last part of its `urn:neptone:device:` URI).

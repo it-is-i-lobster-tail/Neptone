@@ -263,8 +263,10 @@ struct SyncSettingsScreen: View {
                                 .font(.footnote)
                                 .foregroundStyle(theme.secondary)
                             HStack(spacing: 16) {
-                                Button("Try Again") { model.retry(change) }
-                                    .accessibilityIdentifier("sync.retry")
+                                if change.canRetry {
+                                    Button("Try Again") { model.retry(change) }
+                                        .accessibilityIdentifier("sync.retry")
+                                }
                                 Button("Discard", role: .destructive) { model.discard(change) }
                                     .accessibilityIdentifier("sync.discard")
                             }

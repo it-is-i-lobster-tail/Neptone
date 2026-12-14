@@ -95,6 +95,7 @@ actor StoreAccountRepository: AccountRepository {
         account.grants = me.grants
         account.displayName = me.displayName
         account.features = me.features
+        account.durableCreates = me.durableCreates
         account.certificateNotAfter = me.certificateNotAfter
         account.certificateRenewAfter = me.certificateRenewAfter
         account.deviceName = me.deviceName

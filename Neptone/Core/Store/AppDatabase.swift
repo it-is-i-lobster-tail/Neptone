@@ -106,7 +106,7 @@ final class AppDatabase: Sendable {
 
     // MARK: Migrations
 
-    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites", "v6-track-ratings", "v7-no-offline-limit", "v8-outbox-drain"]
+    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites", "v6-track-ratings", "v7-no-offline-limit", "v8-outbox-drain", "v9-creation-requests"]
 
     /// Migrations are append-only. Never edit a shipped migration; add a new one.
     static var migrator: DatabaseMigrator {
@@ -319,6 +319,14 @@ final class AppDatabase: Sendable {
 
         migrator.registerMigration("v8-outbox-drain") { db in
             try db.create(index: "outbox_pending_sequence", on: "outbox", columns: ["state", "sequence"])
+        }
+        migrator.registerMigration("v9-creation-requests") { db in
+            try db.create(table: "creationRequest") { t in
+                t.primaryKey("id", .blob).references("outbox", onDelete: .cascade)
+                t.column("durable", .boolean).notNull()
+                t.column("firstAttempt", .datetime).notNull()
+                t.column("bookmark", .blob)
+            }
         }
         return migrator
     }

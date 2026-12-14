@@ -267,6 +267,19 @@ enum OutboxState: String, Codable, Hashable, Sendable, DatabaseValueConvertible 
     case failed
 }
 
+/// Persisted before sending. An upgrade must never move a retry to a different
+/// endpoint or translate an old bookmark against a newly replaced audio file.
+/// The playlist request is already fully specified by the frozen mutation.
+struct CreationRequest: Codable, FetchableRecord, PersistableRecord, Sendable {
+    static let databaseTableName = "creationRequest"
+    let id: UUID
+    let durable: Bool
+    let firstAttempt: Date
+    // Store the generated oneOf payload as JSON bytes. Its custom decoder
+    // swallows GRDB’s signal to retry nested records with JSONDecoder.
+    let bookmark: Data?
+}
+
 struct OutboxEntry: Codable, FetchableRecord, PersistableRecord, Hashable, Sendable, Identifiable {
     static let databaseTableName = "outbox"
     /// Idempotency key. Never reused for a different payload once it may have been sent.
