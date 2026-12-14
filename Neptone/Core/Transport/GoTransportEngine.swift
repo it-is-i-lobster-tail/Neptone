@@ -45,10 +45,6 @@ final class GoTransportEngine: TransportEngine, @unchecked Sendable {
                               notAfter: Date(timeIntervalSince1970: TimeInterval(started.not_after)))
     }
 
-    func setMediaPorts(_ ports: MediaPorts, on endpoint: EngineEndpoint) {
-        NTSetMediaPorts(Int32(endpoint.handle), ports.audiobooks, ports.music, ports.podcasts)
-    }
-
     func stop(_ endpoint: EngineEndpoint) {
         NTStop(Int32(endpoint.handle))
         let box = lock.withLock { boxes.removeValue(forKey: endpoint.handle) }

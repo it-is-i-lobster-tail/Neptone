@@ -14,7 +14,6 @@ protocol TransportEngine: Sendable {
 
     /// Starts a loopback proxy to the main listener presenting `credential`, signing with `key`.
     func start(_ configuration: EngineConfiguration, key: any DeviceKey) throws(EngineFailure) -> EngineEndpoint
-    func setMediaPorts(_ ports: MediaPorts, on endpoint: EngineEndpoint)
     func stop(_ endpoint: EngineEndpoint)
     func closeIdleConnections(_ endpoint: EngineEndpoint)
 
@@ -54,7 +53,6 @@ struct EngineEnrollResult: Decodable, Sendable {
 }
 
 struct EngineConfiguration: Encodable, Sendable {
-    var media_ports = MediaPorts()
     var api_address: String
     var server_name: String
     var root_pem: String

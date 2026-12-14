@@ -6,7 +6,7 @@
 //   - NTEnroll performs enrollment trust-order steps 3–5 against the enrollment
 //     listener with the server root pinned by its SHA-256 from the QR code.
 //   - NTStart runs a loopback HTTP/1.1 proxy on 127.0.0.1 that forwards /v1/
-//     requests to configured listeners over the strict mTLS profile, guarded by a
+//     requests to the main listener over the strict mTLS profile, guarded by a
 //     per-launch secret (Bearer header or /_t/<token>/ capability path).
 //
 // The device private key never enters Go: signing calls back into Swift.
@@ -92,16 +92,6 @@ func NTStop(h C.int) {
 	mu.Unlock()
 	if p != nil {
 		p.close()
-	}
-}
-
-//export NTSetMediaPorts
-func NTSetMediaPorts(h C.int, audiobooks, music, podcasts C.ushort) {
-	mu.Lock()
-	p := instances[int(h)]
-	mu.Unlock()
-	if p != nil {
-		p.ports.Store(&mediaPorts{uint16(audiobooks), uint16(music), uint16(podcasts)})
 	}
 }
 

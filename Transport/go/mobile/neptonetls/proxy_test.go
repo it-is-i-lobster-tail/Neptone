@@ -27,7 +27,7 @@ func newMainServer(t *testing.T, lab *tlstest.Lab, cfg *tls.Config) *mainServer 
 	}
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		uri := r.TLS.PeerCertificates[0].URIs[0].String()
-		fmt.Fprintf(w, `{"listener":%q,"path":%q,"raw":%q,"device":%q,"group":%q}`, ln.Addr().String(), r.URL.Path, r.URL.EscapedPath(), uri, r.TLS.CurveID)
+		fmt.Fprintf(w, `{"path":%q,"raw":%q,"device":%q,"group":%q}`, r.URL.Path, r.URL.EscapedPath(), uri, r.TLS.CurveID)
 	})}
 	go srv.Serve(ln)
 	t.Cleanup(func() { srv.Close() })

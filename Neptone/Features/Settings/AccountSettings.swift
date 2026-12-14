@@ -154,11 +154,6 @@ struct AccountSettingsScreen: View {
                 Section("Server") {
                     LabeledContent("Name", value: account.serverName)
                     LabeledContent("Address", value: account.apiAddress)
-                    if let transport = dependencies.transport {
-                        NavigationLink("Media Ports") {
-                            MediaPortSettings(transport: transport, account: account)
-                        }
-                    }
                 }
                 .settingsRows(theme)
 

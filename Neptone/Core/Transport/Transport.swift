@@ -112,16 +112,6 @@ actor Transport {
         active ?? (try? store.pending()) ?? (try? store.current()) ?? nil
     }
 
-    func mediaPorts() -> MediaPorts {
-        credential().map(store.mediaPorts(for:)) ?? MediaPorts()
-    }
-
-    func setMediaPorts(_ ports: MediaPorts, deviceID: String) throws {
-        guard let credential = credential(), credential.deviceID == deviceID else { throw TransportError.notEnrolled }
-        try store.saveMediaPorts(ports, for: credential)
-        if let endpoint { engine.setMediaPorts(ports, on: endpoint) }
-    }
-
     // MARK: Lifecycle
 
     /// Starts the engine with the stored credential (pending first, see `CredentialStore`).
@@ -193,9 +183,8 @@ actor Transport {
             throw TransportError.engine(EngineFailure(kind: .invalidInput, message: "device key unavailable: \(error)"))
         }
         do {
-            var configuration = EngineConfiguration(credential: credential, connect: connectOverride, port: preferredPort, token: token)
-            configuration.media_ports = store.mediaPorts(for: credential)
-            let started = try engine.start(configuration, key: key)
+            let started = try engine.start(EngineConfiguration(credential: credential, connect: connectOverride,
+                                                               port: preferredPort, token: token), key: key)
             endpoint = started
             preferredPort = started.port
             active = credential

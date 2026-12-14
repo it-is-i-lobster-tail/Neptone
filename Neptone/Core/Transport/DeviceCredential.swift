@@ -99,7 +99,6 @@ struct CredentialStore: Sendable {
         try setRenewalKey(nil)
         try setPending(nil)
         try setCurrent(nil)
-        try secrets.set(nil, for: Self.mediaPortsAccount)
     }
 
     static func encode(_ credential: DeviceCredential) throws -> Data {
