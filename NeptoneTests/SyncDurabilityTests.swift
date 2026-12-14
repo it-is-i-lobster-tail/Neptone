@@ -56,6 +56,44 @@ struct SyncDurabilityTests {
         #expect(reporter.unsaved.isEmpty)
     }
 
+    @Test @MainActor func retrySavesTheNewestThrottledPositionAfterAnOutboxFailure() async throws {
+        let db = try AppDatabase.inMemory()
+        let repo = StoreListeningStateRepository(database: db)
+        let ref = MediaRef(.podcasts, "show")
+        let reporter = ProgressReporter(repository: repo, now: { Date(timeIntervalSince1970: 100) })
+        try await db.writer.write { db in
+            try db.execute(sql: "CREATE TRIGGER full_disk BEFORE INSERT ON outbox BEGIN SELECT RAISE(ABORT,'outbox full'); END")
+        }
+        reporter.record(ref, position: 14, duration: 20, force: true)
+        reporter.record(ref, position: 19, duration: 20, force: false)
+        await reporter.flush()
+        #expect(try await repo.allProgress().isEmpty, "the position and outbox must roll back together")
+        #expect(reporter.unsaved == [ref])
+        try await db.writer.write { db in try db.execute(sql: "DROP TRIGGER full_disk") }
+        reporter.retryFailed()
+        await reporter.flush()
+        #expect(try await repo.allProgress()[ref]?.position == 19)
+        #expect(try db.outboxEntries().map(\.mutation) == [.setProgress(ref: ref, position: 19, isFinished: false, baseRevision: nil)])
+        #expect(reporter.unsaved.isEmpty)
+    }
+
+    @Test @MainActor func clockRollbackAndCorrectedDurationDoNotSuppressCheckpoints() async throws {
+        let db = try AppDatabase.inMemory()
+        let repo = StoreListeningStateRepository(database: db)
+        let ref = MediaRef(.audiobooks, "book")
+        let clock = ManualWallClock()
+        let reporter = ProgressReporter(repository: repo, now: { clock.now() })
+        reporter.record(ref, position: 35, duration: 90, force: false)
+        clock.advance(by: -3600)
+        reporter.record(ref, position: 42, duration: 90, force: false)
+        await reporter.flush()
+        #expect(try await repo.allProgress()[ref]?.position == 42)
+        reporter.record(ref, position: 42, duration: 42, force: true)
+        await reporter.flush()
+        #expect(try await repo.allProgress()[ref]?.isFinished == true)
+        #expect(try db.outboxEntries().count == 1)
+    }
+
     @Test func receiptCommitFailure() async throws {
         let db = try AppDatabase.inMemory()
         let remote = FakeRemoteAPI()
