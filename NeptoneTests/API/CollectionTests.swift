@@ -23,6 +23,21 @@ struct CollectionTests {
         ids.compactMap { id in library.items.first { $0.id == id } }.map { DownloadsModel.request(for: $0, group: group) }
     }
 
+    @Test(arguments: ["", "  "])
+    func missingAuthorHasAReadableLabelAndKeepsItsOwnRoute(_ missing: String) throws {
+        var untagged = Fixtures.book("missing")
+        untagged.authors = missing.isEmpty ? [] : [missing]
+        var named = Fixtures.book("named")
+        named.authors = ["Unknown Author"]
+        let catalog = LibraryCatalog(items: [MediaItem(untagged), MediaItem(named)], playlists: [], recentChannels: [])
+        let index = LibraryIndex.author(missing)
+        let link = try #require(catalog.authors.first { $0.route == .index(index) })
+        #expect(link.title == "Unknown Author")
+        #expect(index.title == link.title)
+        #expect(catalog.items(in: index).map(\.id) == ["missing"])
+        #expect(catalog.items(in: .author("Unknown Author")).map(\.id) == ["named"])
+    }
+
     @Test func anAlbumIsOneServerDownloadWithAVisibleRecordPerTrack() async throws {
         let (_, library, downloads) = try await connect()
         let album = DownloadGroup(kind: .album, id: FakeNeptoneServer.albumID)

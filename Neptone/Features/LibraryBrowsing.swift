@@ -37,7 +37,8 @@ enum LibraryIndex: Hashable {
         case .albums: "Albums"
         case .playlists: "Playlists"
         case .favorites: "Favourites"
-        case .artist(let name), .author(let name): name
+        case .artist(let name): name
+        case .author(let name): name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Unknown Author" : name
         }
     }
 }
@@ -146,11 +147,14 @@ struct LibraryCatalog {
 
     var authors: [LibraryLink] {
         creators.map { name, books in
-            LibraryLink(
-                title: name,
+            // Keep the original key for filtering, even if a real author
+            // happens to have the same name as the placeholder.
+            let index = LibraryIndex.author(name)
+            return LibraryLink(
+                title: index.title,
                 subtitle: countLabel(books.count, singular: "book"),
                 icon: "person",
-                route: .index(.author(name))
+                route: .index(index)
             )
         }
     }

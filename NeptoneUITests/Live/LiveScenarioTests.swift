@@ -180,18 +180,35 @@ final class E03_Audiobook: LiveE2ETestCase {
         } else {
             knownGap("The Selfish Giant has no chapter marks in this corpus (the server reports 0 chapters), so there is no chapter list to open.") { false }
         }
+        // The smaller simulator can spend a minute waiting for a menu
+        // animation to settle while the playback timeline is advancing.
+        // Pause before opening menus so the book cannot end under the picker.
+        let transport = try waitFor(app.buttons["player.playPause"])
+        transport.tap()
+        try await eventually("paused before changing playback options", timeout: 8, interval: 0.25) {
+            transport.label == "Play"
+        }
+        let paused = try XCTUnwrap(playerPosition())
         let speed = try waitFor(app.buttons["player.speed"])
         speed.tap()
         try waitFor(app.buttons["1.5×"]).tap()
-        XCTAssertEqual(app.buttons["player.speed"].value as? String, "1.5×")
+        try await eventually("speed menu closed at 1.5×", timeout: 8, interval: 0.25) {
+            speed.isHittable && speed.value as? String == "1.5×"
+        }
         let sleep = try waitFor(app.buttons["player.sleepTimer"])
         sleep.tap()
-        let option = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'minutes' OR label CONTAINS[c] 'End of'")).firstMatch
-        try waitFor(option).tap()
-        XCTAssertNotEqual(app.buttons["player.sleepTimer"].value as? String, "Off")
+        try waitFor(app.buttons["15 Minutes"]).tap()
+        try await eventually("sleep timer set to 15 minutes", timeout: 8, interval: 0.25) {
+            sleep.isHittable && sleep.value as? String == "15 min"
+        }
         attachScreenshot("speed and sleep timer")
 
-        app.buttons["player.playPause"].tap() // pause: the position to keep
+        transport.tap()
+        try waitForPlayback(past: paused + 2)
+        transport.tap()
+        try await eventually("paused for relaunch", timeout: 8, interval: 0.25) {
+            transport.label == "Play"
+        }
         let kept = try XCTUnwrap(playerPosition())
         closePlayer()
 

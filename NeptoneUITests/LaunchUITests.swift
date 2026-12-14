@@ -278,6 +278,30 @@ final class SpokenControlsUITests: NeptoneUITestCase {
         XCTAssertEqual(app.buttons["player.sleepTimer"].value as? String, "Off")
     }
 
+    func testPausedAudiobookAcceptsSpeedAndSleepTimerBeforeResume() {
+        tab("Audiobooks")
+        waitFor(button("Resume")).tap()
+        let transport = waitFor(app.buttons["player.playPause"])
+        transport.tap()
+        XCTAssertTrue(transport.wait(for: \.label, toEqual: "Play", timeout: 5))
+
+        let speed = waitFor(app.buttons["player.speed"])
+        speed.tap()
+        waitFor(app.buttons["1.5×"]).tap()
+        expectation(for: NSPredicate(format: "value == %@", "1.5×"), evaluatedWith: speed)
+        waitForExpectations(timeout: 5)
+        let sleep = waitFor(app.buttons["player.sleepTimer"])
+        sleep.tap()
+        waitFor(app.buttons["15 Minutes"]).tap()
+        expectation(for: NSPredicate(format: "value == %@", "15 min"), evaluatedWith: sleep)
+        waitForExpectations(timeout: 5)
+
+        transport.tap()
+        XCTAssertTrue(transport.wait(for: \.label, toEqual: "Pause", timeout: 5))
+        XCTAssertEqual(speed.value as? String, "1.5×")
+        XCTAssertEqual(sleep.value as? String, "15 min")
+    }
+
     func testAudiobookOffersEndOfChapter() {
         tab("Audiobooks")
         waitFor(button("Resume")).tap()
