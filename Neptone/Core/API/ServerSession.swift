@@ -109,7 +109,6 @@ actor ServerSession {
         do {
             let me = try await accountAPI.me()
             await account.update(from: me.account)
-            if let serverTime = me.serverTime { await downloads?.noteServerContact(serverTime: serverTime) }
             if let engine { _ = try await engine.sync() }
             await queueNewEpisodes()
             await refreshPlaylistDownloads()

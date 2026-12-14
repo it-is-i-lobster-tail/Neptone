@@ -102,7 +102,6 @@ struct LiveStackIntegrationTests {
         #expect(ranged.response.status.code == 206)
         #expect(ranged.response.headerFields[HTTPField.Name("X-Neptone-Representation-State")!] == "cached")
         #expect(ranged.response.headerFields[.eTag]?.hasPrefix("\"") == true)
-        #expect(ranged.serverDate != nil)
         if let body = ranged.body { #expect(try await Data(collecting: body, upTo: 64).count == 10) }
         try await play(engine, item(track, transcoded, fixture), from: 50, expect: 50, label: "cached 64 seek 50 s")
         engine.stop()

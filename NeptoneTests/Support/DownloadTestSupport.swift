@@ -118,7 +118,6 @@ struct DownloadHarness {
     let secrets = InMemorySecretStore()
     let network: ManualNetworkMonitor
     let clock = ManualWallClock()
-    let monotonic = ManualMonotonicClock()
     let fetcher: FakeDownloadFetcher
     let manager: DownloadManager
 
@@ -136,13 +135,8 @@ struct DownloadHarness {
         manager = DownloadManager(
             database: self.database, directory: self.directory, fetcher: serverFetcher ?? self.fetcher,
             keyring: DownloadKeyring(secrets: store), network: self.network,
-            storage: FixedStorageInspector(bytes: storage), clock: clock, monotonic: monotonic, syncInterval: 16 * 1_024
+            storage: FixedStorageInspector(bytes: storage), clock: clock, syncInterval: 16 * 1_024
         )
-    }
-
-    /// A successful server exchange at the server's `time` (defaults to the device clock).
-    func contact(at time: Date? = nil) async {
-        await manager.noteServerContact(serverTime: time ?? clock.now())
     }
 
     func record(_ ref: MediaRef) async -> DownloadRecord? {

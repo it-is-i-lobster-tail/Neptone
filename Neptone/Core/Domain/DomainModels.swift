@@ -204,7 +204,6 @@ struct ServerAccount: Hashable, Sendable, Codable {
     var features: Set<String>?
     var certificateNotAfter: Date?
     var certificateRenewAfter: Date?
-    var maxOfflineDays: Int?
     /// The device's name on the server (the last part of its `urn:neptone:device:` URI).
     var deviceName: String?
     var renewalAvailable: Bool?
@@ -239,7 +238,7 @@ enum AccountState: Hashable, Sendable {
     /// The operator disabled the account. Nothing is erased; it may be re-enabled.
     case disabled(ServerAccount)
     /// The device certificate expired (or the server no longer accepts it): enroll again
-    /// with a new code. The library stays readable; downloads lock under the offline rule.
+    /// with a new code. The library and downloads stay usable.
     case needsReenrollment(ServerAccount)
 
     var account: ServerAccount? {

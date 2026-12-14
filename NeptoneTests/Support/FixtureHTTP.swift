@@ -17,8 +17,6 @@ struct FixtureHTTP: AuthenticatedHTTP {
         .deletingLastPathComponent().deletingLastPathComponent()
         .appending(path: "Fixtures/NeptoneD", directoryHint: .isDirectory)
 
-    static let serverDate = Date(timeIntervalSince1970: 1_797_155_800)
-
     var routes: [Route]
 
     init(_ routes: [(String, Int, String)]) {
@@ -38,7 +36,7 @@ struct FixtureHTTP: AuthenticatedHTTP {
         guard let route = routes.first(where: { $0.method == request.method && FakeNeptoneServer.match(segments, $0.pattern) != nil }) else {
             var fields = HTTPFields()
             fields[.contentType] = "application/json"
-            return AuthenticatedHTTPResponse(response: HTTPResponse(status: .notFound, headerFields: fields), body: HTTPBody(#"{"code":"not_found","request_id":"x"}"#), serverDate: Self.serverDate)
+            return AuthenticatedHTTPResponse(response: HTTPResponse(status: .notFound, headerFields: fields), body: HTTPBody(#"{"code":"not_found","request_id":"x"}"#))
         }
         var fields = HTTPFields()
         fields[.contentType] = "application/json"
@@ -49,8 +47,7 @@ struct FixtureHTTP: AuthenticatedHTTP {
         }
         return AuthenticatedHTTPResponse(
             response: HTTPResponse(status: .init(code: route.status), headerFields: fields),
-            body: HTTPBody(data),
-            serverDate: Self.serverDate
+            body: HTTPBody(data)
         )
     }
 }

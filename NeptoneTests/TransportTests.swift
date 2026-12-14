@@ -414,16 +414,6 @@ struct TransportRenewalTests {
         _ = try await relaunched.me()
     }
 
-    @Test func meReportsServerContactWithServerTime() async throws {
-        let transport = try await enrolled()
-        let events = transport.events()
-        _ = try await transport.me()
-        var iterator = events.makeAsyncIterator()
-        #expect(await iterator.next() == .serverContact(serverTime: Date(timeIntervalSince1970: 1_797_152_400)))
-        let response = try await transport.send(.init("GET", "/v1/me"))
-        #expect(response.serverTime == Date(timeIntervalSince1970: 1_797_152_400))
-    }
-
     // MARK: AuthenticatedHTTP
 
     func exchange(_ transport: Transport, _ method: HTTPRequest.Method = .get, _ path: String,
@@ -435,7 +425,7 @@ struct TransportRenewalTests {
         return (result, data)
     }
 
-    @Test func authenticatedHTTPReturnsEveryResponseWithServerDate() async throws {
+    @Test func authenticatedHTTPReturnsEveryResponse() async throws {
         let transport = try await enrolled()
         var headers = HTTPFields()
         headers[HTTPField.Name("If-Match")!] = "\"9f86d081\""
@@ -443,7 +433,6 @@ struct TransportRenewalTests {
         headers[HTTPField.Name("Idempotency-Key")!] = "7c0e2f3a-0b1c-4d5e-8f90-123456789abc"
         let (ok, data) = try await exchange(transport, .post, "/v1/echo?limit=200&cursor=a%2Bb", headers: headers, body: HTTPBody("{\"x\":1}"))
         #expect(ok.response.status.code == 200)
-        #expect(ok.serverDate == Date(timeIntervalSince1970: 1_797_152_400))
         #expect(ok.response.headerFields[.eTag] == "\"abc\"")
         let echo = try #require(try JSONSerialization.jsonObject(with: data) as? [String: String])
         #expect(echo["If-Match"] == "\"9f86d081\"") // byte-exact, quotes intact
@@ -501,12 +490,6 @@ struct TransportRenewalTests {
         server.with { $0.representationState = "cached" }
         let cached = try await transport.open(track, profile: AudioProfile("64"), at: 12)
         #expect(!cached.isLive && cached.url.query == "profile=64")
-    }
-
-    @Test func parsesHTTPDates() {
-        #expect(Transport.parseHTTPDate("Sun, 13 Dec 2026 09:00:00 GMT") == Date(timeIntervalSince1970: 1_797_152_400))
-        #expect(Transport.parseHTTPDate("Thu, 01 Jan 1970 00:00:00 GMT") == Date(timeIntervalSince1970: 0))
-        #expect(Transport.parseHTTPDate("yesterday") == nil)
     }
 
     @Test func revocationIsReportedOnce() async throws {
@@ -588,11 +571,7 @@ struct MediaRouteTests {
     }
 }
 
-/// The next event other than routine server contact.
+/// The next account event.
 func nextAccountEvent(_ iterator: inout AsyncStream<Transport.Event>.Iterator) async -> Transport.Event? {
-    while let event = await iterator.next() {
-        if case .serverContact = event { continue }
-        return event
-    }
-    return nil
+    await iterator.next()
 }

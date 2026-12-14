@@ -35,7 +35,7 @@ struct RecordedFixtureTests {
         LiveRemoteAPI(http: FixtureHTTP(routes), catalog: StoreCatalogLookup(database: try database ?? AppDatabase.inMemory()))
     }
 
-    @Test func meMapsGrantsFeaturesCertificateAndOfflinePolicy() async throws {
+    @Test func meMapsGrantsFeaturesAndCertificate() async throws {
         let me = try await AccountAPI(http: FixtureHTTP(Self.catalogRoutes)).me()
         let account = me.account
         #expect(Set(account.grants) == [
@@ -43,7 +43,6 @@ struct RecordedFixtureTests {
             Grant(libraryID: "music-main", kind: .music), Grant(libraryID: "podcasts", kind: .podcasts),
         ])
         #expect(account.features?.isSuperset(of: ["audiobook", "podcast", "music"]) == true)
-        #expect(account.maxOfflineDays == 30)
         #expect(account.certificateNotAfter == Date(timeIntervalSince1970: 1_797_760_406))
         #expect(account.certificateRenewAfter == Date(timeIntervalSince1970: 1_797_457_976))
         #expect(account.deviceID == (try Self.json("me.json")["device"] as? [String: Any])?["id"] as? String)
@@ -52,7 +51,6 @@ struct RecordedFixtureTests {
         #expect(account.transcodingProfiles?[.music]?.contains(AudioProfile("160")) == true)
         #expect(account.transcodingProfiles?[.audiobooks]?.contains(AudioProfile("32")) == true)
         #expect(account.displayName == nil, "an empty display name means none")
-        #expect(me.serverTime == FixtureHTTP.serverDate)
     }
 
     @Test func syncSnapshotMapsTheMusicCatalog() async throws {
@@ -65,7 +63,6 @@ struct RecordedFixtureTests {
         #expect(artists.count == 7)
         #expect(page.isFullSnapshot)
         #expect(!page.hasMore)
-        #expect(page.serverTime == FixtureHTTP.serverDate)
         #expect(!page.nextCursor.isEmpty)
 
         let single = try #require(tracks.first { $0.title == "Mixed Single" })
@@ -135,7 +132,6 @@ struct RecordedFixtureTests {
         let bookProgress = try #require(snapshot.progress.first { $0.ref == MediaRef(.audiobooks, twoPart.id) })
         #expect(bookProgress.position == 1.5)
         #expect(bookProgress.serverRevision == (try Self.json("book-progress.json"))["revision"] as? String)
-        #expect(snapshot.serverTime == FixtureHTTP.serverDate)
     }
 
     @Test func searchAndHomeDecode() async throws {

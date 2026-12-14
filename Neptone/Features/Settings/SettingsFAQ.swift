@@ -30,8 +30,8 @@ enum FAQTopic: String, CaseIterable, Identifiable {
         FAQEntry(
             topic: .server,
             question: "Can I listen offline?",
-            answer: "Yes. Touch and hold a song, or the Play button on an episode or audiobook, and choose Download. Manage downloads in Settings › Downloads. Downloads are encrypted on this iPhone. They stay playable for 30 days after Neptone last reaches your server; connect again to keep listening.",
-            keywords: "download offline airplane storage wifi cellular encrypted 30 days"
+            answer: "Yes. Touch and hold a song, or the Play button on an episode or audiobook, and choose Download. Manage downloads in Settings › Downloads. Downloads are encrypted on this iPhone and stay playable however long you are offline. They are erased if you sign out or the server removes this iPhone.",
+            keywords: "download offline airplane storage wifi cellular encrypted expire"
         ),
         FAQEntry(
             topic: .server,

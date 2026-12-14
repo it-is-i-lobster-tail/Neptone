@@ -146,7 +146,6 @@ struct DownloadKeyTests {
         let harness = try DownloadHarness(content: [ref: data])
         try await harness.manager.enqueue(DownloadFixtures.request(ref))
         #expect(await harness.wait { $0.first?.state == .completed })
-        await harness.contact()
         let fileName = try #require(await harness.record(ref)?.fileName)
 
         try harness.secrets.set(nil, for: DownloadKeyring.masterKeyAccount)

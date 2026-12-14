@@ -170,7 +170,6 @@ struct AccountRefreshTests {
         #expect(refreshed.serverName == "Fake", "enrollment details are kept")
         #expect(refreshed.deviceID == server.deviceID)
         #expect(refreshed.displayName == "Fake Listener")
-        #expect(refreshed.maxOfflineDays == 30)
         #expect(refreshed.certificateNotAfter != nil)
         #expect(Set(refreshed.grants.map(\.kind)) == [.music, .audiobooks, .podcasts])
     }

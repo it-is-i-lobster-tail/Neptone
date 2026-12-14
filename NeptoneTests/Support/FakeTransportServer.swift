@@ -173,16 +173,14 @@ final class FakeTransportServer: TransportEngine, LoopbackHTTP, @unchecked Senda
                     echo[name] = request.value(forHTTPHeaderField: name)
                 }
                 if let body = request.httpBody { echo["body"] = String(decoding: body, as: UTF8.self) }
-                return (200, ["Content-Type": "application/json", "ETag": "\"abc\"",
-                              "X-Neptone-Server-Date": "Sun, 13 Dec 2026 09:00:00 GMT"], try! JSONSerialization.data(withJSONObject: echo))
+                return (200, ["Content-Type": "application/json", "ETag": "\"abc\""], try! JSONSerialization.data(withJSONObject: echo))
             case ("GET", "/v1/me"):
                 let body = """
                 {"account":{"id":"acct1","display_name":"Alice","role":"listener"},"device":{"id":"dev1","uri":"urn:neptone:device:test-phone"},
                  "grants":[{"library_id":"books","media_kinds":["audiobook"]},{"library_id":"mix","media_kinds":["podcast","music"]}],
                  "certificate":{"not_after":1900000000,"renew_after":\(Int(s.renewAfter.timeIntervalSince1970.clamped)),"renewal_available":\(s.renewalAvailable)}}
                 """
-                return (200, ["Content-Type": "application/json", "Date": "Sun, 13 Dec 2026 09:00:00 GMT",
-                              "X-Neptone-Server-Date": "Sun, 13 Dec 2026 09:00:00 GMT"], Data(body.utf8))
+                return (200, ["Content-Type": "application/json"], Data(body.utf8))
             case ("POST", "/v1/me/certificate"):
                 guard let body = request.httpBody,
                       let json = try? JSONSerialization.jsonObject(with: body) as? [String: String],
