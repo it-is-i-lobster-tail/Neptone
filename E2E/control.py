@@ -12,7 +12,7 @@ Two jobs, one process:
   read of listening progress (through a probe device of the same account), relay evidence,
   and a classical-TLS enrollment endpoint for the weak-server scenario.
 
-Only the neptone-iose2e compose project is ever touched. Standard library only.
+Only the current run’s neptone-iose2e project is touched. Standard library only.
 """
 import argparse
 import asyncio

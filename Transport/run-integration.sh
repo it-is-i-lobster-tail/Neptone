@@ -124,10 +124,9 @@ log "start neptone-testbed"
   -api "127.0.0.1:$api_port" -control "127.0.0.1:$control_port" -account listener 2>"$d/testbed.log" &
 pids+=($!)
 for _ in $(seq 1 40); do curl -sf "$control/weak" >/dev/null && break; sleep 0.25; done
-# A sample code, for a human to paste (launch argument -enrollmentPayload or the paste field).
-curl -sf -X POST "$control/enrollments?label=manual" | python3 -c 'import json,sys; print("enrollment text:", json.load(sys.stdin)["qr_payload"])'
-
 if [[ "${KEEP:-0}" == 1 ]]; then
+  # Only interactive local sessions need a printable invitation.
+  curl -sf -X POST "$control/enrollments?label=manual" | python3 -c 'import json,sys; print("enrollment text:", json.load(sys.stdin)["qr_payload"])'
   echo "server running (logs in $d); Ctrl-C to stop"
   wait
 fi

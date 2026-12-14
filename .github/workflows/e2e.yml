@@ -5,6 +5,8 @@ name: E2E (simulators + NeptoneD compose stack)
 # self-hosted Mac with Docker, Xcode 27, Go and both "Neptone • …" simulators, and a
 # NeptoneD checkout at NEPTONED_DIR (read only; the stack builds from a copy).
 on:
+  schedule:
+    - cron: "43 6 * * *"
   workflow_dispatch:
     inputs:
       only:
@@ -25,15 +27,31 @@ jobs:
     timeout-minutes: 120
     steps:
       - name: Check out
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Record the reviewed pair and run the live transport tests
+        run: |
+          set -euo pipefail
+          : "${NEPTONED_DIR:?Set NEPTONED_DIR to a clean, trusted backend checkout on this runner}"
+          test -z "$(git -C "$NEPTONED_DIR" status --porcelain --untracked-files=normal)"
+          cmp API/neptone.yaml "$NEPTONED_DIR/api/neptone.yaml"
+          git rev-parse HEAD
+          backend=$(git -C "$NEPTONED_DIR" rev-parse HEAD)
+          echo "NEPTONED_REVISION=$backend" >>"$GITHUB_ENV"
+          echo "$backend"
+          Transport/run-integration.sh
 
       - name: Run the suite
         env:
           ONLY: ${{ inputs.only }}
           E2E_RUN: ci${{ github.run_number }}
-        run: E2E/run.sh
+        run: |
+          set -euo pipefail
+          test "$(git -C "$NEPTONED_DIR" rev-parse HEAD)" = "$NEPTONED_REVISION"
+          test -z "$(git -C "$NEPTONED_DIR" status --porcelain --untracked-files=normal)"
+          E2E/run.sh
 
       - name: Upload results
         if: always()
@@ -41,6 +59,7 @@ jobs:
         with:
           name: e2e-results
           path: |
-            E2E/results/
-            !E2E/results/**/*.pem
+            E2E/results/*/summary.txt
+            E2E/results/*/revisions.txt
+            E2E/results/*/tls-evidence.jsonl
           retention-days: 14

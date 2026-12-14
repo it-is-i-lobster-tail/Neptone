@@ -16,9 +16,9 @@
 # Results go to E2E/results/<run>/: one .xcresult per simulator, exported screenshots,
 # summary.txt, server logs (compose), control.log and tls-evidence.jsonl.
 #
-# The stack runs as compose project neptone-iose2e on loopback ports 58443-58445; the API is
+# Each run uses a fresh neptone-iose2e-* project on loopback ports 58443-58445; the API is
 # advertised through E2E/control.py's relay on 58447 (TLS evidence, airplane mode), and the
-# UI tests reach control.py on 58446. Only neptone-iose2e containers are ever touched.
+# UI tests reach control.py on 58446. Cleanup targets this run alone.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(cd "$here/.." && pwd)"
@@ -26,7 +26,13 @@ export PATH="$PATH:/opt/homebrew/bin:/usr/local/go/bin"
 IFS=';' read -r -a simulators <<<"${SIMULATORS:-Neptone E2E • iPhone 17 Pro Max;Neptone E2E • iPhone 13 mini}"
 roles=(primary secondary)
 run_id="${E2E_RUN:-$(date +%m%d%H%M)}"
+[[ $run_id =~ ^[[:alnum:]_-]+$ ]] || { echo "Invalid E2E_RUN" >&2; exit 2; }
 out="$here/results/$run_id"
+# Compose owns all state, including PKI and backup volumes, for one run.
+export E2E_STACK_ID
+E2E_STACK_ID=$(openssl rand -hex 8)
+[[ -z ${E2E_IMAGE_SUFFIX:-} || $E2E_IMAGE_SUFFIX =~ ^[a-z0-9]+$ ]] || exit 2
+api_image="neptone-api:iose2e${E2E_IMAGE_SUFFIX:-}"
 control_port=58446 relay_port=58447
 dev_out="$here/.build/neptoned/deploy/compose/.dev"
 classes=(E01_SignInAndLibrary E02_Music E03_Audiobook E04_Podcast E05_TwoDevices E06_Downloads
@@ -38,7 +44,7 @@ for tool in docker go python3 xcodebuild xcrun openssl rsync; do
 done
 runtime=$(xcrun simctl list runtimes available | sed -n 's/^iOS .* - \(com\.apple\.CoreSimulator\.SimRuntime\.iOS-[0-9-]*\)$/\1/p' | tail -1)
 for sim in "${simulators[@]}"; do
-  if ! xcrun simctl list devices available | grep -qF "$sim ("; then
+  if ! grep -qF "$sim (" < <(xcrun simctl list devices available); then
     case "$sim" in
       "Neptone E2E • iPhone 17 Pro Max") xcrun simctl create "$sim" com.apple.CoreSimulator.SimDeviceType.iPhone-17-Pro-Max "$runtime" >/dev/null ;;
       "Neptone E2E • iPhone 13 mini") xcrun simctl create "$sim" com.apple.CoreSimulator.SimDeviceType.iPhone-13-mini "$runtime" >/dev/null ;;
@@ -54,17 +60,18 @@ done
 mkdir -p "$out"
 log() { printf '\n== %s  %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$out/run.log"; }
 control_pid=""
+started_stack=0
 cleanup() {
   status=$?
   log "collect server logs"
-  "$here/stack.sh" logs "$out/server" >/dev/null 2>&1 || true
+  if (( started_stack )); then "$here/stack.sh" logs "$out/server" >/dev/null 2>&1 || true; fi
   cp "$here/.build/control-$run_id/tls-evidence.jsonl" "$out/" 2>/dev/null || true
   if [[ ${KEEP:-0} != 1 ]]; then
     [[ -n $control_pid ]] && kill "$control_pid" 2>/dev/null || true
     log "stack down"
-    "$here/stack.sh" down >/dev/null 2>&1 || true
+    if (( started_stack )); then "$here/stack.sh" clean >/dev/null 2>&1 || echo "Cleanup failed for neptone-iose2e-$E2E_STACK_ID" >&2; fi
   else
-    echo "KEEP=1: stack and control (pid $control_pid) left running"
+    echo "KEEP=1: stack and control (pid $control_pid) left running. Use E2E_STACK_ID=$E2E_STACK_ID E2E/stack.sh clean"
   fi
   echo "results: $out"
   exit $status
@@ -73,11 +80,19 @@ trap cleanup EXIT
 
 log "NeptoneD: copy $(git -C "${NEPTONED_DIR:-$HOME/repos/NeptoneD/.worktrees/integration}" rev-parse --short HEAD), images"
 "$here/stack.sh" sync
-if [[ ${SKIP_IMAGES:-0} == 1 ]] && docker image inspect neptone-api:iose2e >/dev/null 2>&1; then
+app_revision=$(git -C "$root" rev-parse HEAD)
+if [[ -n $(git -C "$root" status --porcelain --untracked-files=normal) ]]; then
+  app_revision="$app_revision-dirty"
+fi
+printf 'app=%s\nbackend_checkout=%s\n' "$app_revision" "$(cat "$here/.build/neptoned.rev")" >"$out/revisions.txt"
+if [[ ${SKIP_IMAGES:-0} == 1 ]] && docker image inspect "$api_image" >/dev/null 2>&1; then
   echo "reusing neptone-*:iose2e images"
+  echo "image_source=reused-unverified" >>"$out/revisions.txt"
 else
   "$here/stack.sh" images >"$out/images.log" 2>&1 || { tail -30 "$out/images.log"; exit 1; }
 fi
+
+docker image inspect --format 'api_image={{.Id}}' "$api_image" >>"$out/revisions.txt"
 
 log "control + relay (:$control_port, :$relay_port)"
 python3 -I "$here/control.py" --control-port $control_port --relay-port $relay_port \
@@ -85,12 +100,9 @@ python3 -I "$here/control.py" --control-port $control_port --relay-port $relay_p
 control_pid=$!
 for _ in $(seq 1 20); do curl -sf "http://127.0.0.1:$control_port/health" >/dev/null && break; sleep 0.5; done
 
-log "stack up (compose project neptone-iose2e)"
+log "stack up (compose project neptone-iose2e-$E2E_STACK_ID)"
 start=$(date +%s)
-# Start each run with an empty database and transcode cache (the stack initialises an empty
-# state volume): the music scenario checks that a profile goes from a live encode to a
-# cached file, and the server records which representations are ready.
-docker volume rm -f neptone-iose2e_state neptone-iose2e_transcode-cache >/dev/null 2>&1 || true
+started_stack=1
 "$here/stack.sh" up >"$out/stack-up.log" 2>&1 || { tail -40 "$out/stack-up.log"; exit 1; }
 echo "stack up in $(( $(date +%s) - start )) s"
 
@@ -113,7 +125,7 @@ for i in "${!simulators[@]}"; do
   set +e
   TEST_RUNNER_E2E_CONTROL="http://127.0.0.1:$control_port" TEST_RUNNER_E2E_RUN="$run_id" TEST_RUNNER_E2E_ROLE="$role" \
     xcodebuild test-without-building -project Neptone.xcodeproj -scheme Neptone \
-    -destination "platform=iOS Simulator,name=$sim" -derivedDataPath "$derived" \
+    -destination "platform=iOS Simulator,name=$sim" -parallel-testing-enabled NO -derivedDataPath "$derived" \
     -resultBundlePath "$bundle" "${only[@]}" >"$out/${role}.log" 2>&1
   status=$?
   set -e
