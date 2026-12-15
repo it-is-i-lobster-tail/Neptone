@@ -21,6 +21,28 @@ enum ServerDownloadError: Error, Hashable, Sendable {
     }
 }
 
+/// Download paths carry opaque IDs. Give the loopback proxy the media kind
+/// per request, including generated-client calls. It strips this header before TLS.
+private struct DownloadHTTP: AuthenticatedHTTP {
+    let base: any AuthenticatedHTTP
+    let kind: MediaKind
+
+    func send(_ request: HTTPRequest, body: HTTPBody?) async throws -> AuthenticatedHTTPResponse {
+        var request = request
+        request.headerFields[HTTPField.Name("X-Neptone-Download-Module")!] = kind.rawValue
+        return try await base.send(request, body: body)
+    }
+}
+
+private extension DownloadGroup {
+    var mediaKind: MediaKind {
+        switch kind {
+        case .book: .audiobooks
+        case .album, .playlist: .music
+        }
+    }
+}
+
 /// Downloads prepared by the server (`/v1/me/downloads`): request the item at a profile,
 /// long-poll until its file is ready, fetch it in byte ranges validated against its SHA-256
 /// ETag, and confirm once the stored copy verifies. Only ready files are fetched, so a live
@@ -35,7 +57,6 @@ actor ServerDownloadFetcher: DownloadFetcher {
         var mimeType: String
     }
 
-    private let api: NeptoneAPI
     private let http: any AuthenticatedHTTP
     private let rangeSize: Int64
     private let pollSeconds: Int
@@ -44,7 +65,6 @@ actor ServerDownloadFetcher: DownloadFetcher {
     private var downloadIDs: [String: String] = [:]
 
     init(http: any AuthenticatedHTTP, rangeSize: Int64 = 1_024 * 1_024, pollSeconds: Int = 25, maxPolls: Int = 120) {
-        api = NeptoneAPI(http: http)
         self.http = http
         self.rangeSize = rangeSize
         self.pollSeconds = pollSeconds
@@ -94,7 +114,7 @@ actor ServerDownloadFetcher: DownloadFetcher {
                     while position < length {
                         try Task.checkCancellation()
                         let end = min(position + self.rangeSize, length)
-                        let data = try await self.read(job, range: position ..< end)
+                        let data = try await self.read(job, kind: ref.kind, range: position ..< end)
                         continuation.yield(data)
                         position = end
                     }
@@ -120,6 +140,7 @@ actor ServerDownloadFetcher: DownloadFetcher {
         }
         // Domain digests are `sha256:<hex>`; the server wants the bare hex.
         guard let job, digest.lowercased() == "sha256:" + job.sha256 else { return }
+        let api = NeptoneAPI(http: DownloadHTTP(base: http, kind: ref.kind))
         let body = Schemas.DownloadConfirmation(files: [.init(fileId: job.fileID, sha256: job.sha256)])
         _ = try? await api.call { client in
             try await client.confirmDownload(path: .init(id: job.downloadID), headers: .init(idempotencyKey: NeptoneAPI.newIdempotencyKey()), body: .json(body))
@@ -140,7 +161,7 @@ actor ServerDownloadFetcher: DownloadFetcher {
         }
         guard let id = found else { return }
         jobs = jobs.filter { $0.value.downloadID != id }
-        await delete(id)
+        await delete(id, kind: group.mediaKind)
     }
 
     /// Deletes every server download of these items and groups, whatever its profile or
@@ -148,29 +169,32 @@ actor ServerDownloadFetcher: DownloadFetcher {
     /// removing an item).
     func releaseAll(refs: [MediaRef], groups: [DownloadGroup]) async {
         guard !refs.isEmpty || !groups.isEmpty else { return }
-        var targets = Set<String>()
-        var ids = Set<String>()
+        var targets = [String: MediaKind]()
+        var ids = [String: MediaKind]()
         for ref in refs {
             let key = Self.key(ref, group: nil)
-            targets.insert(key)
-            if let id = jobs.removeValue(forKey: ref)?.downloadID { ids.insert(id) }
-            if let id = downloadIDs.removeValue(forKey: key) { ids.insert(id) }
+            targets[key] = ref.kind
+            if let id = jobs.removeValue(forKey: ref)?.downloadID { ids[id] = ref.kind }
+            if let id = downloadIDs.removeValue(forKey: key) { ids[id] = ref.kind }
         }
         for group in groups {
             let key = Self.key(MediaRef(.music, ""), group: group)
-            targets.insert(key)
-            if let id = downloadIDs.removeValue(forKey: key) { ids.insert(id) }
+            targets[key] = group.mediaKind
+            if let id = downloadIDs.removeValue(forKey: key) { ids[id] = group.mediaKind }
         }
         // Earlier runs, and the same item at another profile, made downloads this run never saw.
-        for summary in await serverDownloads() where !targets.isDisjoint(with: Self.keys(kind: summary.kind, item: summary.itemId)) {
-            ids.insert(summary.id)
+        for summary in await serverDownloads() {
+            for key in Self.keys(kind: summary.kind, item: summary.itemId) {
+                if let kind = targets[key] { ids[summary.id] = kind }
+            }
         }
-        jobs = jobs.filter { !ids.contains($0.value.downloadID) }
-        for id in ids { await delete(id) }
+        jobs = jobs.filter { ids[$0.value.downloadID] == nil }
+        for (id, kind) in ids { await delete(id, kind: kind) }
     }
 
     /// Every download of this device, all pages.
     private func serverDownloads() async -> [Schemas.DownloadSummary] {
+        let api = NeptoneAPI(http: http)
         var all: [Schemas.DownloadSummary] = []
         var cursor: String?
         repeat {
@@ -196,7 +220,8 @@ actor ServerDownloadFetcher: DownloadFetcher {
         }
     }
 
-    private func delete(_ id: String) async {
+    private func delete(_ id: String, kind: MediaKind) async {
+        let api = NeptoneAPI(http: DownloadHTTP(base: http, kind: kind))
         _ = try? await api.call { client in
             try await client.deleteDownload(path: .init(id: id), headers: .init(idempotencyKey: NeptoneAPI.newIdempotencyKey()))
         }
@@ -218,6 +243,7 @@ actor ServerDownloadFetcher: DownloadFetcher {
     }
 
     private func prepare(_ ref: MediaRef, group: DownloadGroup?, profile: AudioProfile) async throws -> Job {
+        let api = NeptoneAPI(http: DownloadHTTP(base: http, kind: ref.kind))
         let item = Schemas.DownloadItemRequest(kind: group.map(Self.kind) ?? Self.kind(ref), id: group?.id ?? ref.id, profile: Self.profile(profile))
         let request = Schemas.DownloadRequest(items: [item])
         let (output, capture) = try await api.call { client in
@@ -288,11 +314,11 @@ actor ServerDownloadFetcher: DownloadFetcher {
 
     /// One byte range, only if the file is still the one we started (`If-Range` on the
     /// SHA-256 ETag: a changed file comes back whole with 200, which means stale).
-    private func read(_ job: Job, range: Range<Int64>) async throws -> Data {
+    private func read(_ job: Job, kind: MediaKind, range: Range<Int64>) async throws -> Data {
         var request = HTTPRequest(method: .get, scheme: nil, authority: nil, path: "/v1/me/downloads/\(job.downloadID)/files/\(job.fileID)")
         request.headerFields[.range] = "bytes=\(range.lowerBound)-\(range.upperBound - 1)"
         request.headerFields[.ifRange] = "\"\(job.sha256)\""
-        let response = try await http.send(request, body: nil)
+        let response = try await sendRange(request, kind: kind)
         switch response.response.status.code {
         case 206:
             let data = try await Self.collect(response.body, limit: Int(range.count))
@@ -306,12 +332,31 @@ actor ServerDownloadFetcher: DownloadFetcher {
             throw ServerDownloadError.stale
         case 404, 410, 412:
             throw ServerDownloadError.stale
-        case 409:
-            throw ServerDownloadError.notReady
         default:
             let body = (try? await Self.collect(response.body, limit: 16_384)) ?? Data()
             let problem = APIProblem(status: response.response.status.code, body: body, headers: response.response.headerFields)
             throw NeptoneAPI.error(for: problem)
+        }
+    }
+
+    /// A different replica can still be preparing a ready job's file. Retry
+    /// only that range with the original If-Range validator and module hint.
+    private func sendRange(_ request: HTTPRequest, kind: MediaKind) async throws -> AuthenticatedHTTPResponse {
+        let transport = DownloadHTTP(base: http, kind: kind)
+        var retries = 0
+        while true {
+            try Task.checkCancellation()
+            let result = try await transport.send(request, body: nil)
+            guard result.response.status.code == 409 else { return result }
+            let body = (try? await Self.collect(result.body, limit: 16_384)) ?? Data()
+            let problem = APIProblem(status: 409, body: body, headers: result.response.headerFields)
+            if problem.code == "media_revision_changed" { throw ServerDownloadError.stale }
+            guard problem.code == "download_not_ready", retries < maxPolls,
+                  let delay = problem.retryAfter, (0...30).contains(delay) else {
+                throw ServerDownloadError.notReady
+            }
+            retries += 1
+            try await Task.sleep(for: .seconds(max(1, delay)))
         }
     }
 

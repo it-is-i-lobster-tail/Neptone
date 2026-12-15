@@ -6,15 +6,15 @@ import (
 )
 
 const (
-	coreHint       = ""
-	audiobooksHint = "neptone-audiobooks"
-	musicHint      = "neptone-music"
-	podcastsHint   = "neptone-podcasts"
+	downloadModuleHeader = "X-Neptone-Download-Module"
+	coreHint             = ""
+	audiobooksHint       = "neptone-audiobooks"
+	musicHint            = "neptone-music"
+	podcastsHint         = "neptone-podcasts"
 )
 
 // Classify the escaped path after removing the local capability prefix.
-// Representations belong to their media resource. Shared download jobs
-// and files under /v1/me/downloads stay on the core API.
+// Downloads without a local module hint use the general API.
 func moduleHint(path string) string {
 	path, ok := strings.CutPrefix(path, "/v1/")
 	if !ok {
@@ -51,7 +51,25 @@ func moduleHint(path string) string {
 type moduleTransports map[string]*http.Transport
 
 func (tr moduleTransports) RoundTrip(r *http.Request) (*http.Response, error) {
-	return tr[moduleHint(r.URL.EscapedPath())].RoundTrip(r)
+	path := r.URL.EscapedPath()
+	hint := moduleHint(path)
+	// Download IDs are opaque. Accept only known local hints on the shared
+	// download routes, and never send the loopback header upstream.
+	if values := r.Header.Values(downloadModuleHeader); len(values) > 0 {
+		r = r.Clone(r.Context())
+		r.Header.Del(downloadModuleHeader)
+		if len(values) == 1 && ((path == "/v1/me/downloads" && r.Method == http.MethodPost) || strings.HasPrefix(path, "/v1/me/downloads/")) {
+			switch values[0] {
+			case "music":
+				hint = musicHint
+			case "audiobooks":
+				hint = audiobooksHint
+			case "podcasts":
+				hint = podcastsHint
+			}
+		}
+	}
+	return tr[hint].RoundTrip(r)
 }
 
 func (tr moduleTransports) CloseIdleConnections() {

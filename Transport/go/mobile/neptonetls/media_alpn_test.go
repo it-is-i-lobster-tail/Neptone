@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -42,6 +43,9 @@ func TestProxyModuleALPN(t *testing.T) {
 	}
 	addr := ln.Addr().String()
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Values("X-Neptone-Download-Module") != nil {
+			t.Error("leaked loopback download module")
+		}
 		cs := r.TLS
 		if r.Host != addr || cs.ServerName != lab.Name || r.Header.Get("Authorization") != "" {
 			t.Errorf("unexpected upstream host %q, SNI %q or leaked authorization", r.Host, cs.ServerName)
@@ -86,5 +90,32 @@ func TestProxyModuleALPN(t *testing.T) {
 			t.Errorf("%s: connection not reused: %s -> %s", tc.path, prev, peer)
 		}
 		peers[tc.offer] = peer
+	}
+
+	for _, tc := range []struct{ method, path, module, offer string }{
+		{"POST", "/v1/me/downloads", "music", "neptone-music,http/1.1"},
+		{"GET", "/v1/me/downloads/a?wait=25", "podcasts", "neptone-podcasts,http/1.1"},
+		{"GET", "/v1/me/downloads/a/files/b", "audiobooks", "neptone-audiobooks,http/1.1"},
+		{"POST", "/v1/me/downloads/a/confirm", "music", "neptone-music,http/1.1"},
+		{"DELETE", "/v1/me/downloads/a", "podcasts", "neptone-podcasts,http/1.1"},
+		{"GET", "/v1/me/downloads?limit=100", "music", "http/1.1"},
+		{"GET", "/v1/me/downloads/a", "other", "http/1.1"},
+		{"GET", "/v1/books", "music", "neptone-audiobooks,http/1.1"},
+	} {
+		req, err := http.NewRequest(tc.method, base+tc.path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+res.Token)
+		req.Header.Set("X-Neptone-Download-Module", tc.module)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || string(body) != tc.path || resp.Header.Get("Offer") != tc.offer || resp.Header.Get("Peer") != peers[tc.offer] {
+			t.Errorf("%s %s: expected reuse of %s pool, got %d %q %v (%v)", tc.method, tc.path, tc.offer, resp.StatusCode, body, resp.Header, err)
+		}
 	}
 }

@@ -1,4 +1,6 @@
 import Foundation
+import HTTPTypes
+import OpenAPIRuntime
 import Testing
 @testable import Neptone
 
@@ -11,6 +13,94 @@ struct ServerDownloadTests {
 
     private func request(_ ref: MediaRef) -> DownloadRequest {
         DownloadRequest(ref: ref, title: ref.id, audioVersion: "v1", expectedDigest: nil)
+    }
+
+    private actor RoutingProbe: AuthenticatedHTTP {
+        let server = FakeNeptoneServer()
+        private(set) var modules: [String?] = []
+        private(set) var ranges: [HTTPRequest] = []
+        var conflicts: [String]
+
+        init(conflicts: [String] = []) {
+            self.conflicts = conflicts
+        }
+
+        func send(_ request: HTTPRequest, body: HTTPBody?) async throws -> AuthenticatedHTTPResponse {
+            modules.append(request.headerFields[HTTPField.Name("X-Neptone-Download-Module")!])
+            if request.headerFields[.range] != nil {
+                ranges.append(request)
+                if !conflicts.isEmpty {
+                    let code = conflicts.removeFirst()
+                    return AuthenticatedHTTPResponse(
+                        response: HTTPResponse(status: .conflict, headerFields: [.retryAfter: "1"]),
+                        body: HTTPBody(#"{"code":"\#(code)"}"#)
+                    )
+                }
+            }
+            return try await server.send(request, body: body)
+        }
+    }
+
+    @Test(arguments: [
+        MediaRef(.music, FakeNeptoneServer.trackIDs[0]),
+        MediaRef(.podcasts, FakeNeptoneServer.episodeIDs[0]),
+        MediaRef(.audiobooks, FakeNeptoneServer.bookID)
+    ])
+    func downloadRoutesByKindExceptGlobalList(ref: MediaRef) async throws {
+        let probe = RoutingProbe()
+        let fetcher = ServerDownloadFetcher(http: probe, pollSeconds: 0)
+        let profile = AudioProfile("64")
+        let info = try await fetcher.contentInfo(for: ref, profile: profile)
+        for try await _ in fetcher.bytes(for: ref, profile: profile, from: 0, length: info.length) {}
+        let digest = try #require(info.digest)
+        await fetcher.confirm(ref, profile: profile, digest: digest)
+        // A fresh fetcher must recover the kind even for a previous run's job.
+        await ServerDownloadFetcher(http: probe).release(ref)
+
+        let requests = await probe.server.requests
+        let modules = await probe.modules
+        #expect(requests.contains { $0.contains("wait=") })
+        #expect(requests.contains { $0.contains("/files/") })
+        #expect(requests.contains { $0.hasSuffix("/confirm") })
+        #expect(requests.contains { $0.hasPrefix("DELETE ") })
+        #expect(requests.count == modules.count)
+        for (request, module) in zip(requests, modules) {
+            let list = request.hasPrefix("GET /v1/me/downloads?")
+            #expect(module == (list ? nil : ref.kind.rawValue), "\(request)")
+        }
+    }
+
+    @Test func coldReplicaRetriesOnlyTheRequestedRange() async throws {
+        let probe = RoutingProbe(conflicts: ["download_not_ready"])
+        let fetcher = ServerDownloadFetcher(http: probe)
+        let track = MediaRef(.music, FakeNeptoneServer.trackIDs[0])
+        let info = try await fetcher.contentInfo(for: track, profile: .original)
+        let start = ContinuousClock.now
+        var received = Data()
+        for try await chunk in fetcher.bytes(for: track, profile: .original, from: 1024, length: info.length) {
+            received += chunk
+        }
+        #expect(start.duration(to: .now) >= .seconds(1))
+        let expected = try #require(await probe.server.audioBytes(track.id))
+        #expect(received == expected.dropFirst(1024))
+        let ranges = await probe.ranges
+        #expect(ranges.count == 2)
+        #expect(ranges.first == ranges.last)
+        #expect(ranges.first?.headerFields[.ifRange] != nil)
+    }
+
+    @Test(arguments: ["media_revision_changed", "download_not_ready"])
+    func fileConflictsStopAtRevisionChangeOrRetryLimit(code: String) async throws {
+        let probe = RoutingProbe(conflicts: [code, code])
+        let fetcher = ServerDownloadFetcher(http: probe, maxPolls: 1)
+        let track = MediaRef(.music, FakeNeptoneServer.trackIDs[0])
+        let info = try await fetcher.contentInfo(for: track, profile: .original)
+        let stale = code == "media_revision_changed"
+        let expected: ServerDownloadError = stale ? .stale : .notReady
+        await #expect(throws: expected) {
+            for try await _ in fetcher.bytes(for: track, profile: .original, from: 0, length: info.length) {}
+        }
+        #expect(await probe.ranges.count == (stale ? 1 : 2))
     }
 
     @Test func originalDownloadIsFetchedVerifiedStoredAndConfirmed() async throws {

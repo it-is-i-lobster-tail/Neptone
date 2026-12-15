@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/tls"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -31,6 +32,9 @@ func TestNeptoneDEdge(t *testing.T) {
 		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.TLS.PeerCertificates[0].URIs[0].String() != "urn:neptone:device:test-phone" || r.TLS.CurveID != tls.X25519MLKEM768 || r.TLS.Version != tls.VersionTLS13 {
 				t.Error("device or TLS profile mismatch")
+			}
+			if r.Header.Get(downloadModuleHeader) != "" {
+				t.Error("loopback-only header reached backend")
 			}
 			fmt.Fprint(w, label)
 		})}
@@ -80,6 +84,29 @@ func TestNeptoneDEdge(t *testing.T) {
 		response, body := get(t, prefix+"/v1"+op.path, auth)
 		if response.StatusCode != 200 || body != op.want {
 			t.Fatalf("%s: status %d, backend %q, want %s", op.path, response.StatusCode, body, op.want)
+		}
+	}
+
+	// The same opaque URL must reach different workers across requests to
+	// the same proxy. A missing hint still reaches the general listener.
+	for _, name := range []string{"music", "podcasts", "audiobooks", "core", "music"} {
+		req, err := http.NewRequestWithContext(t.Context(), "GET", base+"/v1/me/downloads/job/files/file", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+res.Token)
+		req.Header.Set("Range", "bytes=0-3")
+		if name != "core" {
+			req.Header.Set(downloadModuleHeader, name)
+		}
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(response.Body)
+		response.Body.Close()
+		if err != nil || response.StatusCode != 200 || string(data) != name {
+			t.Fatalf("download via %s: HTTP %d, %q (%v)", name, response.StatusCode, data, err)
 		}
 	}
 }
