@@ -96,42 +96,34 @@ final class E02_Music: LiveE2ETestCase {
 
         closePlayer()
 
-        // A transcoded profile: Settings › Streaming › Music on Wi-Fi = Standard (160 kbps).
-        // The first play of an uncached profile is a live encode; the server then completes
-        // and caches it, and the next play reads the cached file with byte ranges.
-        // The fixed choice reads "Standard · 160 kbps", the server's ladder "160 kbps · Opus".
-        try setMusicStreamingOnWiFi("label CONTAINS '160 kbps'")
+        // Both devices share the server cache. The primary downloads the entire album
+        // at 160 kbps in E06, so the secondary needs another profile to test a live fill.
+        let profile = role == "primary" ? "160" : "96"
+        try setMusicStreamingOnWiFi("label CONTAINS '\(profile) kbps'")
         attachScreenshot("streaming quality")
         let account = account("music")
-        // The stack and its cache are shared by both simulators (and playback may run on into
-        // the next tracks), so pick an album track whose 160 kbps representation is not cached.
         // The corpus has the same prelude titles in more than one library: resolve them in the
         // album the UI opens.
         let album = "The Complete Works of Frédéric Chopin"
-        var transcoded = "", trackID = ""
+        var uncached: (title: String, id: String)?
         for title in ["Prelude op. 28 no. 14", "Prelude op. 28 no. 1", "Prelude op. 28 no. 7, 8"] {
             let id = try await musicTrackID(title, album: album, account: account)
-            if try await representation(trackID: id, profile: "160", account: account)?["ready"] as? Bool == false {
-                transcoded = title
-                trackID = id
+            if try await representation(trackID: id, profile: profile, account: account)?["ready"] as? Bool == false {
+                uncached = (title, id)
                 break
             }
         }
-        XCTAssertFalse(transcoded.isEmpty, "every album track's 160 kbps representation was already cached")
-        if transcoded.isEmpty {
-            transcoded = "Prelude op. 28 no. 14"
-            trackID = try await musicTrackID(transcoded, album: album, account: account)
-        }
+        let (transcoded, trackID) = try XCTUnwrap(uncached, "Expected an uncached \(profile) kbps track for the live playback test")
         try tab("Music")
         try openAlbum(album)
         try waitFor(button(startingWith: transcoded + ",")).tap()
         try openPlayer()
         try waitForPlayback(past: 3) // live
         closePlayer()
-        let cached = (try? await eventually("160 kbps representation cached", timeout: 120, interval: 3) {
-            (try? await self.representation(trackID: trackID, profile: "160", account: account))??["ready"] as? Bool == true
+        let cached = (try? await eventually("\(profile) kbps representation cached", timeout: 120, interval: 3) {
+            (try? await self.representation(trackID: trackID, profile: profile, account: account))??["ready"] as? Bool == true
         }) != nil
-        XCTAssertTrue(cached, "after a live play the 160 kbps representation of \(transcoded) (\(trackID)) becomes ready")
+        XCTAssertTrue(cached, "after a live play the \(profile) kbps representation of \(transcoded) (\(trackID)) becomes ready")
         try waitFor(button(startingWith: transcoded + ",")).tap()
         try openPlayer()
         try seekPlayer(to: 0.5) // cached: byte ranges

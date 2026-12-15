@@ -2717,6 +2717,72 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenOperator'}
         '429': {$ref: '#/components/responses/RateLimited'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /admin/transcodes/settings:
+    get:
+      operationId: getTranscodeSettings
+      tags: [admin]
+      summary: Read cache usage and media policies
+      x-neptone-status: implemented
+      responses:
+        '200':
+          description: Read cache usage and media policies
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TranscodeSettingsView'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/DeviceRequired'}
+        '403': {$ref: '#/components/responses/ForbiddenOperator'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    put:
+      operationId: updateTranscodeSettings
+      tags: [admin]
+      summary: Replace media policies using the current revision
+      x-neptone-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TranscodeSettingsUpdate'}
+      responses:
+        '200':
+          description: Replace media policies using the current revision
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TranscodeSettingsView'}
+        '409':
+          description: Settings changed since the revision was loaded
+          x-neptone-error-codes: [settings_changed]
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Problem'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/DeviceRequired'}
+        '403': {$ref: '#/components/responses/ForbiddenOperator'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /admin/transcodes/clear:
+    post:
+      operationId: clearTranscodeCache
+      tags: [admin]
+      summary: Remove unpinned idle encodes on this server
+      x-neptone-status: implemented
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ClearTranscodeCache'}
+      responses:
+        '200':
+          description: Remove unpinned idle encodes on this server
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TranscodeCacheCleared'}
+        '400': {$ref: '#/components/responses/InvalidRequest'}
+        '401': {$ref: '#/components/responses/DeviceRequired'}
+        '403': {$ref: '#/components/responses/ForbiddenOperator'}
+        '429': {$ref: '#/components/responses/RateLimited'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /admin/downloads:
     get:
       operationId: listAdminDownloads
@@ -3335,6 +3401,7 @@ components:
         X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
         Trailer: {$ref: '#/components/headers/TrailerFinal'}
       content:
+        audio/flac: {schema: {type: string, format: binary}}
         audio/mpeg: {schema: {type: string, format: binary}}
         audio/mp4: {schema: {type: string, format: binary}}
         audio/ogg: {schema: {type: string, format: binary}}
@@ -3351,6 +3418,7 @@ components:
         X-Neptone-Media-Revision: {$ref: '#/components/headers/MediaRevisionServed'}
         X-Neptone-Profile: {$ref: '#/components/headers/ServedProfile'}
       content:
+        audio/flac: {schema: {type: string, format: binary}}
         audio/mpeg: {schema: {type: string, format: binary}}
         audio/mp4: {schema: {type: string, format: binary}}
         audio/ogg: {schema: {type: string, format: binary}}
@@ -3637,6 +3705,7 @@ components:
         - scan_in_progress
         - link_conflict
         - source_exists
+        - settings_changed
         - source_config_managed
     # ----------------------------------------------------- shared / account
     Library:
@@ -5295,6 +5364,73 @@ components:
     TranscodeJobState:
       type: string
       enum: [queued, running, done, failed, cancelled]
+    TranscodeRule:
+      type: object
+      additionalProperties: false
+      required: [source, encoder, profile]
+      properties:
+        source: {type: string, enum: [mp3, aac, flac, alac, opus, vorbis, pcm]}
+        encoder: {type: string, enum: [aac, opus-mp4]}
+        profile: {type: string, enum: ['320', '160', '96', '64', '32', '24']}
+    TranscodePolicy:
+      type: object
+      additionalProperties: false
+      required: [mode, profiles, max_mib, idle_days, source_mib, file_mib, rules]
+      properties:
+        rules: {type: array, maxItems: 7, items: {$ref: '#/components/schemas/TranscodeRule'}}
+        source_mib: {type: integer, minimum: 0, maximum: 1048576}
+        file_mib: {type: integer, minimum: 0, maximum: 1073741824}
+        mode: {type: string, enum: [original, on_demand, cached]}
+        profiles:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          items: {type: string, enum: [flac, '320', '160', '96', '64', '32', '24']}
+        max_mib: {type: integer, minimum: 0, maximum: 1073741824, description: Zero inherits the shared limit.}
+        idle_days: {type: integer, minimum: 0, maximum: 3650, description: Zero disables expiry.}
+    TranscodeSettings:
+      type: object
+      additionalProperties: false
+      required: [shared_mib, music, audiobook, podcast]
+      properties:
+        shared_mib: {type: integer, minimum: 0, maximum: 1073741824}
+        music: {$ref: '#/components/schemas/TranscodePolicy'}
+        audiobook: {$ref: '#/components/schemas/TranscodePolicy'}
+        podcast: {$ref: '#/components/schemas/TranscodePolicy'}
+    TranscodeSettingsUpdate:
+      type: object
+      additionalProperties: false
+      required: [revision, settings]
+      properties:
+        revision: {type: string, description: Empty before the first save.}
+        settings: {$ref: '#/components/schemas/TranscodeSettings'}
+    TranscodeSettingsView:
+      type: object
+      additionalProperties: false
+      required: [revision, settings, ceiling_bytes, usage]
+      properties:
+        revision: {type: string}
+        settings: {$ref: '#/components/schemas/TranscodeSettings'}
+        ceiling_bytes: {type: integer, format: int64}
+        usage:
+          type: object
+          required: [music, audiobook, podcast, legacy]
+          properties:
+            music: {type: integer, format: int64}
+            audiobook: {type: integer, format: int64}
+            podcast: {type: integer, format: int64}
+            legacy: {type: integer, format: int64}
+    ClearTranscodeCache:
+      type: object
+      additionalProperties: false
+      required: [kind]
+      properties:
+        kind: {type: string, enum: [all, music, audiobook, podcast]}
+    TranscodeCacheCleared:
+      type: object
+      required: [removed]
+      properties:
+        removed: {type: integer, minimum: 0}
     AdminTranscodes:
       type: object
       required: [workers, running, queued, cache, jobs, next_cursor, encoder, live_streams, uncached_original_only]
@@ -5436,7 +5572,7 @@ components:
       required: [edition_id, codec, duration_ms, available, current]
       properties:
         edition_id: {$ref: '#/components/schemas/OpaqueId'}
-        codec: {type: string, enum: [mp3, aac]}
+        codec: {type: string, enum: [mp3, aac, flac]}
         duration_ms: {type: integer, format: int64, minimum: 0}
         available: {type: boolean}
         current: {type: boolean}
