@@ -9,6 +9,26 @@ struct DownloadManagerTests {
     let book = MediaRef(.audiobooks, "bk_1")
     let song = MediaRef(.music, "tr_1")
 
+    @Test func publicEpisodeDownloadKeepsPublisherMetadataAndSurvivesGrantChanges() async throws {
+        let audioURL = try #require(URL(string: "https://example.com/episode.mp3"))
+        let entry = PublicPodcastLibraryEpisode(
+            show: PublicPodcast(id: 1, title: "Show", publisher: "Publisher", feedURL: audioURL, artworkURL: nil),
+            episode: PublicPodcastEpisode(id: "episode", title: "Episode", audioURL: audioURL,
+                                          duration: 60, publishedAt: nil)
+        )
+        let harness = try DownloadHarness(content: [:], network: .offline)
+        let request = DownloadRequest(ref: entry.id, title: entry.episode.title,
+                                      audioVersion: "", expectedDigest: nil, publicPodcast: entry)
+        try await harness.manager.enqueue(request)
+        await harness.manager.enforceGrants([])
+
+        let stored = try #require(await harness.record(entry.id))
+        #expect(stored.publicPodcast == entry)
+        #expect(stored.state == .queued)
+        #expect(stored.profile == .original)
+        #expect(harness.fetcher.requestedOffsets.isEmpty)
+    }
+
     @Test func downloadsEncryptsAndVerifies() async throws {
         let data = DownloadFixtures.bytes(200_000)
         let harness = try DownloadHarness(content: [episode: data])

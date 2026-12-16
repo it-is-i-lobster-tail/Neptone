@@ -31,16 +31,28 @@ struct ServerSearchResults: View {
         }
     }
 
+    private var podcastsOnly: Bool { kind == .podcasts }
+
+    private func emptyMessage(for results: Results) -> String? {
+        if results.isLocal {
+            return "Not connected to your server. Nothing on this iPhone matches “\(results.term)”."
+        }
+        if podcastsOnly {
+            return "Search covers your NeptoneD catalog. Ask your server admin to add the RSS feed if the channel is missing."
+        }
+        return nil
+    }
+
     var body: some View {
         let theme = NeptoneTheme(colorScheme)
 
         Group {
-            if let results {
+            if let results, results.term == term {
                 if results.sections.isEmpty {
                     ListeningEmptyState(
                         "No results",
                         systemImage: "magnifyingglass",
-                        message: results.isLocal ? "Not connected to your server. Nothing on this iPhone matches \u{201C}\(results.term)\u{201D}." : nil
+                        message: emptyMessage(for: results)
                     )
                 } else {
                     if results.isLocal {
@@ -51,12 +63,16 @@ struct ServerSearchResults: View {
                     }
                     ForEach(results.sections) { section in
                         VStack(alignment: .leading, spacing: 12) {
-                            SectionTitle(section.kind.title)
-                                .accessibilityAddTraits(.isHeader)
+                            if !podcastsOnly {
+                                SectionTitle(section.kind.title)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
                             if !section.links.isEmpty {
+                                if podcastsOnly { SectionTitle("Channels").accessibilityAddTraits(.isHeader) }
                                 LibraryLinkRows(links: section.links)
                             }
                             if !section.items.isEmpty {
+                                if podcastsOnly { SectionTitle("Episodes").accessibilityAddTraits(.isHeader) }
                                 let catalog = LibraryCatalog(session: session, kind: section.kind)
                                 LibraryMediaRows(items: section.items, source: catalog.source(for:))
                             }
@@ -74,7 +90,7 @@ struct ServerSearchResults: View {
         .task(id: term) {
             try? await Task.sleep(for: Self.debounce)
             guard !Task.isCancelled else { return }
-            let result = await service.search(term)
+            let result = await service.search(term, podcastsOnly: podcastsOnly)
             guard !Task.isCancelled else { return }
             results = Self.group(result, term: term, primary: kind, library: session.libraryModel)
         }

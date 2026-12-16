@@ -62,6 +62,8 @@ struct MediaItem: Identifiable, Hashable {
     /// Music only: the server ids behind `collectionTitle` and `creator`.
     var albumID: String?
     var artistID: String?
+    var publicAudioURL: URL?
+    var publicArtworkURL: URL?
 
     var ref: MediaRef { MediaRef(kind, id) }
 

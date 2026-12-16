@@ -686,7 +686,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
             return home()
         }
         if method == .get, Self.match(route, ["search"]) != nil {
-            return search(query["q"] ?? "")
+            return search(query["q"] ?? "", kinds: query["kinds"])
         }
         if method == .get, let captures = Self.match(route, ["artwork", "*"]) {
             let hash = captures[0]
@@ -1011,7 +1011,7 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         ])
     }
 
-    private func search(_ q: String) -> Reply {
+    private func search(_ q: String, kinds: String?) -> Reply {
         let needle = q.lowercased()
         var results: [JSON] = []
         for item in artists.values.filter(visible) where (item.json["name"] as? String ?? "").lowercased().contains(needle) {
@@ -1026,8 +1026,15 @@ actor FakeNeptoneServer: AuthenticatedHTTP {
         for item in books.values.filter(visible) where (item.json["title"] as? String ?? "").lowercased().contains(needle) {
             results.append(["kind": "book", "book": item.json.filter { $0.key != "tracks" }])
         }
+        for item in shows.values.filter(visible) where (item.json["title"] as? String ?? "").lowercased().contains(needle) {
+            results.append(["kind": "show", "show": item.json])
+        }
         for item in episodes.values.filter(visible) where (item.json["title"] as? String ?? "").lowercased().contains(needle) {
             results.append(["kind": "episode", "episode": episodeJSON(item.json)])
+        }
+        if let kinds {
+            let allowed = Set(kinds.split(separator: ",").map(String.init))
+            results = results.filter { allowed.contains($0["kind"] as? String ?? "") }
         }
         return json(["results": results, "next_cursor": ""])
     }

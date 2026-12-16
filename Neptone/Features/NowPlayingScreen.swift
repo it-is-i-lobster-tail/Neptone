@@ -18,7 +18,7 @@ struct NowPlayingScreen: View {
                 header
 
                 if let item = session.currentItem {
-                    MediaCover(artwork: item.artwork, radius: 24)
+                    MediaCover(item: item, radius: 24)
                         .frame(maxWidth: 329)
                         .frame(maxWidth: .infinity)
 
@@ -38,7 +38,7 @@ struct NowPlayingScreen: View {
                         chaptersButton(chapter)
                     }
 
-                    if item.kind.isSpokenAudio {
+                    if item.kind.isSpokenAudio && !item.ref.isPublicPodcast {
                         bookmarksButton(for: item)
                     }
                 } else {
@@ -106,8 +106,11 @@ struct NowPlayingScreen: View {
                 .font(.system(.largeTitle, design: .serif, weight: .bold))
                 .foregroundStyle(theme.foreground)
                 .accessibilityAddTraits(.isHeader)
-            MediaByline(item: item)
-                .font(.body)
+            if item.ref.isPublicPodcast {
+                Text(item.subtitle).font(.body).foregroundStyle(theme.secondary)
+            } else {
+                MediaByline(item: item).font(.body)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

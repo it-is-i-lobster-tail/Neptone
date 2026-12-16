@@ -82,6 +82,7 @@ struct DownloadRow: Codable, FetchableRecord, PersistableRecord {
     var groupID: String?
     var groupRevision: String?
     var partCount: Int
+    var publicPodcast: Data?
 
     init(_ record: DownloadRecord) {
         kind = record.ref.kind
@@ -103,6 +104,7 @@ struct DownloadRow: Codable, FetchableRecord, PersistableRecord {
         groupID = record.group?.id
         groupRevision = record.group?.revision
         partCount = record.partCount
+        publicPodcast = record.publicPodcast.flatMap { try? JSONEncoder().encode($0) }
     }
 
     var record: DownloadRecord {
@@ -111,7 +113,8 @@ struct DownloadRow: Codable, FetchableRecord, PersistableRecord {
                        receivedBytes: receivedBytes, contentType: contentType, fileName: fileName,
                        attempts: attempts, failureReason: failureReason, createdAt: createdAt, updatedAt: updatedAt,
                        group: groupKind.flatMap { kind in groupID.map { DownloadGroup(kind: kind, id: $0, revision: groupRevision) } },
-                       partCount: partCount)
+                       partCount: partCount,
+                       publicPodcast: publicPodcast.flatMap { try? JSONDecoder().decode(PublicPodcastLibraryEpisode.self, from: $0) })
     }
 }
 

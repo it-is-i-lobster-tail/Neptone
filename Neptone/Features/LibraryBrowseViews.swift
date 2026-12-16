@@ -681,7 +681,7 @@ private struct CollectionDownloadMenu: View {
     }
 }
 
-private struct LibraryGroupedRows<Item: Identifiable, Row: View>: View {
+struct LibraryGroupedRows<Item: Identifiable, Row: View>: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let items: [Item]

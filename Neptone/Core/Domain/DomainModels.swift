@@ -18,6 +18,9 @@ struct MediaRef: Hashable, Sendable, Codable, CustomStringConvertible {
         self.id = id
     }
 
+    static let publicPodcastPrefix = "public-podcast:"
+    var isPublicPodcast: Bool { kind == .podcasts && id.hasPrefix(Self.publicPodcastPrefix) }
+
     var description: String { "\(kind.rawValue)/\(id)" }
 }
 

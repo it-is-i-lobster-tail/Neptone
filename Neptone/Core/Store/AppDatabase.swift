@@ -106,7 +106,7 @@ final class AppDatabase: Sendable {
 
     // MARK: Migrations
 
-    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites", "v6-track-ratings", "v7-no-offline-limit", "v8-outbox-drain", "v9-creation-requests"]
+    static let migrationIdentifiers = ["v1-catalog-listening", "v2-downloads-outbox", "v3-server-contract", "v4-download-groups", "v5-collection-favorites", "v6-track-ratings", "v7-no-offline-limit", "v8-outbox-drain", "v9-creation-requests", "v10-public-podcast-downloads"]
 
     /// Migrations are append-only. Never edit a shipped migration; add a new one.
     static var migrator: DatabaseMigrator {
@@ -327,6 +327,9 @@ final class AppDatabase: Sendable {
                 t.column("firstAttempt", .datetime).notNull()
                 t.column("bookmark", .blob)
             }
+        }
+        migrator.registerMigration("v10-public-podcast-downloads") { db in
+            try db.alter(table: "download") { $0.add(column: "publicPodcast", .blob) }
         }
         return migrator
     }

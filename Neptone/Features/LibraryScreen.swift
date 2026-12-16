@@ -5,6 +5,9 @@ struct LibraryScreen: View {
     @Environment(\.dependencies) private var dependencies
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @AppStorage(PublicPodcast.followsKey) private var savedPodcastFollows = Data()
+    @AppStorage(PublicPodcastLibraryEpisode.savedKey) private var savedPodcastEpisodes = Data()
+    @State private var podcastDownloads = DownloadsModel()
     @State private var query = ""
     @State private var isNarrow = false
     @State private var sync = SyncModel()
@@ -18,25 +21,34 @@ struct LibraryScreen: View {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
 
         VStack(spacing: 0) {
-            TabHeader(title: kind.title, query: $query, showsNeptune: true)
+            TabHeader(
+                title: kind.title,
+                query: $query,
+                showsNeptune: true,
+                searchPrompt: kind == .podcasts ? "Search podcasts" : nil
+            )
 
             LibraryScroll(compact: compactMusicLayout) {
                 SyncStatusBanner(model: sync)
-                if catalog.items.isEmpty {
+                if kind == .podcasts, !term.isEmpty {
+                    PodcastSearchResults(term: term, followed: PublicPodcast.follows(in: savedPodcastFollows))
+                } else if kind == .podcasts || !catalog.items.isEmpty {
+                    if term.isEmpty {
+                        libraryContent(catalog)
+                    } else if let service = dependencies.catalogService {
+                        ServerSearchResults(term: term, kind: kind, service: service)
+                    } else {
+                        LibrarySearchResults(
+                            items: catalog.items,
+                            links: catalog.searchLinks(for: kind),
+                            term: term,
+                            source: catalog.source(for:)
+                        )
+                    }
+                } else {
                     if session.hasLoadedLibrary {
                         LibraryEmptyState(kind: kind)
                     }
-                } else if term.isEmpty {
-                    libraryContent(catalog)
-                } else if let service = dependencies.catalogService {
-                    ServerSearchResults(term: term, kind: kind, service: service)
-                } else {
-                    LibrarySearchResults(
-                        items: catalog.items,
-                        links: catalog.searchLinks(for: kind),
-                        term: term,
-                        source: catalog.source(for:)
-                    )
                 }
             }
         }
@@ -44,6 +56,7 @@ struct LibraryScreen: View {
         .navigationTitle(kind.title)
         .toolbarVisibility(.hidden, for: .navigationBar)
         .task {
+            if kind == .podcasts { await podcastDownloads.bind(dependencies.downloads) }
             if dependencies.syncIssues != nil { await sync.bind(dependencies) }
         }
         .onGeometryChange(for: Bool.self) { geometry in
@@ -58,7 +71,7 @@ struct LibraryScreen: View {
         if !continuing.isEmpty {
             LibraryPreviewSection(title: "Continue Listening", items: continuing, source: .continueListening(kind), compact: compactMusicLayout)
         }
-        if !catalog.recentlyAdded.isEmpty {
+        if kind != .podcasts, !catalog.recentlyAdded.isEmpty {
             LibraryPreviewSection(title: "Recently Added", items: catalog.recentlyAdded, source: .recentlyAdded(kind), compact: compactMusicLayout)
         }
     }
@@ -82,12 +95,17 @@ struct LibraryScreen: View {
         case .podcasts:
             homeSections(catalog)
 
-            LibraryPreviewSection(
-                title: "Up Next",
-                items: catalog.items(in: .upNext),
-                source: .upNext,
-                emptyMessage: "Choose Play Next or Add to Up Next on an episode. Up Next follows you to your other devices."
-            )
+            let queueCount = catalog.items(in: .upNext).count
+            if queueCount > 0 {
+                LibraryLinkRows(links: [
+                    LibraryLink(
+                        title: "Up Next",
+                        icon: LibraryCollection.upNext.previewSymbol,
+                        count: queueCount,
+                        route: .collection(.upNext)
+                    )
+                ])
+            }
 
             LibraryPreviewSection(
                 title: "New Episodes",
@@ -96,9 +114,20 @@ struct LibraryScreen: View {
                 emptyMessage: "New episodes from your channels will appear here."
             )
 
-            VStack(alignment: .leading, spacing: 12) {
-                SectionTitle("Channels")
-                LibraryGrid(links: catalog.channels)
+            let savedCount = PublicPodcastLibraryEpisode.saved(in: savedPodcastEpisodes).count
+            let downloadCount = podcastDownloads.downloads.filter { $0.publicPodcast != nil }.count
+            PublicPodcastShelfLinks(savedCount: savedCount, downloadCount: downloadCount)
+
+            let serverShows = session.libraryModel.shows
+            let followed = PublicPodcast.follows(in: savedPodcastFollows).filter { show in
+                !serverShows.contains { PodcastSearchResults.matches(show, $0) }
+            }
+            let channels = catalog.channels
+            if !followed.isEmpty || !channels.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    SectionTitle("Channels")
+                    PublicPodcastRows(shows: followed, serverLinks: channels)
+                }
             }
         case .audiobooks:
             if let book = session.audiobookToResume {
@@ -125,6 +154,8 @@ extension View {
         navigationDestination(for: LibraryRoute.self) {
             LibraryDestination(route: $0, tab: tab)
         }
+        .navigationDestination(for: PublicPodcast.self) { PublicPodcastChannel(show: $0) }
+        .navigationDestination(for: PublicPodcastShelf.self) { PublicPodcastShelfScreen(shelf: $0) }
     }
 }
 
@@ -482,6 +513,11 @@ struct MediaCover: View {
     /// Bundled interface artwork.
     init(name: String, radius: CGFloat) {
         artwork = Artwork(name)
+        self.radius = radius
+    }
+
+    init(item: MediaItem, radius: CGFloat) {
+        artwork = item.ref.isPublicPodcast ? Artwork(podcastURL: item.publicArtworkURL) : Artwork(item.artwork)
         self.radius = radius
     }
 

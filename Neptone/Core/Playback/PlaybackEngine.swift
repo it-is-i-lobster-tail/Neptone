@@ -4,6 +4,8 @@ import Foundation
 enum PlayableSource: Hashable, Sendable {
     /// A plain file on disk (fixtures, imported files).
     case localFile(URL)
+    /// Audio served directly by a public podcast publisher.
+    case publicPodcast(URL)
     /// Bytes fetched on demand from the server through the injected `MediaDataProvider`.
     /// The player never receives a network URL: every read goes through the resource loader.
     case remote(MediaRef, profile: AudioProfile)

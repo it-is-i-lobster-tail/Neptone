@@ -24,7 +24,7 @@ enum FAQTopic: String, CaseIterable, Identifiable {
         FAQEntry(
             topic: .server,
             question: "How do I add podcasts?",
-            answer: "Podcast subscriptions are managed on your NeptoneD server. NeptoneD fetches new episodes, and they appear in Podcasts on every device signed in to it.",
+            answer: "In Podcasts, search for a show by name, open it, then tap Follow. Discover Podcasts uses the Apple Podcasts directory. Shows you follow from Discover Podcasts are saved on this device.",
             keywords: "podcast index discovery discover rss feed subscribe search directory find shows"
         ),
         FAQEntry(

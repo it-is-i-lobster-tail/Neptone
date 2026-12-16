@@ -55,7 +55,7 @@ final class ProgressReporter {
         lastAttempt[ref] = date
         do {
             try await repository.saveProgress(ref, position: point.position,
-                isFinished: point.duration > 0 && point.position >= point.duration, sync: ref.kind.isSpokenAudio)
+                isFinished: point.duration > 0 && point.position >= point.duration, sync: ref.kind.isSpokenAudio && !ref.isPublicPodcast)
             lastWrite[ref] = date
             lastSaved[ref] = point
             if failed[ref] != nil { failed.removeValue(forKey: ref) }

@@ -42,7 +42,7 @@ struct MediaByline: View {
     @ViewBuilder
     private func supplemental(_ text: String) -> some View {
         if item.kind == .music && item.collectionTitle != nil {
-            MediaBylineLink(text) { $0.openAlbum(for: item) }
+            MediaBylineLink(text, underlined: true) { $0.openAlbum(for: item) }
         } else {
             Text(text)
                 .foregroundStyle(NeptoneTheme(colorScheme).secondary)
@@ -56,10 +56,12 @@ struct MediaBylineLink: View {
     @Environment(\.colorScheme) private var colorScheme
 
     let title: String
+    let underlined: Bool
     let action: (AppRouter) -> Void
 
-    init(_ title: String, action: @escaping (AppRouter) -> Void) {
+    init(_ title: String, underlined: Bool = false, action: @escaping (AppRouter) -> Void) {
         self.title = title
+        self.underlined = underlined
         self.action = action
     }
 
@@ -72,7 +74,7 @@ struct MediaBylineLink: View {
             action(router)
         } label: {
             Text(title)
-                .underline()
+                .underline(underlined)
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(NeptoneTheme(colorScheme).accent)

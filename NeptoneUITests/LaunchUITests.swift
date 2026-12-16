@@ -623,7 +623,7 @@ final class ListeningFeaturesUITests: NeptoneUITestCase {
         button("Add to Up Next").tap()
 
         app.swipeDown(velocity: .fast)
-        let upNext = reveal(app.buttons["See all Up Next"].firstMatch)
+        let upNext = reveal(row("Up Next"))
         snap("podcasts-up-next")
         upNext.tap()
         waitFor(app.navigationBars["Up Next"])

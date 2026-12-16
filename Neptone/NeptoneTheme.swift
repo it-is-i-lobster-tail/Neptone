@@ -67,6 +67,7 @@ struct Artwork: View {
     private enum Source: Equatable {
         case asset(String)
         case content(ArtworkRef)
+        case publicPodcast(URL?)
     }
 
     @Environment(\.artworkResolver) private var resolver
@@ -82,6 +83,10 @@ struct Artwork: View {
     /// Library artwork addressed by content hash.
     init(_ ref: ArtworkRef) {
         source = .content(ref)
+    }
+
+    init(podcastURL: URL?) {
+        source = .publicPodcast(podcastURL)
     }
 
     var body: some View {
@@ -102,6 +107,18 @@ struct Artwork: View {
         switch source {
         case .asset(let name):
             Image(decorative: name).resizable().scaledToFill()
+        case .publicPodcast(let url):
+            AsyncImage(url: url) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    let theme = NeptoneTheme(colorScheme)
+                    theme.surface.overlay {
+                        Image(systemName: "mic")
+                            .foregroundStyle(theme.icon)
+                    }
+                }
+            }
         case .content(let ref):
             if let name = resolver.bundledAssetName(for: ref) {
                 Image(decorative: name).resizable().scaledToFill()

@@ -114,7 +114,7 @@ final class ListeningSession {
             // A podcast episode plays on into Up Next (the server's episode queue), wherever
             // it was started from, and starting it takes it out of Up Next. With Up Next empty
             // it plays on through the list it was started from (kept on this device only).
-            let upNext = upNextItems.filter { $0.id != item.id }
+            let upNext = item.ref.isPublicPodcast ? [] : upNextItems.filter { $0.id != item.id }
             restrictedQueueKind = .podcasts
             if !upNext.isEmpty || upcomingItems == nil {
                 queueFollowsUpNext = true
@@ -335,7 +335,7 @@ final class ListeningSession {
     /// episodes are queued).
     private var queueIsUpNext: Bool {
         guard queueFollowsUpNext else { return false }
-        if let currentItem { return currentItem.kind == .podcasts }
+        if let currentItem { return currentItem.kind == .podcasts && !currentItem.ref.isPublicPodcast }
         return !queue.isEmpty && queue.allSatisfy { $0.kind == .podcasts }
     }
 
@@ -510,7 +510,7 @@ final class ListeningSession {
 
     private func resumePosition(for item: MediaItem) -> TimeInterval {
         let saved = position(for: item)
-        return saved < item.duration ? saved : 0
+        return saved < item.duration || (item.ref.isPublicPodcast && item.duration == 0) ? saved : 0
     }
 
     private func start(_ item: MediaItem, at time: TimeInterval) {
@@ -536,7 +536,15 @@ final class ListeningSession {
         let generation = loadGeneration
         let sources = sources
         Task {
-            let source = await sources.source(for: item.ref)
+            let source: PlayableSource
+            let resolved = await sources.source(for: item.ref)
+            if case .encryptedFile = resolved {
+                source = resolved
+            } else if let url = item.publicAudioURL {
+                source = .publicPodcast(url)
+            } else {
+                source = resolved
+            }
             // A newer start() superseded this one while the source was resolving.
             guard generation == self.loadGeneration, self.currentItem?.id == item.id else { return }
             self.engine.setRate(self.playbackRate)

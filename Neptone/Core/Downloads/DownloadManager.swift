@@ -101,6 +101,13 @@ actor DownloadManager: DownloadsRepository {
     nonisolated func updates() -> AsyncStream<Void> { broadcaster.stream() }
 
     func enqueue(_ request: DownloadRequest) throws {
+        let publicPodcast = request.publicPodcast
+        guard request.ref.isPublicPodcast == (publicPodcast != nil) else { throw URLError(.badURL) }
+        if let publicPodcast {
+            guard publicPodcast.id == request.ref, request.group == nil, request.parts.isEmpty else {
+                throw URLError(.badURL)
+            }
+        }
         start()
         if let existing = record(request.ref) {
             guard existing.audioVersion != request.audioVersion || existing.partCount != request.parts.count else {
@@ -119,14 +126,15 @@ actor DownloadManager: DownloadsRepository {
         let status = network.current()
         let now = clock.now()
         // Shown while queued; the transfer resolves it again for the network it starts on.
-        let profile = Self.profile(for: request.ref.kind, settings: settings, status: status)
+        let profile = publicPodcast != nil ? AudioProfile.original : Self.profile(for: request.ref.kind, settings: settings, status: status)
         func newRecord(_ ref: MediaRef, audioVersion: AudioVersion, group: DownloadGroup?, partCount: Int = 0) -> DownloadRecord {
             DownloadRecord(
                 ref: ref, title: request.title, profile: profile,
                 state: .queued, audioVersion: audioVersion, expectedDigest: partCount > 0 ? nil : request.expectedDigest,
                 totalBytes: nil, receivedBytes: 0, contentType: nil,
                 fileName: partCount > 0 ? "" : UUID().uuidString.lowercased() + ".npte",
-                attempts: 0, failureReason: nil, createdAt: now, updatedAt: now, group: group, partCount: partCount
+                attempts: 0, failureReason: nil, createdAt: now, updatedAt: now, group: group, partCount: partCount,
+                publicPodcast: publicPodcast
             )
         }
         if request.parts.isEmpty {
@@ -172,6 +180,7 @@ actor DownloadManager: DownloadsRepository {
         guard let record = record(ref) else { return }
         remove(record)
         schedule(retryStorage: true)
+        guard !ref.isPublicPodcast else { return }
         let fetcher = fetcher
         if record.partCount > 0, let group = record.group {
             Task { await fetcher.releaseAll(refs: [], groups: [group]) }
@@ -218,7 +227,7 @@ actor DownloadManager: DownloadsRepository {
             group.revision = nil
             return group
         })
-        let singles = records.filter { $0.group == nil }.map(\.ref)
+        let singles = records.filter { $0.group == nil && !$0.ref.isPublicPodcast }.map(\.ref)
         tasks.values.forEach { $0.cancel() }
         tasks.removeAll()
         for record in records where record.partCount == 0 {
@@ -300,7 +309,7 @@ actor DownloadManager: DownloadsRepository {
 
     /// Erases downloads for kinds the account no longer grants.
     func enforceGrants(_ allowed: Set<MediaKind>) {
-        purge(Set(allRecords().map(\.ref).filter { !allowed.contains($0.kind) }))
+        purge(Set(allRecords().map(\.ref).filter { !$0.isPublicPodcast && !allowed.contains($0.kind) }))
     }
 
     /// Keeps downloads in line with the account: everything goes on sign-out or revocation
@@ -396,8 +405,11 @@ actor DownloadManager: DownloadsRepository {
             record.state = .downloading
             // The quality of the network the transfer actually starts on. A partial file at
             // another profile is a different file: start it again rather than mix the two.
-            let wanted = Self.profile(for: ref.kind, settings: settings(), status: network.current())
-            if record.profile != wanted {
+            let wanted = ref.isPublicPodcast ? AudioProfile.original
+                : Self.profile(for: ref.kind, settings: settings(), status: network.current())
+            // Public feeds provide a URL without a stable audio revision. Restart an interrupted
+            // transfer so a publisher update cannot mix bytes from two files.
+            if record.profile != wanted || ref.isPublicPodcast {
                 try? FileManager.default.removeItem(at: fileURL(record.fileName))
                 record.profile = wanted
                 record.receivedBytes = 0
@@ -410,7 +422,17 @@ actor DownloadManager: DownloadsRepository {
             }
             save(record)
 
-            let info = try await fetcher.contentInfo(for: ref, group: record.group, profile: record.profile)
+            let publicTransfer: PublicPodcastTransfer?
+            let info: MediaContentInfo
+            if let url = record.publicPodcast?.episode.audioURL {
+                let transfer = try await PublicPodcastTransfer.open(url)
+                publicTransfer = transfer
+                info = transfer.info
+            } else {
+                publicTransfer = nil
+                info = try await fetcher.contentInfo(for: ref, group: record.group, profile: record.profile)
+            }
+            defer { publicTransfer?.bytes.task.cancel() }
             try Task.checkCancellation()
             guard let current = self.record(ref) else { return }
             record = current
@@ -419,7 +441,7 @@ actor DownloadManager: DownloadsRepository {
             record.expectedDigest = record.expectedDigest ?? info.digest
 
             // A live transcode has no length or digest and can't be resumed: never store one.
-            guard info.isByteRangeAccessSupported, info.length > 0 else {
+            guard (publicTransfer != nil || info.isByteRangeAccessSupported), info.length > 0 else {
                 record.state = .failed
                 record.failureReason = "This item isn't ready to download yet. Try again later."
                 save(record)
@@ -456,16 +478,12 @@ actor DownloadManager: DownloadsRepository {
             // A file that already ends in a final chunk (stopped during verification, or paused
             // after the last byte) goes straight to verification: appending to it would break it.
             if !writer.isFinalized {
-                var unsynced: Int64 = 0
-                for try await data in fetcher.bytes(for: ref, group: record.group, profile: record.profile, from: writer.durableLength, length: info.length) {
-                    try Task.checkCancellation()
-                    try writer.append(data)
-                    unsynced += Int64(data.count)
-                    if unsynced >= syncInterval {
-                        record.receivedBytes = try writer.synchronize()
-                        save(record)
-                        unsynced = 0
-                    }
+                if let publicTransfer {
+                    try await append(publicTransfer, to: writer, record: &record)
+                } else {
+                    let chunks = fetcher.bytes(for: ref, group: record.group, profile: record.profile,
+                                               from: writer.durableLength, length: info.length)
+                    try await append(chunks, to: writer, record: &record)
                 }
                 try Task.checkCancellation()
                 try writer.finish()
@@ -491,7 +509,7 @@ actor DownloadManager: DownloadsRepository {
                 record.failureReason = nil
             }
             save(record)
-            if record.state == .completed {
+            if record.state == .completed && !ref.isPublicPodcast {
                 await fetcher.confirm(ref, group: record.group, profile: record.profile, digest: digest)
             }
         } catch is CancellationError {
@@ -505,6 +523,21 @@ actor DownloadManager: DownloadsRepository {
                 latest.failureReason = Self.describe(error)
             }
             save(latest)
+        }
+    }
+
+    private func append<Chunks: AsyncSequence>(_ chunks: Chunks, to writer: EncryptedFileWriter,
+                                               record: inout DownloadRecord) async throws where Chunks.Element == Data {
+        var unsynced: Int64 = 0
+        for try await data in chunks {
+            try Task.checkCancellation()
+            try writer.append(data)
+            unsynced += Int64(data.count)
+            if unsynced >= syncInterval {
+                record.receivedBytes = try writer.synchronize()
+                save(record)
+                unsynced = 0
+            }
         }
     }
 
@@ -637,6 +670,7 @@ struct DownloadAwareSourceResolver: PlayableSourceResolver {
 
     func source(for ref: MediaRef) async -> PlayableSource {
         if let url = await downloads.playableFile(for: ref) { return .encryptedFile(url) }
+        if ref.isPublicPodcast { return .unavailable("This episode isn't downloaded.") }
         return await fallback.source(for: ref)
     }
 }

@@ -50,11 +50,14 @@ struct CatalogService: Sendable {
         var isLocal: Bool
     }
 
-    func search(_ text: String, limit: Int = 50) async -> SearchResult {
+    func search(_ text: String, limit: Int = 50, podcastsOnly: Bool = false) async -> SearchResult {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return SearchResult(hits: [], isLocal: true) }
         do {
-            let (output, capture) = try await api.call { client in try await client.search(query: .init(q: query, limit: min(limit, 100))) }
+            let kinds: [Schemas.SearchKind]? = podcastsOnly ? [.show, .episode] : nil
+            let (output, capture) = try await api.call { client in
+                try await client.search(query: .init(q: query, kinds: kinds, limit: min(limit, 100)))
+            }
             guard case .ok(let ok) = output else { throw NeptoneAPI.failure(capture) }
             var hits: [CatalogHit] = []
             for item in try ok.body.json.results {
@@ -62,7 +65,7 @@ struct CatalogService: Sendable {
             }
             return SearchResult(hits: hits, isLocal: false)
         } catch {
-            return SearchResult(hits: (try? localSearch(query, limit: limit)) ?? [], isLocal: true)
+            return SearchResult(hits: (try? localSearch(query, limit: limit, podcastsOnly: podcastsOnly)) ?? [], isLocal: true)
         }
     }
 
@@ -145,15 +148,17 @@ struct CatalogService: Sendable {
         }
     }
 
-    func localSearch(_ query: String, limit: Int) throws -> [CatalogHit] {
+    func localSearch(_ query: String, limit: Int, podcastsOnly: Bool = false) throws -> [CatalogHit] {
         let pattern = "%\(query)%"
         return try database.writer.read { db in
             var hits: [CatalogHit] = []
-            hits += try Artist.filter(Column("name").like(pattern)).limit(limit).fetchAll(db).map(CatalogHit.artist)
-            hits += try Album.filter(Column("title").like(pattern)).limit(limit).fetchAll(db).map(CatalogHit.album)
-            hits += try Track.filter(Column("title").like(pattern) || Column("artistName").like(pattern)).limit(limit).fetchAll(db).map(CatalogHit.track)
-            hits += try Book.filter(Column("title").like(pattern) || Column("authors").like(pattern)).limit(limit).fetchAll(db).map(CatalogHit.book)
-            hits += try Show.filter(Column("title").like(pattern)).limit(limit).fetchAll(db).map(CatalogHit.show)
+            if !podcastsOnly {
+                hits += try Artist.filter(Column("name").like(pattern)).limit(limit).fetchAll(db).map(CatalogHit.artist)
+                hits += try Album.filter(Column("title").like(pattern)).limit(limit).fetchAll(db).map(CatalogHit.album)
+                hits += try Track.filter(Column("title").like(pattern) || Column("artistName").like(pattern)).limit(limit).fetchAll(db).map(CatalogHit.track)
+                hits += try Book.filter(Column("title").like(pattern) || Column("authors").like(pattern)).limit(limit).fetchAll(db).map(CatalogHit.book)
+            }
+            hits += try Show.filter(Column("title").like(pattern) || Column("author").like(pattern)).limit(limit).fetchAll(db).map(CatalogHit.show)
             hits += try Episode.filter(Column("title").like(pattern)).limit(limit).fetchAll(db).map(CatalogHit.episode)
             return Array(hits.prefix(limit))
         }

@@ -245,7 +245,7 @@ final class LibraryModel {
         case .music:
             break
         case .podcasts:
-            guard !item.creator.isEmpty, recentChannels.first != item.creator else { return }
+            guard !item.ref.isPublicPodcast, !item.creator.isEmpty, recentChannels.first != item.creator else { return }
             recentChannels.removeAll { $0 == item.creator }
             recentChannels.insert(item.creator, at: 0)
             if let showID = episodes.first(where: { $0.id == item.id })?.showID {

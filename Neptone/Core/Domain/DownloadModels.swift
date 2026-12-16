@@ -148,6 +148,7 @@ struct DownloadRequest: Hashable, Sendable {
     /// The files of a book with several tracks. Each becomes its own (hidden) record; the
     /// book's record shows their combined state and is only complete when every part is.
     var parts: [DownloadPart] = []
+    var publicPodcast: PublicPodcastLibraryEpisode?
 }
 
 /// One file of a multi-file book download.
@@ -193,6 +194,7 @@ struct DownloadRecord: Identifiable, Hashable, Sendable, Codable {
     var group: DownloadGroup? = nil
     /// > 0 for a multi-file book: the record has no file of its own and mirrors its parts.
     var partCount = 0
+    var publicPodcast: PublicPodcastLibraryEpisode?
 
     var id: MediaRef { ref }
 

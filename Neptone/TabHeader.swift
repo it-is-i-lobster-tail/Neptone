@@ -11,10 +11,12 @@ struct TabHeader: View {
     let title: String
     @Binding var query: String
     let showsNeptune: Bool
+    var searchPrompt: String? = nil
 
     private var theme: NeptoneTheme { NeptoneTheme(colorScheme) }
     private var prompt: String {
-        title == "Settings" ? "Search Settings and FAQ" : "Search \(title)"
+        if let searchPrompt { return searchPrompt }
+        return title == "Settings" ? "Search Settings and FAQ" : "Search \(title)"
     }
 
     var body: some View {

@@ -154,9 +154,8 @@ private struct MiniPlayer: View {
                     router.openPlayer()
                 } label: {
                     HStack(spacing: 10) {
-                        Artwork(item.artwork)
+                        MediaCover(item: item, radius: 7)
                             .frame(width: 36, height: 36)
-                            .clipShape(.rect(cornerRadius: 7))
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(item.title)

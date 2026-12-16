@@ -261,7 +261,7 @@ final class AVPlaybackEngine: PlaybackEngine {
     private func makePlayerItem(for item: PlaybackItem) -> AVPlayerItem? {
         let avItem: AVPlayerItem
         switch item.source {
-        case .localFile(let url):
+        case .localFile(let url), .publicPodcast(let url):
             avItem = AVPlayerItem(url: url)
         case .remote(let ref, let profile):
             let loader = ResourceLoader(source: ProviderByteSource(provider: dataProvider, ref: ref, profile: profile))
