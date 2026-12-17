@@ -68,6 +68,8 @@ struct SettingsCopyTests {
         #expect(EnrollmentPayload.ParseError.unrecognizedFormat.errorDescription == "This isn’t a MediaVault sign-in code.")
         #expect(TransportError.notEnrolled.errorDescription == "This iPhone isn’t signed into MediaVault.")
         #expect(TransportError.credentialExpired.errorDescription?.contains("Sign into MediaVault again") == true)
+        #expect(TransportEnrollmentService.map(EngineFailure(kind: .internal, message: "Invalid key"))
+                == .rejected("Signing into MediaVault failed: Invalid key"))
         let errors: [ServerDownloadError] = [.failed(nil), .stale, .multiFileBook, .notReady, .rejected(403)]
         for error in errors {
             #expect(!error.reason.contains("NeptoneD"), "\(error.reason)")

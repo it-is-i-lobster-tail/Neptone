@@ -39,7 +39,7 @@ struct TransportEnrollmentService: EnrollmentService {
         case .invalidInput where failure.message.contains("expired"):
             return .rejected("This sign-in code has expired. Ask for a new one.")
         case .invalidInput, .credentialExpired, .internal:
-            return .rejected("Signing into MediaVault failed:\(failure.message)")
+            return .rejected("Signing into MediaVault failed: \(failure.message)")
         }
     }
 }
