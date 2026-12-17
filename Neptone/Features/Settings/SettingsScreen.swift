@@ -87,7 +87,7 @@ struct SettingsScreen: View {
 
         Section {
             NavigationLink(value: SettingsPage.account(opensSignIn: false)) {
-                SettingsLabel("NeptoneD", symbol: "server.rack")
+                SettingsLabel("MediaVault", symbol: "server.rack")
             }
             NavigationLink(value: SettingsPage.sync) {
                 LabeledContent {
@@ -177,10 +177,10 @@ private struct SettingMatch: Identifiable {
         SettingMatch("Stream on Cellular", symbol: "antenna.radiowaves.left.and.right", path: "Settings › Streaming", keywords: "mobile data network", page: .streaming),
         SettingMatch("Remove All Downloads", symbol: "trash", path: "Settings › Downloads", keywords: "storage space delete erase clear", page: .downloads),
         SettingMatch("Auto-Download New Episodes", symbol: "arrow.down.circle.dotted", path: "Settings › Downloads", keywords: "podcast show automatic follow", page: .downloads),
-        SettingMatch("Device and Certificate", symbol: "iphone", path: "Settings › NeptoneD", keywords: "device name certificate expiry renew", page: .account(opensSignIn: false)),
+        SettingMatch("Device and Certificate", symbol: "iphone", path: "Settings › MediaVault", keywords: "device name certificate expiry renew", page: .account(opensSignIn: false)),
         SettingMatch("Sync", symbol: "arrow.triangle.2.circlepath", path: "Settings", keywords: "conflict outbox retry discard offline server unreachable status", page: .sync),
-        SettingMatch("NeptoneD", symbol: "server.rack", path: "Settings", keywords: "server account library libraries sign out device", page: .account(opensSignIn: false)),
-        SettingMatch("Sign in to NeptoneD", symbol: "qrcode.viewfinder", path: "Settings › NeptoneD", keywords: "connect server login enroll qr code scan paste add source", page: .account(opensSignIn: true)),
+        SettingMatch("MediaVault", symbol: "server.rack", path: "Settings", keywords: "server account library libraries sign out device", page: .account(opensSignIn: false)),
+        SettingMatch("Sign into MediaVault", symbol: "qrcode.viewfinder", path: "Settings › MediaVault", keywords: "connect server login enroll qr code scan paste add source", page: .account(opensSignIn: true)),
         SettingMatch("FAQ", symbol: "questionmark.circle", path: "Settings", keywords: "frequently asked questions help support", page: .faq(nil))
     ] + AppAppearance.allCases.map { appearance in
         SettingMatch(appearance.title, symbol: appearance.symbol, path: "Settings › Appearance", keywords: appearance.keywords, page: .appearance)

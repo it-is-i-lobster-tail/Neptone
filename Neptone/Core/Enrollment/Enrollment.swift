@@ -41,7 +41,7 @@ struct EnrollmentPayload: Hashable, Sendable {
 
         var errorDescription: String? {
             switch self {
-            case .unrecognizedFormat: "This isn’t a NeptoneD sign-in code."
+            case .unrecognizedFormat: "This isn’t a MediaVault sign-in code."
             case .unsupportedVersion(let version): "This sign-in code uses version \(version), which this version of Neptone can’t read. Update Neptone and try again."
             case .malformedKeys: "This sign-in code is damaged. Copy or scan it again."
             case .invalidServerName: "The server name in this sign-in code isn’t valid."

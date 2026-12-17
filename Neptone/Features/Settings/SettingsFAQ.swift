@@ -12,13 +12,13 @@ enum FAQTopic: String, CaseIterable, Identifiable {
         FAQEntry(
             topic: .server,
             question: "How do I sign in?",
-            answer: "On your NeptoneD server, create a sign-in code for this iPhone. Then open Settings › NeptoneD › Sign in to NeptoneD and scan the QR code, or paste the code. Check that the fingerprint matches the one your server shows, then tap Sign In.",
+            answer: "On your MediaVault server, create a sign-in code for this iPhone. Then open Settings › MediaVault › Sign into MediaVault and scan the QR code, or paste the code. Check that the fingerprint matches the one your server shows, then tap Sign In.",
             keywords: "connect server setup login enroll qr code scan paste add source"
         ),
         FAQEntry(
             topic: .server,
             question: "Which servers does Neptone work with?",
-            answer: "Neptone plays from NeptoneD, a server you run yourself. NeptoneD serves your music, podcasts and audiobooks, so Neptone connects only to NeptoneD, not to other media servers directly.",
+            answer: "Neptone plays from MediaVault, a server you run yourself. MediaVault serves your music, podcasts and audiobooks, so Neptone connects only to MediaVault, not to other media servers directly.",
             keywords: "self hosted providers navidrome subsonic jellyfin audiobookshelf plex third party sources"
         ),
         FAQEntry(

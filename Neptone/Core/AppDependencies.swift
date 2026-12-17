@@ -268,7 +268,7 @@ struct AppDependencies: Sendable {
         else { return nil }
         // After `live`, which clears credentials left by an earlier install of a new store.
         try? secrets.set(Data("fake-credential".utf8), for: StoreAccountRepository.credentialAccount)
-        try? database.setCodable(ServerAccount(serverName: "Fake NeptoneD", apiAddress: "fake.invalid", deviceID: server.deviceID, grants: []), for: .account)
+        try? database.setCodable(ServerAccount(serverName: "Fake MediaVault", apiAddress: "fake.invalid", deviceID: server.deviceID, grants: []), for: .account)
         var prepared = dependencies
         if let scenario {
             let downloads = dependencies.downloads

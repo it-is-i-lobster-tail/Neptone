@@ -221,7 +221,7 @@ actor MockAccountRepository: AccountRepository {
     }
 
     func markRevoked() {
-        current = .revoked(serverName: current.account?.serverName ?? "NeptoneD")
+        current = .revoked(serverName: current.account?.serverName ?? "MediaVault")
         broadcaster.send(current)
     }
 

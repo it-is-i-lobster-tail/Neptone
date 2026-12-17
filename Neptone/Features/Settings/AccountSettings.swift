@@ -124,7 +124,7 @@ struct AccountSettingsScreen: View {
         Form {
             switch model.state {
             case .signedOut:
-                signedOutSection(theme, message: "Sign in to your NeptoneD server to listen to its music, podcasts and audiobooks.")
+                signedOutSection(theme, message: "Sign into your MediaVault server to listen to its music, podcasts and audiobooks.")
             case .revoked(let serverName):
                 signedOutSection(theme, message: "This iPhone was removed from \(serverName). Its downloads have been erased. Sign in again with a new code from the server.")
             case .needsReenrollment(let account):
@@ -199,7 +199,7 @@ struct AccountSettingsScreen: View {
             }
         }
         .settingsForm(theme)
-        .settingsPage("NeptoneD")
+        .settingsPage("MediaVault")
         .task { await model.bind(dependencies.account) }
         .task {
             guard let transport = dependencies.transport else { return }
@@ -230,9 +230,9 @@ struct AccountSettingsScreen: View {
             Button {
                 showsSignIn = true
             } label: {
-                SettingsLabel("Sign in to NeptoneD", symbol: "qrcode.viewfinder")
+                SettingsLabel("Sign into MediaVault", symbol: "qrcode.viewfinder")
             }
-            .accessibilityIdentifier("signInToNeptoneD")
+            .accessibilityIdentifier("signInToMediaVault")
         } footer: {
             Text(message)
                 .foregroundStyle(theme.secondary)
@@ -259,7 +259,7 @@ struct SignInSheet: View {
                     confirm(payload, theme: theme)
                 case .done(let account):
                     Section {
-                        Label("Signed in to \(account.serverName)", systemImage: "checkmark.circle")
+                        Label("Signed into \(account.serverName)", systemImage: "checkmark.circle")
                             .foregroundStyle(theme.foreground)
                     }
                     .settingsRows(theme)
@@ -275,7 +275,7 @@ struct SignInSheet: View {
                 }
             }
             .settingsForm(theme)
-            .navigationTitle("Sign in to NeptoneD")
+            .navigationTitle("Sign into MediaVault")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -302,7 +302,7 @@ struct SignInSheet: View {
                 SettingsLabel("Scan QR Code", symbol: "qrcode.viewfinder")
             }
         } footer: {
-            Text("On your NeptoneD server, create a sign-in code for this iPhone, then scan the QR code it shows.")
+            Text("On your MediaVault server, create a sign-in code for this iPhone, then scan the QR code it shows.")
                 .foregroundStyle(theme.secondary)
         }
         .settingsRows(theme)

@@ -62,7 +62,7 @@ actor StoreAccountRepository: AccountRepository {
     }
 
     func markRevoked() async {
-        let name = state().account?.serverName ?? "NeptoneD"
+        let name = state().account?.serverName ?? "MediaVault"
         try? secrets.set(nil, for: CredentialStore.renewalConflictAccount)
         try? secrets.set(nil, for: CredentialStore.renewalKeyAccount)
         try? secrets.set(nil, for: CredentialStore.pendingAccount)
