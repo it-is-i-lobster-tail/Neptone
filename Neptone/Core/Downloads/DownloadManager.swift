@@ -555,7 +555,7 @@ actor DownloadManager: DownloadsRepository {
 
     private static func describe(_ error: any Error) -> String {
         switch error {
-        case MediaDataError.notConnected: "Not connected to NeptoneD."
+        case MediaDataError.notConnected: "Not connected to MediaVault."
         case MediaDataError.outOfRange: "The server sent an incomplete file."
         case is EncryptedFileFormat.FormatError: "The download couldn't be stored."
         case DownloadKeyring.KeyringError.missingMasterKey: Self.unreadableReason

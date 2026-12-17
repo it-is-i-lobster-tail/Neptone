@@ -93,6 +93,8 @@ struct LibraryScreen: View {
                 )
             }
         case .podcasts:
+            PodcastSignInPrompt()
+
             homeSections(catalog)
 
             let queueCount = catalog.items(in: .upNext).count
@@ -589,15 +591,50 @@ private struct LibraryEmptyState: View {
                 ListeningEmptyState(
                     "Not signed in",
                     systemImage: kind.icon,
-                    message: "Sign in to your NeptoneD server to see your \(kind.title.lowercased())."
+                    message: "Sign into your MediaVault server to see your \(kind.title.lowercased())."
                 )
-                ListeningActionButton("Sign in to NeptoneD", icon: "qrcode.viewfinder") {
+                ListeningActionButton("Sign into MediaVault", icon: "qrcode.viewfinder") {
                     router.openSignIn()
                 }
                 .accessibilityIdentifier("library.signIn")
             }
         }
         .task { await account.bind(dependencies.account) }
+    }
+}
+
+/// Podcasts stay usable signed out (public shows come straight from their RSS feeds), so
+/// instead of the full-page empty state the Music and Audiobooks tabs show, the tab keeps its
+/// content and leads with this card until the iPhone is signed into MediaVault.
+private struct PodcastSignInPrompt: View {
+    @Environment(\.dependencies) private var dependencies
+    @Environment(AppRouter.self) private var router
+    @State private var account = AccountModel()
+    @State private var hasLoadedAccount = false
+
+    private var isSignedIn: Bool {
+        if case .signedIn = account.state { true } else { false }
+    }
+
+    var body: some View {
+        // A VStack, not a Group: it stays in the hierarchy while empty, so `.task` still runs.
+        VStack(spacing: 14) {
+            if hasLoadedAccount, !isSignedIn {
+                ListeningEmptyState(
+                    "Not signed in",
+                    systemImage: MediaKind.podcasts.icon,
+                    message: "Sign into your MediaVault server to see its podcasts and sync your listening. Public podcasts you follow still play without signing in."
+                )
+                ListeningActionButton("Sign into MediaVault", icon: "qrcode.viewfinder") {
+                    router.openSignIn()
+                }
+                .accessibilityIdentifier("library.signIn")
+            }
+        }
+        .task {
+            await account.bind(dependencies.account)
+            hasLoadedAccount = true
+        }
     }
 }
 
