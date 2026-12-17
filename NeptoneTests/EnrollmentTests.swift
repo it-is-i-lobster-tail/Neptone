@@ -229,7 +229,7 @@ struct SignInModelTests {
         let model = makeModel()
         #expect(!model.read("not a code"))
         #expect(model.step == .entry)
-        #expect(model.errorMessage == "This isn’t a NeptoneD sign-in code.")
+        #expect(model.errorMessage == "This isn’t a MediaVault sign-in code.")
         #expect(!model.read(code(expiresIn: -10)))
         #expect(model.errorMessage?.contains("expired") == true)
     }

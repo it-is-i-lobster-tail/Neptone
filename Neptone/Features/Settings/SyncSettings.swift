@@ -61,7 +61,7 @@ enum SyncHealth: Equatable {
 
     var message: String {
         switch self {
-        case .signedOut: "Sign in to your NeptoneD server to sync your library."
+        case .signedOut: "Sign into your MediaVault server to sync your library."
         case .revoked(let server): "\(server) removed this iPhone, and its downloads were erased. Sign in again with a new code from the server."
         case .disabled(let server): "Your account on \(server) is turned off. Ask the person who runs the server to turn it back on. Your library and downloads stay on this iPhone."
         case .needsReenrollment(let server): "This iPhone’s sign-in to \(server) has expired. Sign in again with a new code from the server. Your downloads stay on this iPhone."
@@ -211,7 +211,7 @@ struct SyncSettingsScreen: View {
                     Button {
                         router.openSignIn()
                     } label: {
-                        SettingsLabel("Sign in to NeptoneD", symbol: "qrcode.viewfinder")
+                        SettingsLabel("Sign into MediaVault", symbol: "qrcode.viewfinder")
                     }
                     .accessibilityIdentifier("sync.signIn")
                 }

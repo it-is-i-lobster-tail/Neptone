@@ -75,7 +75,7 @@ enum TransportError: Error, Hashable, Sendable {
 extension TransportError: LocalizedError {
     var errorDescription: String? {
         switch self {
-        case .notEnrolled: "This iPhone isn’t signed in to a NeptoneD server."
+        case .notEnrolled: "This iPhone isn’t signed into a MediaVault server."
         case .credentialExpired: "This iPhone’s sign-in has expired. Sign in again with a new code from the server."
         case .deviceDenied: "The server removed this iPhone."
         case .accountDisabled: "Your account on this server is disabled."

@@ -11,8 +11,18 @@ struct LibraryScreen: View {
     @State private var query = ""
     @State private var isNarrow = false
     @State private var sync = SyncModel()
+    @State private var account = AccountModel()
+    @State private var hasLoadedAccount = false
 
     let kind: MediaKind
+
+    /// Podcasts stay usable signed out, so the tab leads with a sign-in card instead of the
+    /// full-page empty state. Hidden until the account state loads, so it never flashes.
+    private var showsPodcastSignIn: Bool {
+        guard kind == .podcasts, hasLoadedAccount else { return false }
+        if case .signedIn = account.state { return false }
+        return true
+    }
 
     private var compactMusicLayout: Bool { kind == .music && isNarrow && dynamicTypeSize <= .large }
 
@@ -56,7 +66,11 @@ struct LibraryScreen: View {
         .navigationTitle(kind.title)
         .toolbarVisibility(.hidden, for: .navigationBar)
         .task {
-            if kind == .podcasts { await podcastDownloads.bind(dependencies.downloads) }
+            if kind == .podcasts {
+                await account.bind(dependencies.account)
+                hasLoadedAccount = true
+                await podcastDownloads.bind(dependencies.downloads)
+            }
             if dependencies.syncIssues != nil { await sync.bind(dependencies) }
         }
         .onGeometryChange(for: Bool.self) { geometry in
@@ -93,6 +107,10 @@ struct LibraryScreen: View {
                 )
             }
         case .podcasts:
+            if showsPodcastSignIn {
+                PodcastSignInPrompt()
+            }
+
             homeSections(catalog)
 
             let queueCount = catalog.items(in: .upNext).count
@@ -589,15 +607,35 @@ private struct LibraryEmptyState: View {
                 ListeningEmptyState(
                     "Not signed in",
                     systemImage: kind.icon,
-                    message: "Sign in to your NeptoneD server to see your \(kind.title.lowercased())."
+                    message: "Sign into your MediaVault server to see your \(kind.title.lowercased())."
                 )
-                ListeningActionButton("Sign in to NeptoneD", icon: "qrcode.viewfinder") {
+                ListeningActionButton("Sign into MediaVault", icon: "qrcode.viewfinder") {
                     router.openSignIn()
                 }
                 .accessibilityIdentifier("library.signIn")
             }
         }
         .task { await account.bind(dependencies.account) }
+    }
+}
+
+/// The Podcasts tab's sign-in card: public shows play signed out (straight from their RSS
+/// feeds), so unlike Music and Audiobooks the tab keeps its content under this card.
+private struct PodcastSignInPrompt: View {
+    @Environment(AppRouter.self) private var router
+
+    var body: some View {
+        VStack(spacing: 14) {
+            ListeningEmptyState(
+                "Not signed in",
+                systemImage: MediaKind.podcasts.icon,
+                message: "Sign into your MediaVault server to see its podcasts and sync your listening. Public podcasts you follow still play without signing in."
+            )
+            ListeningActionButton("Sign into MediaVault", icon: "qrcode.viewfinder") {
+                router.openSignIn()
+            }
+            .accessibilityIdentifier("library.signIn")
+        }
     }
 }
 

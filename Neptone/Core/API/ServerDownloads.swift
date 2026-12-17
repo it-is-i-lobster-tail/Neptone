@@ -12,11 +12,11 @@ enum ServerDownloadError: Error, Hashable, Sendable {
 
     var reason: String {
         switch self {
-        case .failed: "NeptoneD couldn't prepare this download."
+        case .failed: "MediaVault couldn't prepare this download."
         case .stale: "This item changed on the server. Download it again."
         case .multiFileBook: "This book has several files. Download it again from its page."
-        case .notReady: "NeptoneD is still preparing this download."
-        case .rejected: "NeptoneD refused this download."
+        case .notReady: "MediaVault is still preparing this download."
+        case .rejected: "MediaVault refused this download."
         }
     }
 }
