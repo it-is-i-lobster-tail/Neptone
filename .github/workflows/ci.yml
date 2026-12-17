@@ -17,7 +17,7 @@ concurrency:
 jobs:
   contract:
     name: Generated API client is current
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 20
     steps:
       - name: Check out
@@ -36,7 +36,7 @@ jobs:
 
   test:
     name: Build and test (iOS Simulator)
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
       DERIVED_DATA: ${{ github.workspace }}/.derivedData
