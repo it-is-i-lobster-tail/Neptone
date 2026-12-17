@@ -154,7 +154,7 @@ struct DownloadSettingsScreen: View {
                     SettingsLabel("Storage Limit", symbol: "internaldrive", detail: "The most space downloads can take on this iPhone.")
                 }
             } footer: {
-                Text("Using \(ByteCount.format(model.usedBytes)). Downloads are encrypted on this iPhone and stay playable, however long you are offline.")
+                Text("Downloads are encrypted on this iPhone and stay playable, however long you are offline.")
                     .foregroundStyle(theme.secondary)
             }
             .settingsRows(theme)
@@ -202,7 +202,7 @@ struct DownloadSettingsScreen: View {
                 Button(role: .destructive) {
                     confirmsRemoveAll = true
                 } label: {
-                    SettingsLabel("Remove All Downloads", symbol: "trash", detail: "Erases every download from this iPhone. You can download them again.")
+                    SettingsLabel("Remove All Downloads", symbol: "trash", detail: "Erases every download from this iPhone. You can download them again.", role: .destructive)
                 }
                 .disabled(model.downloads.isEmpty)
                 .accessibilityIdentifier("storage.removeAll")
@@ -304,7 +304,7 @@ private struct DownloadListRow: View {
             }
             .font(.footnote)
             .foregroundStyle(theme.secondary)
-            if let reason = record.failureReason, record.state == .failed || record.state == .waitingForStorage {
+            if let reason = record.displayFailureReason, record.state == .failed || record.state == .waitingForStorage {
                 Text(reason)
                     .font(.footnote)
                     .foregroundStyle(theme.secondary)

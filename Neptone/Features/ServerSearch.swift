@@ -38,7 +38,7 @@ struct ServerSearchResults: View {
             return "Not connected to your server. Nothing on this iPhone matches “\(results.term)”."
         }
         if podcastsOnly {
-            return "Search covers your NeptoneD catalog. Ask your server admin to add the RSS feed if the channel is missing."
+            return "Search covers your MediaVault catalog. Ask your server admin to add the RSS feed if the channel is missing."
         }
         return nil
     }

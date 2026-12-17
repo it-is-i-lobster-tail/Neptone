@@ -81,7 +81,7 @@ final class SignInModel {
         case EnrollmentError.rejected(let message): message
         case EnrollmentError.unreachable: "Neptone couldn’t reach the server. Check that this iPhone can reach it and try again."
         case EnrollmentError.untrustedServer: "The server’s identity didn’t match this sign-in code. Generate a new code on the server."
-        default: "Signing in didn’t work. Try again."
+        default: "Signing into MediaVault didn’t work. Try again."
         }
     }
 }
@@ -118,20 +118,33 @@ struct AccountSettingsScreen: View {
         _showsSignIn = State(initialValue: opensSignIn)
     }
 
+    /// The note for each state that isn't signed in. Real server names show as received; only
+    /// a revoked marker can hold the old app fallback name, so only that one is mapped.
+    static func message(for state: AccountState) -> String? {
+        switch state {
+        case .signedOut:
+            "Sign into MediaVault to listen to your music, podcasts and audiobooks."
+        case .revoked(let serverName):
+            "This iPhone was removed from \(LegacyBranding.revokedServerName(serverName)). Its downloads have been erased. Sign into MediaVault again with a new code from the server."
+        case .needsReenrollment(let account):
+            "This iPhone’s sign-in to \(account.serverName) has expired. Sign into MediaVault again with a new code from the server. Your downloads stay on this iPhone."
+        case .disabled(let account):
+            "Your account on \(account.serverName) is turned off. Ask the person who runs the server to turn it back on."
+        case .signedIn:
+            nil
+        }
+    }
+
     var body: some View {
         let theme = NeptoneTheme(colorScheme)
 
         Form {
             switch model.state {
-            case .signedOut:
-                signedOutSection(theme, message: "Sign in to your NeptoneD server to listen to its music, podcasts and audiobooks.")
-            case .revoked(let serverName):
-                signedOutSection(theme, message: "This iPhone was removed from \(serverName). Its downloads have been erased. Sign in again with a new code from the server.")
-            case .needsReenrollment(let account):
-                signedOutSection(theme, message: "This iPhone’s sign-in to \(account.serverName) has expired. Sign in again with a new code from the server. Your downloads stay on this iPhone.")
-            case .disabled(let account):
+            case .signedOut, .revoked, .needsReenrollment:
+                signedOutSection(theme, message: Self.message(for: model.state) ?? "")
+            case .disabled:
                 Section {
-                    Text("Your account on \(account.serverName) is turned off. Ask the person who runs the server to turn it back on.")
+                    Text(Self.message(for: model.state) ?? "")
                         .foregroundStyle(theme.secondary)
                         .accessibilityIdentifier("account.disabled")
                     Button("Sign Out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
@@ -146,7 +159,7 @@ struct AccountSettingsScreen: View {
                             .foregroundStyle(theme.foreground)
                             .accessibilityIdentifier("renewalConflict")
                     } footer: {
-                        Text("\(account.serverName) renewed this iPhone’s certificate for a key this iPhone doesn’t have, so its key was probably copied. Ask your administrator to revoke this device, then sign in again with a new code.")
+                        Text("\(account.serverName) renewed this iPhone’s certificate for a key this iPhone doesn’t have, so its key was probably copied. Ask your administrator to revoke this device, then sign into MediaVault again with a new code.")
                             .foregroundStyle(theme.secondary)
                     }
                     .settingsRows(theme)
@@ -199,7 +212,7 @@ struct AccountSettingsScreen: View {
             }
         }
         .settingsForm(theme)
-        .settingsPage("NeptoneD")
+        .settingsPage(SettingsCopy.server)
         .task { await model.bind(dependencies.account) }
         .task {
             guard let transport = dependencies.transport else { return }
@@ -217,7 +230,7 @@ struct AccountSettingsScreen: View {
                 Task { try? await account.signOut() }
             }
         } message: {
-            Text("This iPhone’s sign-in, and the library and downloads on it, will be erased. You’ll need a new code from the server to sign in again.")
+            Text("This iPhone’s sign-in, and the library and downloads on it, will be erased. You’ll need a new code from the server to sign into MediaVault again.")
         }
     }
 
@@ -230,7 +243,7 @@ struct AccountSettingsScreen: View {
             Button {
                 showsSignIn = true
             } label: {
-                SettingsLabel("Sign in to NeptoneD", symbol: "qrcode.viewfinder")
+                SettingsLabel(SettingsCopy.signIn, symbol: "qrcode.viewfinder")
             }
             .accessibilityIdentifier("signInToNeptoneD")
         } footer: {
@@ -259,13 +272,13 @@ struct SignInSheet: View {
                     confirm(payload, theme: theme)
                 case .done(let account):
                     Section {
-                        Label("Signed in to \(account.serverName)", systemImage: "checkmark.circle")
+                        Label(SettingsCopy.signedInto(account.serverName), systemImage: "checkmark.circle")
                             .foregroundStyle(theme.foreground)
                     }
                     .settingsRows(theme)
                 }
 
-                if let message = model.errorMessage {
+                if let message = LegacyBranding.text(model.errorMessage) {
                     Section {
                         Label(message, systemImage: "exclamationmark.triangle")
                             .foregroundStyle(theme.secondary)
@@ -275,7 +288,7 @@ struct SignInSheet: View {
                 }
             }
             .settingsForm(theme)
-            .navigationTitle("Sign in to NeptoneD")
+            .navigationTitle(SettingsCopy.signIn)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -302,7 +315,7 @@ struct SignInSheet: View {
                 SettingsLabel("Scan QR Code", symbol: "qrcode.viewfinder")
             }
         } footer: {
-            Text("On your NeptoneD server, create a sign-in code for this iPhone, then scan the QR code it shows.")
+            Text("On your MediaVault server, create a sign-in code for this iPhone, then scan the QR code it shows.")
                 .foregroundStyle(theme.secondary)
         }
         .settingsRows(theme)
@@ -350,7 +363,7 @@ struct SignInSheet: View {
                 Task { await model.signIn() }
             } label: {
                 HStack {
-                    Text(enrolling ? "Signing In…" : "Sign In")
+                    Text(enrolling ? SettingsCopy.signingIn : SettingsCopy.signIn)
                     if enrolling {
                         Spacer()
                         ProgressView()

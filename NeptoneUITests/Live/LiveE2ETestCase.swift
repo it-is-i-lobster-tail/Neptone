@@ -111,7 +111,7 @@ class LiveE2ETestCase: XCTestCase {
     func signOutIfNeeded() throws {
         try tab("Settings")
         popToRoot()
-        try scrollTo(app.buttons["NeptoneD"].firstMatch).tap()
+        try scrollTo(app.buttons["MediaVault"].firstMatch).tap()
         if app.buttons["Sign Out"].waitForExistence(timeout: 3) {
             app.buttons["Sign Out"].tap()
             try waitFor(app.sheets.buttons["Sign Out"].firstMatch).tap()
@@ -126,7 +126,7 @@ class LiveE2ETestCase: XCTestCase {
         let text = try await enrollmentText(account: account, label: label, grants: grants)
         launch(enrollment: text)
         try signOutIfNeeded()
-        try scrollTo(app.buttons["NeptoneD"].firstMatch).tap()
+        try scrollTo(app.buttons["MediaVault"].firstMatch).tap()
         try waitFor(app.buttons["signInToNeptoneD"]).tap()
         try waitFor(app.buttons["signInContinue"]).tap()
         let confirm = try waitFor(app.buttons["signInConfirm"], timeout: 15)

@@ -11,15 +11,15 @@ enum FAQTopic: String, CaseIterable, Identifiable {
     static let entries: [FAQEntry] = [
         FAQEntry(
             topic: .server,
-            question: "How do I sign in?",
-            answer: "On your NeptoneD server, create a sign-in code for this iPhone. Then open Settings › NeptoneD › Sign in to NeptoneD and scan the QR code, or paste the code. Check that the fingerprint matches the one your server shows, then tap Sign In.",
-            keywords: "connect server setup login enroll qr code scan paste add source"
+            question: "How do I sign into MediaVault?",
+            answer: "On your MediaVault server, create a sign-in code for this iPhone. Then open Settings › MediaVault › Sign into MediaVault and scan the QR code, or paste the code. Check that the fingerprint matches the one your server shows, then tap Sign into MediaVault.",
+            keywords: "mediavault connect server setup login enroll qr code scan paste add source"
         ),
         FAQEntry(
             topic: .server,
             question: "Which servers does Neptone work with?",
-            answer: "Neptone plays from NeptoneD, a server you run yourself. NeptoneD serves your music, podcasts and audiobooks, so Neptone connects only to NeptoneD, not to other media servers directly.",
-            keywords: "self hosted providers navidrome subsonic jellyfin audiobookshelf plex third party sources"
+            answer: "Neptone plays from MediaVault, a server you run yourself. MediaVault serves your music, podcasts and audiobooks, so Neptone connects only to MediaVault, not to other media servers directly.",
+            keywords: "mediavault self hosted providers navidrome subsonic jellyfin audiobookshelf plex third party sources"
         ),
         FAQEntry(
             topic: .server,
@@ -36,8 +36,8 @@ enum FAQTopic: String, CaseIterable, Identifiable {
         FAQEntry(
             topic: .server,
             question: "What happens when I sign out?",
-            answer: "Signing out removes the server’s library, your downloads and this iPhone’s sign-in. Your listening history stays on the server, so it comes back when you sign in again.",
-            keywords: "delete remove reset sign out revoke device erase"
+            answer: "Signing out removes the server’s library, your downloads and this iPhone’s sign-in. Your listening history stays on the server, so it comes back when you sign into MediaVault again.",
+            keywords: "mediavault delete remove reset sign out revoke device erase"
         ),
         FAQEntry(
             topic: .listening,
@@ -105,7 +105,8 @@ struct SettingsFAQScreen: View {
 
         ScrollViewReader { reader in
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                // PowerJack FAQ metrics: 20 between topics, 8 from header to card, 16 outside.
+                VStack(alignment: .leading, spacing: 20) {
                     if entries.isEmpty {
                         ContentUnavailableView.search(text: search.text)
                     } else {
@@ -117,8 +118,7 @@ struct SettingsFAQScreen: View {
                         }
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 12)
+                .padding(16)
             }
             .scrollDismissesKeyboard(.interactively)
             .task {
@@ -138,7 +138,7 @@ struct SettingsFAQScreen: View {
     private func topicSection(_ topic: FAQTopic, questions: [FAQEntry], theme: NeptoneTheme) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(topic.title)
-                .font(.footnote.weight(.medium))
+                .font(.footnote)
                 .foregroundStyle(theme.secondary)
                 .padding(.horizontal, 16)
                 .accessibilityAddTraits(.isHeader)
@@ -154,7 +154,7 @@ struct SettingsFAQScreen: View {
                         .id(entry.id)
                 }
             }
-            .background(theme.surface, in: .rect(cornerRadius: 18))
+            .background(theme.surface, in: .rect(cornerRadius: 28))
         }
     }
 }
@@ -176,19 +176,18 @@ private struct SettingsFAQRow: View {
             } label: {
                 HStack(spacing: 12) {
                     Text(entry.question)
-                        .font(.body.weight(.medium))
+                        .font(.headline)
                         .foregroundStyle(theme.foreground)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     Image(systemName: "chevron.down")
                         .font(.footnote.weight(.semibold))
-                        .foregroundStyle(theme.accent)
+                        .foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(isExpanded ? 180 : 0))
                         .accessibilityHidden(true)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 13)
+                .padding(16)
                 .frame(minHeight: 44)
                 .contentShape(.rect)
             }
@@ -197,7 +196,7 @@ private struct SettingsFAQRow: View {
             .accessibilityHint(isExpanded ? "Hides the answer" : "Shows the answer")
 
             Text(entry.answer)
-                .font(.subheadline)
+                .font(.body)
                 .foregroundStyle(theme.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

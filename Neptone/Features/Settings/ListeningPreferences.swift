@@ -49,24 +49,15 @@ struct AppearanceSettingsScreen: View {
 
         Form {
             Section {
-                ForEach(AppAppearance.allCases) { option in
-                    Button {
-                        appearance = option
-                    } label: {
-                        HStack {
-                            SettingsLabel(option.title, symbol: option.symbol, detail: option.detail)
-                            Spacer()
-                            if appearance == option {
-                                Image(systemName: "checkmark")
-                                    .font(.body.weight(.semibold))
-                                    .foregroundStyle(theme.accent)
-                                    .accessibilityHidden(true)
-                            }
-                        }
-                        .contentShape(.rect)
+                // A native inline picker, as in PowerJack: the system draws the checkmark.
+                Picker("Appearance", selection: $appearance) {
+                    ForEach(AppAppearance.allCases) { option in
+                        SettingsLabel(option.title, symbol: option.symbol, detail: option.detail)
+                            .tag(option)
                     }
-                    .accessibilityAddTraits(appearance == option ? .isSelected : [])
                 }
+                .pickerStyle(.inline)
+                .labelsHidden()
             } footer: {
                 Text("System switches between Lamplight and Observatory with your iPhone.")
                     .foregroundStyle(theme.secondary)

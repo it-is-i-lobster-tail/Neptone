@@ -112,19 +112,20 @@ final class SettingsUITests: NeptoneUITestCase {
         waitFor(button("Downloads")).tap()
         waitFor(app.switches.firstMatch)
         // Below Quality, Podcasts and Storage.
-        for _ in 0..<4 where !app.staticTexts["Nothing downloaded yet."].isHittable { app.swipeUp() }
+        for _ in 0..<6 where !app.staticTexts["Nothing downloaded yet."].isHittable { app.swipeUp() }
         XCTAssertTrue(app.staticTexts["Nothing downloaded yet."].exists)
         XCTAssertFalse(app.buttons["storage.removeAll"].isEnabled, "nothing to remove")
         app.navigationBars.buttons.firstMatch.tap()
 
         waitFor(button("FAQ")).tap()
-        waitFor(button("How do I sign in?"))
+        waitFor(button("How do I sign into MediaVault?"))
         XCTAssertFalse(app.staticTexts["What is Podcast Index?"].exists)
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Local Files'")).firstMatch.exists)
         app.navigationBars.buttons.firstMatch.tap()
 
         waitFor(button("Appearance")).tap()
-        waitFor(button("Observatory, Dark"))
+        // A native inline picker now: each option is a row whose label starts with its name.
+        waitFor(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Observatory'")).firstMatch)
     }
 
     func testSettingsSearchFindsDownloads() {
@@ -149,9 +150,9 @@ final class SignInUITests: NeptoneUITestCase {
 
     func openSignIn() {
         tab("Settings")
-        waitFor(button("NeptoneD")).tap()
+        waitFor(button("MediaVault")).tap()
         waitFor(app.buttons["signInToNeptoneD"]).tap()
-        waitFor(app.navigationBars["Sign in to NeptoneD"])
+        waitFor(app.navigationBars["Sign into MediaVault"])
         XCTAssertTrue(button("Scan QR Code").exists)
     }
 
@@ -174,6 +175,7 @@ final class SignInUITests: NeptoneUITestCase {
         }
         waitFor(element(containing: "home.example.net"))
         XCTAssertTrue(element(containing: "Dw8P Dw8P Dw8P Dw8P").exists, app.debugDescription)
+        XCTAssertEqual(app.buttons["signInConfirm"].label, "Sign into MediaVault")
         app.buttons["signInConfirm"].tap()
 
         // Back on the account page, signed in.
@@ -188,7 +190,7 @@ final class SignInUITests: NeptoneUITestCase {
     func testRejectsInvalidCode() {
         openSignIn()
         enter("not a sign-in code")
-        waitFor(element(containing: "isn’t a NeptoneD sign-in code"))
+        waitFor(element(containing: "isn’t a MediaVault sign-in code"))
     }
 
     func testServerRejectsCode() {
@@ -225,7 +227,7 @@ final class LiveSignInUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 15))
         app.tabBars.buttons["Settings"].tap()
-        let account = app.buttons["NeptoneD"].firstMatch
+        let account = app.buttons["MediaVault"].firstMatch
         XCTAssertTrue(account.waitForExistence(timeout: 10))
         account.tap()
         if app.buttons["Sign Out"].waitForExistence(timeout: 2) { // left over from an earlier run
@@ -330,7 +332,7 @@ final class FreshInstallUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Not signed in"].waitForExistence(timeout: 10))
         XCTAssertFalse(app.buttons["Artists, 12"].exists, "no demo catalog")
         app.buttons["library.signIn"].tap()
-        XCTAssertTrue(app.navigationBars["Sign in to NeptoneD"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.navigationBars["Sign into MediaVault"].waitForExistence(timeout: 10))
         app.buttons["Cancel"].firstMatch.tap()
         XCTAssertTrue(app.buttons["signInToNeptoneD"].waitForExistence(timeout: 10))
     }
@@ -521,7 +523,8 @@ final class SettingsPlanUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
         let music = app.descendants(matching: .any)["storage.music"]
         let removeAll = app.buttons["storage.removeAll"]
-        if !removeAll.exists { app.swipeUp() }
+        // Default (not compact) section spacing puts Storage further down.
+        for _ in 0..<6 where !(removeAll.exists && removeAll.isHittable) { app.swipeUp() }
         XCTAssertTrue(music.waitForExistence(timeout: 10))
         expectation(for: NSPredicate(format: "label CONTAINS %@", "2 items"), evaluatedWith: music)
         expectation(for: NSPredicate(format: "label CONTAINS %@", "1 item"), evaluatedWith: app.descendants(matching: .any)["storage.audiobooks"])
@@ -540,13 +543,14 @@ final class SettingsPlanUITests: XCTestCase {
 
     func testDeviceAndCertificateDetails() {
         let app = openSettings(["--fake-server"])
-        app.buttons["NeptoneD"].firstMatch.tap()
+        app.buttons["MediaVault"].firstMatch.tap()
         let name = app.descendants(matching: .any)["device.name"]
         XCTAssertTrue(name.waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["device.expires"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["device.renewAfter"].exists)
-        app.swipeUp()
-        app.buttons["Sign Out"].firstMatch.tap()
+        let signOut = app.buttons["Sign Out"].firstMatch
+        for _ in 0..<4 where !(signOut.exists && signOut.isHittable) { app.swipeUp() }
+        signOut.tap()
         XCTAssertTrue(app.staticTexts["Sign out of this server?"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "downloads on it, will be erased")).firstMatch.exists)
     }

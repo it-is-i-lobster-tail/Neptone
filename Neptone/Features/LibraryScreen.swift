@@ -589,9 +589,9 @@ private struct LibraryEmptyState: View {
                 ListeningEmptyState(
                     "Not signed in",
                     systemImage: kind.icon,
-                    message: "Sign in to your NeptoneD server to see your \(kind.title.lowercased())."
+                    message: "Sign into MediaVault to see your \(kind.title.lowercased())."
                 )
-                ListeningActionButton("Sign in to NeptoneD", icon: "qrcode.viewfinder") {
+                ListeningActionButton(SettingsCopy.signIn, icon: "qrcode.viewfinder") {
                     router.openSignIn()
                 }
                 .accessibilityIdentifier("library.signIn")
