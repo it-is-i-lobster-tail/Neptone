@@ -11,8 +11,18 @@ struct LibraryScreen: View {
     @State private var query = ""
     @State private var isNarrow = false
     @State private var sync = SyncModel()
+    @State private var account = AccountModel()
+    @State private var hasLoadedAccount = false
 
     let kind: MediaKind
+
+    /// Podcasts stay usable signed out, so the tab leads with a sign-in card instead of the
+    /// full-page empty state. Hidden until the account state loads, so it never flashes.
+    private var showsPodcastSignIn: Bool {
+        guard kind == .podcasts, hasLoadedAccount else { return false }
+        if case .signedIn = account.state { return false }
+        return true
+    }
 
     private var compactMusicLayout: Bool { kind == .music && isNarrow && dynamicTypeSize <= .large }
 
@@ -56,7 +66,11 @@ struct LibraryScreen: View {
         .navigationTitle(kind.title)
         .toolbarVisibility(.hidden, for: .navigationBar)
         .task {
-            if kind == .podcasts { await podcastDownloads.bind(dependencies.downloads) }
+            if kind == .podcasts {
+                await account.bind(dependencies.account)
+                hasLoadedAccount = true
+                await podcastDownloads.bind(dependencies.downloads)
+            }
             if dependencies.syncIssues != nil { await sync.bind(dependencies) }
         }
         .onGeometryChange(for: Bool.self) { geometry in
@@ -93,7 +107,9 @@ struct LibraryScreen: View {
                 )
             }
         case .podcasts:
-            PodcastSignInPrompt()
+            if showsPodcastSignIn {
+                PodcastSignInPrompt()
+            }
 
             homeSections(catalog)
 
@@ -603,37 +619,22 @@ private struct LibraryEmptyState: View {
     }
 }
 
-/// Podcasts stay usable signed out (public shows come straight from their RSS feeds), so
-/// instead of the full-page empty state the Music and Audiobooks tabs show, the tab keeps its
-/// content and leads with this card until the iPhone is signed into MediaVault.
+/// The Podcasts tab's sign-in card: public shows play signed out (straight from their RSS
+/// feeds), so unlike Music and Audiobooks the tab keeps its content under this card.
 private struct PodcastSignInPrompt: View {
-    @Environment(\.dependencies) private var dependencies
     @Environment(AppRouter.self) private var router
-    @State private var account = AccountModel()
-    @State private var hasLoadedAccount = false
-
-    private var isSignedIn: Bool {
-        if case .signedIn = account.state { true } else { false }
-    }
 
     var body: some View {
-        // A VStack, not a Group: it stays in the hierarchy while empty, so `.task` still runs.
         VStack(spacing: 14) {
-            if hasLoadedAccount, !isSignedIn {
-                ListeningEmptyState(
-                    "Not signed in",
-                    systemImage: MediaKind.podcasts.icon,
-                    message: "Sign into your MediaVault server to see its podcasts and sync your listening. Public podcasts you follow still play without signing in."
-                )
-                ListeningActionButton("Sign into MediaVault", icon: "qrcode.viewfinder") {
-                    router.openSignIn()
-                }
-                .accessibilityIdentifier("library.signIn")
+            ListeningEmptyState(
+                "Not signed in",
+                systemImage: MediaKind.podcasts.icon,
+                message: "Sign into your MediaVault server to see its podcasts and sync your listening. Public podcasts you follow still play without signing in."
+            )
+            ListeningActionButton("Sign into MediaVault", icon: "qrcode.viewfinder") {
+                router.openSignIn()
             }
-        }
-        .task {
-            await account.bind(dependencies.account)
-            hasLoadedAccount = true
+            .accessibilityIdentifier("library.signIn")
         }
     }
 }
