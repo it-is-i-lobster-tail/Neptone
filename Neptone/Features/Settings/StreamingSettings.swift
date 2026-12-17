@@ -15,7 +15,7 @@ struct StreamingSettingsScreen: View {
         Form {
             Section {
                 Toggle(isOn: binding(\.streamOnCellular)) {
-                    SettingsLabel("Stream on Cellular", symbol: "antenna.radiowaves.left.and.right")
+                    SettingsLabel("Stream on Cellular", symbol: "antenna.radiowaves.left.and.right", detail: "Plays from your server on mobile data, not only on Wi-Fi.")
                 }
                 .accessibilityIdentifier("streaming.cellular")
             } footer: {

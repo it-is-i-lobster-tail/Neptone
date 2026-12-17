@@ -43,54 +43,51 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 struct AppearanceSettingsScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage("appearance") private var appearance: AppAppearance = .system
-    @State private var query = ""
 
     var body: some View {
         let theme = NeptoneTheme(colorScheme)
-        let search = SettingsSearch(query)
-        let options = AppAppearance.allCases.filter { search.matches($0.title, $0.detail, $0.keywords) }
 
-        VStack(spacing: 0) {
-            SettingsPageSearchBar(prompt: "Search Appearance", query: $query)
-
-            Form {
-                if !options.isEmpty {
-                    Section {
-                        ForEach(options) { option in
-                            Button {
-                                appearance = option
-                            } label: {
-                                HStack {
-                                    SettingsLabel(option.title, symbol: option.symbol, detail: option.detail)
-                                    Spacer()
-                                    if appearance == option {
-                                        Image(systemName: "checkmark")
-                                            .font(.body.weight(.semibold))
-                                            .foregroundStyle(theme.accent)
-                                            .accessibilityHidden(true)
-                                    }
-                                }
-                                .contentShape(.rect)
+        Form {
+            Section {
+                ForEach(AppAppearance.allCases) { option in
+                    Button {
+                        appearance = option
+                    } label: {
+                        HStack {
+                            SettingsLabel(option.title, symbol: option.symbol, detail: option.detail)
+                            Spacer()
+                            if appearance == option {
+                                Image(systemName: "checkmark")
+                                    .font(.body.weight(.semibold))
+                                    .foregroundStyle(theme.accent)
+                                    .accessibilityHidden(true)
                             }
-                            .accessibilityAddTraits(appearance == option ? .isSelected : [])
                         }
+                        .contentShape(.rect)
                     }
-                    .settingsRows(theme)
+                    .accessibilityAddTraits(appearance == option ? .isSelected : [])
                 }
+            } footer: {
+                Text("System switches between Lamplight and Observatory with your iPhone.")
+                    .foregroundStyle(theme.secondary)
             }
-            .settingsForm(theme)
-            .overlay {
-                if options.isEmpty {
-                    ContentUnavailableView.search(text: search.text)
-                }
-            }
+            .settingsRows(theme)
         }
-        .background(theme.background)
+        .settingsForm(theme)
         .settingsPage("Appearance")
     }
 }
 
 extension MediaKind {
+    /// What the tab's switch does, under its name in Settings › Tabs.
+    var tabDetail: String {
+        switch self {
+        case .music: "Songs, albums, artists and playlists in the tab bar."
+        case .podcasts: "Shows you follow and their episodes in the tab bar."
+        case .audiobooks: "Your books and where you left off in the tab bar."
+        }
+    }
+
     var tabSearchKeywords: String {
         switch self {
         case .music: "show hide tab navigation songs albums artists"
@@ -105,39 +102,24 @@ struct TabSettingsScreen: View {
     @AppStorage("showMusic") private var showMusic = true
     @AppStorage("showPodcasts") private var showPodcasts = true
     @AppStorage("showAudiobooks") private var showAudiobooks = true
-    @State private var query = ""
 
     var body: some View {
         let theme = NeptoneTheme(colorScheme)
-        let search = SettingsSearch(query)
-        let tabs = MediaKind.allCases.filter { search.matches($0.title, $0.tabSearchKeywords) }
 
-        VStack(spacing: 0) {
-            SettingsPageSearchBar(prompt: "Search Tabs", query: $query)
-
-            Form {
-                if !tabs.isEmpty {
-                    Section {
-                        ForEach(tabs) { tab in
-                            Toggle(isOn: selection(for: tab)) {
-                                SettingsLabel(tab.title, symbol: tab.icon)
-                            }
-                        }
-                    } footer: {
-                        Text("Choose which listening tabs appear in the tab bar.")
-                            .foregroundStyle(theme.secondary)
+        Form {
+            Section {
+                ForEach(MediaKind.allCases) { tab in
+                    Toggle(isOn: selection(for: tab)) {
+                        SettingsLabel(tab.title, symbol: tab.icon, detail: tab.tabDetail)
                     }
-                    .settingsRows(theme)
                 }
+            } footer: {
+                Text("Choose which listening tabs appear in the tab bar.")
+                    .foregroundStyle(theme.secondary)
             }
-            .settingsForm(theme)
-            .overlay {
-                if tabs.isEmpty {
-                    ContentUnavailableView.search(text: search.text)
-                }
-            }
+            .settingsRows(theme)
         }
-        .background(theme.background)
+        .settingsForm(theme)
         .settingsPage("Tabs")
     }
 

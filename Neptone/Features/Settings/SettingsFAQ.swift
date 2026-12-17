@@ -103,35 +103,32 @@ struct SettingsFAQScreen: View {
         let search = SettingsSearch(query)
         let entries = search.isEmpty ? FAQTopic.entries : FAQTopic.matches(search)
 
-        VStack(spacing: 0) {
-            SettingsPageSearchBar(prompt: "Search FAQ", query: $query)
-
-            ScrollViewReader { reader in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 24) {
-                        if entries.isEmpty {
-                            ContentUnavailableView.search(text: search.text)
-                        } else {
-                            ForEach(FAQTopic.allCases) { topic in
-                                let questions = entries.filter { $0.topic == topic }
-                                if !questions.isEmpty {
-                                    topicSection(topic, questions: questions, theme: theme)
-                                }
+        ScrollViewReader { reader in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    if entries.isEmpty {
+                        ContentUnavailableView.search(text: search.text)
+                    } else {
+                        ForEach(FAQTopic.allCases) { topic in
+                            let questions = entries.filter { $0.topic == topic }
+                            if !questions.isEmpty {
+                                topicSection(topic, questions: questions, theme: theme)
                             }
                         }
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
                 }
-                .scrollDismissesKeyboard(.interactively)
-                .task {
-                    if let opening {
-                        reader.scrollTo(opening.id, anchor: .top)
-                    }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .task {
+                if let opening {
+                    reader.scrollTo(opening.id, anchor: .top)
                 }
             }
         }
         .background(theme.background)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search FAQ")
         .settingsPage("FAQ")
         .onChange(of: query) { _, _ in
             expanded = nil

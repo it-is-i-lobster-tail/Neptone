@@ -151,7 +151,7 @@ struct DownloadSettingsScreen: View {
                         Text(ByteCount.capTitle(cap)).tag(cap)
                     }
                 } label: {
-                    SettingsLabel("Storage Limit", symbol: "internaldrive")
+                    SettingsLabel("Storage Limit", symbol: "internaldrive", detail: "The most space downloads can take on this iPhone.")
                 }
             } footer: {
                 Text("Using \(ByteCount.format(model.usedBytes)). Downloads are encrypted on this iPhone and stay playable, however long you are offline.")
@@ -164,7 +164,7 @@ struct DownloadSettingsScreen: View {
             Section {
                 kindRows(.podcasts)
                 Toggle(isOn: Binding(get: { model.settings.autoDownloadNewEpisodes }, set: { value in model.update { $0.autoDownloadNewEpisodes = value } })) {
-                    SettingsLabel("Auto-Download New Episodes", symbol: "arrow.down.circle.dotted")
+                    SettingsLabel("Auto-Download New Episodes", symbol: "arrow.down.circle.dotted", detail: "New episodes of the shows you follow download when they appear.")
                 }
                 .accessibilityIdentifier("downloads.autoDownload")
                 if model.settings.autoDownloadNewEpisodes {
@@ -181,7 +181,7 @@ struct DownloadSettingsScreen: View {
             } header: {
                 Text(MediaKind.podcasts.title)
             } footer: {
-                Text("\(cellularFooter(.podcasts)) New episodes of the shows you follow download when they appear\(model.settings.downloadsOverCellular(.podcasts) ? "" : ", on Wi-Fi").")
+                Text(cellularFooter(.podcasts))
                     .foregroundStyle(theme.secondary)
             }
             .settingsRows(theme)
@@ -202,7 +202,7 @@ struct DownloadSettingsScreen: View {
                 Button(role: .destructive) {
                     confirmsRemoveAll = true
                 } label: {
-                    SettingsLabel("Remove All Downloads", symbol: "trash")
+                    SettingsLabel("Remove All Downloads", symbol: "trash", detail: "Erases every download from this iPhone. You can download them again.")
                 }
                 .disabled(model.downloads.isEmpty)
                 .accessibilityIdentifier("storage.removeAll")
@@ -256,14 +256,14 @@ struct DownloadSettingsScreen: View {
     /// its cellular quality.
     @ViewBuilder
     private func kindRows(_ kind: MediaKind) -> some View {
-        profilePicker("Download Quality", symbol: "dial.medium", kind: kind, onCellular: false)
+        profilePicker("Download Quality", symbol: "dial.medium", detail: "How downloads sound when they are made on Wi-Fi.", kind: kind, onCellular: false)
         let overCellular = DownloadSettings.overCellularKeyPath(for: kind)
         Toggle(isOn: Binding(get: { model.settings[keyPath: overCellular] }, set: { value in model.update { $0[keyPath: overCellular] = value } })) {
-            SettingsLabel("Download over Cellular", symbol: "antenna.radiowaves.left.and.right")
+            SettingsLabel("Download over Cellular", symbol: "antenna.radiowaves.left.and.right", detail: "Lets \(kind.title.lowercased()) download on mobile data, not only on Wi-Fi.")
         }
         .accessibilityIdentifier("downloads.cellular.\(kind.rawValue)")
         if model.settings[keyPath: overCellular] {
-            profilePicker("Cellular Quality", symbol: "cellularbars", kind: kind, onCellular: true)
+            profilePicker("Cellular Quality", symbol: "cellularbars", detail: "How downloads sound when they are made on mobile data.", kind: kind, onCellular: true)
         }
     }
 
@@ -273,11 +273,11 @@ struct DownloadSettingsScreen: View {
             : "Downloads wait for Wi-Fi while you are on cellular."
     }
 
-    private func profilePicker(_ title: String, symbol: String, kind: MediaKind, onCellular: Bool) -> some View {
+    private func profilePicker(_ title: String, symbol: String, detail: String, kind: MediaKind, onCellular: Bool) -> some View {
         let keyPath = DownloadSettings.qualityKeyPath(for: kind, onCellular: onCellular)
         let key = DownloadSettings.profileKey(for: kind, onCellular: onCellular)
         return QualityPicker(
-            title: title, symbol: symbol, kind: kind, ladders: ladders,
+            title: title, symbol: symbol, detail: detail, kind: kind, ladders: ladders,
             quality: Binding(get: { model.settings[keyPath: keyPath] }, set: { value in model.update { $0[keyPath: keyPath] = value } }),
             profile: Binding(get: { model.settings.profileChoices[key] }, set: { value in model.update { $0.profileChoices[key] = value } }),
             identifier: "downloads.quality.\(key)"

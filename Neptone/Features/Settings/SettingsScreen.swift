@@ -13,7 +13,6 @@ enum SettingsPage: Hashable {
 struct SettingsScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dependencies) private var dependencies
-    @AppStorage("appearance") private var appearance: AppAppearance = .system
     @State private var query = ""
     @State private var sync = SyncModel()
 
@@ -24,27 +23,22 @@ struct SettingsScreen: View {
         let settings = search.isEmpty ? [] : settingMatches(for: search)
         let questions = search.isEmpty ? [] : FAQTopic.matches(search)
 
-        VStack(spacing: 0) {
-            TabHeader(title: "Settings", query: $query, showsNeptune: false)
-
-            Form {
-                if search.isEmpty {
-                    sections
-                } else {
-                    searchResults(settings: settings, questions: questions)
-                }
-            }
-            .settingsForm(theme)
-            .overlay {
-                if !search.isEmpty && settings.isEmpty && questions.isEmpty {
-                    ContentUnavailableView.search(text: search.text)
-                }
+        Form {
+            if search.isEmpty {
+                sections
+            } else {
+                searchResults(settings: settings, questions: questions)
             }
         }
-        .background(theme.background)
+        .settingsForm(theme)
+        .overlay {
+            if !search.isEmpty && settings.isEmpty && questions.isEmpty {
+                ContentUnavailableView.search(text: search.text)
+            }
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search Settings and FAQ")
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .navigationBar)
         .task { await sync.bind(dependencies) }
         .navigationDestination(for: SettingsPage.self) { page in
             switch page {
@@ -66,20 +60,20 @@ struct SettingsScreen: View {
         }
     }
 
+    /// One row per group, each opening its own page, so the list reads at a glance.
     @ViewBuilder
     private var sections: some View {
         Section {
             NavigationLink(value: SettingsPage.appearance) {
-                LabeledContent {
-                    Text(appearance.title)
-                        .foregroundStyle(theme.secondary)
-                } label: {
-                    SettingsLabel("Appearance", symbol: "circle.lefthalf.filled")
-                }
+                SettingsLabel("Appearance", symbol: "circle.lefthalf.filled")
             }
             NavigationLink(value: SettingsPage.tabs) {
                 SettingsLabel("Tabs", symbol: "rectangle.bottomthird.inset.filled")
             }
+        }
+        .settingsRows(theme)
+
+        Section {
             NavigationLink(value: SettingsPage.streaming) {
                 SettingsLabel("Streaming", symbol: "dot.radiowaves.left.and.right")
             }
@@ -88,6 +82,13 @@ struct SettingsScreen: View {
                 SettingsLabel("Downloads", symbol: "arrow.down.circle")
             }
             .accessibilityIdentifier("settings.downloads")
+        }
+        .settingsRows(theme)
+
+        Section {
+            NavigationLink(value: SettingsPage.account(opensSignIn: false)) {
+                SettingsLabel("NeptoneD", symbol: "server.rack")
+            }
             NavigationLink(value: SettingsPage.sync) {
                 LabeledContent {
                     if sync.attentionCount > 0 {
@@ -99,9 +100,6 @@ struct SettingsScreen: View {
                 }
             }
             .accessibilityIdentifier("settings.sync")
-            NavigationLink(value: SettingsPage.account(opensSignIn: false)) {
-                SettingsLabel("NeptoneD", symbol: "server.rack")
-            }
         }
         .settingsRows(theme)
 
@@ -209,6 +207,8 @@ struct SettingsSearch {
     }
 }
 
+/// A settings row: its name and, on the pages inside Settings, a short line underneath saying
+/// what it does, so the page explains itself without reading the footers.
 struct SettingsLabel: View {
     @Environment(\.colorScheme) private var colorScheme
     let title: String
@@ -225,12 +225,12 @@ struct SettingsLabel: View {
         let theme = NeptoneTheme(colorScheme)
 
         Label {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .foregroundStyle(theme.foreground)
                 if let detail {
                     Text(detail)
-                        .font(.footnote)
+                        .font(.caption)
                         .foregroundStyle(theme.secondary)
                 }
             }
@@ -238,18 +238,6 @@ struct SettingsLabel: View {
             Image(systemName: symbol)
                 .foregroundStyle(theme.accent)
         }
-    }
-}
-
-struct SettingsPageSearchBar: View {
-    let prompt: String
-    @Binding var query: String
-
-    var body: some View {
-        PinnedSearchBar(prompt: prompt, query: $query)
-            .padding(.horizontal, 18)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
     }
 }
 

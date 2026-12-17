@@ -123,7 +123,7 @@ final class SettingsUITests: NeptoneUITestCase {
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Local Files'")).firstMatch.exists)
         app.navigationBars.buttons.firstMatch.tap()
 
-        waitFor(button("Appearance, Lamplight")).tap()
+        waitFor(button("Appearance")).tap()
         waitFor(button("Observatory, Dark"))
     }
 
