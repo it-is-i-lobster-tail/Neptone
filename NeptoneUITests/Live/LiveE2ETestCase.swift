@@ -116,7 +116,7 @@ class LiveE2ETestCase: XCTestCase {
             app.buttons["Sign Out"].tap()
             try waitFor(app.sheets.buttons["Sign Out"].firstMatch).tap()
         }
-        try waitFor(app.buttons["signInToNeptoneD"], timeout: 15)
+        try waitFor(app.buttons["signInToMediaVault"], timeout: 15)
         app.navigationBars.buttons.firstMatch.tap()
     }
 
@@ -127,7 +127,7 @@ class LiveE2ETestCase: XCTestCase {
         launch(enrollment: text)
         try signOutIfNeeded()
         try scrollTo(app.buttons["MediaVault"].firstMatch).tap()
-        try waitFor(app.buttons["signInToNeptoneD"]).tap()
+        try waitFor(app.buttons["signInToMediaVault"]).tap()
         try waitFor(app.buttons["signInContinue"]).tap()
         let confirm = try waitFor(app.buttons["signInConfirm"], timeout: 15)
         attachScreenshot("confirm server")

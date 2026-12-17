@@ -151,7 +151,7 @@ final class SignInUITests: NeptoneUITestCase {
     func openSignIn() {
         tab("Settings")
         waitFor(button("MediaVault")).tap()
-        waitFor(app.buttons["signInToNeptoneD"]).tap()
+        waitFor(app.buttons["signInToMediaVault"]).tap()
         waitFor(app.navigationBars["Sign into MediaVault"])
         XCTAssertTrue(button("Scan QR Code").exists)
     }
@@ -184,7 +184,7 @@ final class SignInUITests: NeptoneUITestCase {
 
         button("Sign Out").tap()
         waitFor(app.sheets.buttons["Sign Out"]).tap()
-        waitFor(app.buttons["signInToNeptoneD"])
+        waitFor(app.buttons["signInToMediaVault"])
     }
 
     func testRejectsInvalidCode() {
@@ -214,7 +214,7 @@ final class SignInUITests: NeptoneUITestCase {
 final class LiveSignInUITests: XCTestCase {
     func testSignInToRealServerWithLaunchArgument() async throws {
         guard let control = ProcessInfo.processInfo.environment["NEPTONE_TESTBED"].flatMap(URL.init(string:)) else {
-            throw XCTSkip("no NeptoneD testbed")
+            throw XCTSkip("no MediaVault testbed")
         }
         var request = URLRequest(url: control.appending(path: "enrollments"))
         request.httpMethod = "POST"
@@ -234,7 +234,7 @@ final class LiveSignInUITests: XCTestCase {
             app.buttons["Sign Out"].tap()
             app.sheets.buttons["Sign Out"].tap()
         }
-        let signIn = app.buttons["signInToNeptoneD"]
+        let signIn = app.buttons["signInToMediaVault"]
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         signIn.tap()
         let continueButton = app.buttons["signInContinue"]
@@ -334,7 +334,7 @@ final class FreshInstallUITests: XCTestCase {
         app.buttons["library.signIn"].tap()
         XCTAssertTrue(app.navigationBars["Sign into MediaVault"].waitForExistence(timeout: 10))
         app.buttons["Cancel"].firstMatch.tap()
-        XCTAssertTrue(app.buttons["signInToNeptoneD"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["signInToMediaVault"].waitForExistence(timeout: 10))
     }
 }
 

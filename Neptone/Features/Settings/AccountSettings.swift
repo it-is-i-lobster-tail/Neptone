@@ -245,7 +245,7 @@ struct AccountSettingsScreen: View {
             } label: {
                 SettingsLabel(SettingsCopy.signIn, symbol: "qrcode.viewfinder")
             }
-            .accessibilityIdentifier("signInToNeptoneD")
+            .accessibilityIdentifier("signInToMediaVault")
         } footer: {
             Text(message)
                 .foregroundStyle(theme.secondary)
