@@ -15,7 +15,7 @@ struct StreamingSettingsScreen: View {
         Form {
             Section {
                 Toggle(isOn: binding(\.streamOnCellular)) {
-                    SettingsLabel("Stream on Cellular", symbol: "antenna.radiowaves.left.and.right")
+                    SettingsLabel("Stream on Cellular", symbol: "antenna.radiowaves.left.and.right", detail: "Plays from your server on mobile data, not only on Wi-Fi.")
                 }
                 .accessibilityIdentifier("streaming.cellular")
             } footer: {
@@ -69,9 +69,12 @@ struct StreamingSettingsScreen: View {
     }
 
     private func picker(_ title: String, symbol: String, kind: MediaKind, keyPath: WritableKeyPath<PlaybackQuality.Choice, AudioQuality>) -> some View {
-        let profileKey: WritableKeyPath<PlaybackQuality.Choice, AudioProfile?> = keyPath == \.wifi ? \.wifiProfile : \.cellularProfile
+        let onWiFi = keyPath == \.wifi
+        let profileKey: WritableKeyPath<PlaybackQuality.Choice, AudioProfile?> = onWiFi ? \.wifiProfile : \.cellularProfile
         return QualityPicker(
-            title: title, symbol: symbol, kind: kind, ladders: ladders,
+            title: title, symbol: symbol,
+            detail: onWiFi ? "How it sounds when streaming on Wi-Fi." : "How it sounds when streaming on mobile data.",
+            kind: kind, ladders: ladders,
             quality: Binding(get: { quality[kind][keyPath: keyPath] }, set: { value in
                 quality[kind][keyPath: keyPath] = value
                 dependencies.streamingQuality.setQuality(quality)

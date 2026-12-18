@@ -46,10 +46,10 @@ enum SyncHealth: Equatable {
 
     var title: String {
         switch self {
-        case .signedOut: "Not signed in"
+        case .signedOut: "Not signed into MediaVault"
         case .revoked: "This iPhone was removed"
         case .disabled: "Account turned off"
-        case .needsReenrollment: "Sign in again"
+        case .needsReenrollment: "Sign into MediaVault again"
         case .unreachable: "Can’t reach your server"
         case .needsChoice(let count): count == 1 ? "A change needs your choice" : "\(count) changes need your choice"
         case .failedChanges(let count): count == 1 ? "A change wasn’t saved" : "\(count) changes weren’t saved"
@@ -61,10 +61,10 @@ enum SyncHealth: Equatable {
 
     var message: String {
         switch self {
-        case .signedOut: "Sign into your MediaVault server to sync your library."
-        case .revoked(let server): "\(server) removed this iPhone, and its downloads were erased. Sign in again with a new code from the server."
+        case .signedOut: "Sign into MediaVault to sync your library."
+        case .revoked(let server): "\(LegacyBranding.revokedServerName(server)) removed this iPhone, and its downloads were erased. Sign into MediaVault again with a new code from the server."
         case .disabled(let server): "Your account on \(server) is turned off. Ask the person who runs the server to turn it back on. Your library and downloads stay on this iPhone."
-        case .needsReenrollment(let server): "This iPhone’s sign-in to \(server) has expired. Sign in again with a new code from the server. Your downloads stay on this iPhone."
+        case .needsReenrollment(let server): "This iPhone’s sign-in to \(server) has expired. Sign into MediaVault again with a new code from the server. Your downloads stay on this iPhone."
         case .unreachable(let lastSuccess):
             if let lastSuccess {
                 "Last synced \(lastSuccess.formatted(.relative(presentation: .named))). Downloads keep playing. Changes are saved on this iPhone and sent when the server is back."
@@ -211,7 +211,7 @@ struct SyncSettingsScreen: View {
                     Button {
                         router.openSignIn()
                     } label: {
-                        SettingsLabel("Sign into MediaVault", symbol: "qrcode.viewfinder")
+                        SettingsLabel(SettingsCopy.signIn, symbol: "qrcode.viewfinder")
                     }
                     .accessibilityIdentifier("sync.signIn")
                 }

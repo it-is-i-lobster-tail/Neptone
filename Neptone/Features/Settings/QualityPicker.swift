@@ -34,6 +34,7 @@ struct QualityPicker: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let title: String
     let symbol: String
+    var detail: String? = nil
     let kind: MediaKind
     let ladders: ServerQualityLadders
     @Binding var quality: AudioQuality
@@ -48,7 +49,7 @@ struct QualityPicker: View {
                     Picker(title, selection: selection) { options }
                 } label: {
                     VStack(alignment: .leading, spacing: 4) {
-                        SettingsLabel(title, symbol: symbol)
+                        SettingsLabel(title, symbol: symbol, detail: detail)
                         HStack(alignment: .firstTextBaseline, spacing: 4) {
                             Text(currentLabel)
                             Image(systemName: "chevron.up.chevron.down")
@@ -65,7 +66,7 @@ struct QualityPicker: View {
                 .accessibilityValue(currentLabel)
             } else {
                 Picker(selection: selection) { options } label: {
-                    SettingsLabel(title, symbol: symbol)
+                    SettingsLabel(title, symbol: symbol, detail: detail)
                 }
             }
         }

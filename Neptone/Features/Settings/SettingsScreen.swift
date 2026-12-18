@@ -1,5 +1,15 @@
 import SwiftUI
 
+/// The server's name and the sign-in prompt, written once so every page says them the same way.
+enum SettingsCopy {
+    static let server = "MediaVault"
+    static let signIn = "Sign into MediaVault"
+    static let signingIn = "Signing into MediaVault…"
+
+    /// `server` is the real server name from the account, shown as received.
+    static func signedInto(_ server: String) -> String { "Signed into \(server)" }
+}
+
 enum SettingsPage: Hashable {
     case appearance
     case tabs
@@ -13,7 +23,6 @@ enum SettingsPage: Hashable {
 struct SettingsScreen: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dependencies) private var dependencies
-    @AppStorage("appearance") private var appearance: AppAppearance = .system
     @State private var query = ""
     @State private var sync = SyncModel()
 
@@ -24,27 +33,22 @@ struct SettingsScreen: View {
         let settings = search.isEmpty ? [] : settingMatches(for: search)
         let questions = search.isEmpty ? [] : FAQTopic.matches(search)
 
-        VStack(spacing: 0) {
-            TabHeader(title: "Settings", query: $query, showsNeptune: false)
-
-            Form {
-                if search.isEmpty {
-                    sections
-                } else {
-                    searchResults(settings: settings, questions: questions)
-                }
-            }
-            .settingsForm(theme)
-            .overlay {
-                if !search.isEmpty && settings.isEmpty && questions.isEmpty {
-                    ContentUnavailableView.search(text: search.text)
-                }
+        Form {
+            if search.isEmpty {
+                sections
+            } else {
+                searchResults(settings: settings, questions: questions)
             }
         }
-        .background(theme.background)
+        .settingsForm(theme)
+        .overlay {
+            if !search.isEmpty && settings.isEmpty && questions.isEmpty {
+                ContentUnavailableView.search(text: search.text)
+            }
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search Settings and FAQ")
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .navigationBar)
         .task { await sync.bind(dependencies) }
         .navigationDestination(for: SettingsPage.self) { page in
             switch page {
@@ -66,20 +70,12 @@ struct SettingsScreen: View {
         }
     }
 
+    /// One row per group, each opening its own page, so the list reads at a glance.
+    /// Grouped by purpose as in PowerJack: how the app plays and looks, then your server
+    /// and data, then help.
     @ViewBuilder
     private var sections: some View {
         Section {
-            NavigationLink(value: SettingsPage.appearance) {
-                LabeledContent {
-                    Text(appearance.title)
-                        .foregroundStyle(theme.secondary)
-                } label: {
-                    SettingsLabel("Appearance", symbol: "circle.lefthalf.filled")
-                }
-            }
-            NavigationLink(value: SettingsPage.tabs) {
-                SettingsLabel("Tabs", symbol: "rectangle.bottomthird.inset.filled")
-            }
             NavigationLink(value: SettingsPage.streaming) {
                 SettingsLabel("Streaming", symbol: "dot.radiowaves.left.and.right")
             }
@@ -88,6 +84,19 @@ struct SettingsScreen: View {
                 SettingsLabel("Downloads", symbol: "arrow.down.circle")
             }
             .accessibilityIdentifier("settings.downloads")
+            NavigationLink(value: SettingsPage.appearance) {
+                SettingsLabel("Appearance", symbol: "circle.lefthalf.filled")
+            }
+            NavigationLink(value: SettingsPage.tabs) {
+                SettingsLabel("Tabs", symbol: "rectangle.bottomthird.inset.filled")
+            }
+        }
+        .settingsRows(theme)
+
+        Section {
+            NavigationLink(value: SettingsPage.account(opensSignIn: false)) {
+                SettingsLabel(SettingsCopy.server, symbol: "server.rack")
+            }
             NavigationLink(value: SettingsPage.sync) {
                 LabeledContent {
                     if sync.attentionCount > 0 {
@@ -99,9 +108,6 @@ struct SettingsScreen: View {
                 }
             }
             .accessibilityIdentifier("settings.sync")
-            NavigationLink(value: SettingsPage.account(opensSignIn: false)) {
-                SettingsLabel("MediaVault", symbol: "server.rack")
-            }
         }
         .settingsRows(theme)
 
@@ -147,7 +153,7 @@ struct SettingsScreen: View {
     }
 }
 
-private struct SettingMatch: Identifiable {
+struct SettingMatch: Identifiable {
     let title: String
     let symbol: String
     let path: String
@@ -168,27 +174,39 @@ private struct SettingMatch: Identifiable {
         self.page = page
     }
 
-    static let catalog = [
-        SettingMatch("Appearance", symbol: "circle.lefthalf.filled", path: "Settings", keywords: "theme color mode display", page: .appearance),
-        SettingMatch("Tabs", symbol: "rectangle.bottomthird.inset.filled", path: "Settings", keywords: "navigation tab bar hide show customize", page: .tabs),
-        SettingMatch("Downloads", symbol: "arrow.down.circle", path: "Settings", keywords: "offline download storage space limit encrypted", page: .downloads),
-        SettingMatch("Download over Cellular", symbol: "antenna.radiowaves.left.and.right", path: "Settings › Downloads", keywords: "wi-fi only wifi mobile data network music podcasts audiobooks", page: .downloads),
-        SettingMatch("Storage Limit", symbol: "internaldrive", path: "Settings › Downloads", keywords: "space cap gigabytes disk", page: .downloads),
-        SettingMatch("Download Quality", symbol: "dial.medium", path: "Settings › Downloads", keywords: "bitrate profile original high standard data saver cellular music podcasts audiobooks", page: .downloads),
+    /// In the order the rows appear on the Settings pages, so results read in page order.
+    static let catalog: [SettingMatch] = playbackRows + appearanceRows + tabRows + serverRows
+
+    private static let playbackRows: [SettingMatch] = [
         SettingMatch("Streaming", symbol: "dot.radiowaves.left.and.right", path: "Settings", keywords: "quality bitrate cellular mobile data wifi stream original", page: .streaming),
         SettingMatch("Stream on Cellular", symbol: "antenna.radiowaves.left.and.right", path: "Settings › Streaming", keywords: "mobile data network", page: .streaming),
-        SettingMatch("Remove All Downloads", symbol: "trash", path: "Settings › Downloads", keywords: "storage space delete erase clear", page: .downloads),
+        SettingMatch("Downloads", symbol: "arrow.down.circle", path: "Settings", keywords: "offline download storage space limit encrypted", page: .downloads),
+        SettingMatch("Storage Limit", symbol: "internaldrive", path: "Settings › Downloads", keywords: "space cap gigabytes disk", page: .downloads),
+        SettingMatch("Download Quality", symbol: "dial.medium", path: "Settings › Downloads", keywords: "bitrate profile original high standard data saver cellular music podcasts audiobooks", page: .downloads),
+        SettingMatch("Download over Cellular", symbol: "antenna.radiowaves.left.and.right", path: "Settings › Downloads", keywords: "wi-fi only wifi mobile data network music podcasts audiobooks", page: .downloads),
         SettingMatch("Auto-Download New Episodes", symbol: "arrow.down.circle.dotted", path: "Settings › Downloads", keywords: "podcast show automatic follow", page: .downloads),
-        SettingMatch("Device and Certificate", symbol: "iphone", path: "Settings › MediaVault", keywords: "device name certificate expiry renew", page: .account(opensSignIn: false)),
-        SettingMatch("Sync", symbol: "arrow.triangle.2.circlepath", path: "Settings", keywords: "conflict outbox retry discard offline server unreachable status", page: .sync),
-        SettingMatch("MediaVault", symbol: "server.rack", path: "Settings", keywords: "server account library libraries sign out device", page: .account(opensSignIn: false)),
-        SettingMatch("Sign into MediaVault", symbol: "qrcode.viewfinder", path: "Settings › MediaVault", keywords: "connect server login enroll qr code scan paste add source", page: .account(opensSignIn: true)),
-        SettingMatch("FAQ", symbol: "questionmark.circle", path: "Settings", keywords: "frequently asked questions help support", page: .faq(nil))
+        SettingMatch("Remove All Downloads", symbol: "trash", path: "Settings › Downloads", keywords: "storage space delete erase clear", page: .downloads),
+    ]
+
+    private static let appearanceRows: [SettingMatch] = [
+        SettingMatch("Appearance", symbol: "circle.lefthalf.filled", path: "Settings", keywords: "theme color mode display", page: .appearance),
     ] + AppAppearance.allCases.map { appearance in
         SettingMatch(appearance.title, symbol: appearance.symbol, path: "Settings › Appearance", keywords: appearance.keywords, page: .appearance)
-    } + MediaKind.allCases.map { tab in
+    }
+
+    private static let tabRows: [SettingMatch] = [
+        SettingMatch("Tabs", symbol: "rectangle.bottomthird.inset.filled", path: "Settings", keywords: "navigation tab bar hide show customize", page: .tabs),
+    ] + MediaKind.allCases.map { tab in
         SettingMatch(tab.title, symbol: tab.icon, path: "Settings › Tabs", keywords: tab.tabSearchKeywords, page: .tabs)
     }
+
+    private static let serverRows: [SettingMatch] = [
+        SettingMatch(SettingsCopy.server, symbol: "server.rack", path: "Settings", keywords: "mediavault neptoned server account library libraries sign out device", page: .account(opensSignIn: false)),
+        SettingMatch(SettingsCopy.signIn, symbol: "qrcode.viewfinder", path: "Settings › \(SettingsCopy.server)", keywords: "mediavault neptoned connect server login enroll qr code scan paste add source", page: .account(opensSignIn: true)),
+        SettingMatch("Device and Certificate", symbol: "iphone", path: "Settings › \(SettingsCopy.server)", keywords: "mediavault neptoned device name certificate expiry renew", page: .account(opensSignIn: false)),
+        SettingMatch("Sync", symbol: "arrow.triangle.2.circlepath", path: "Settings", keywords: "conflict outbox retry discard offline server unreachable status", page: .sync),
+        SettingMatch("FAQ", symbol: "questionmark.circle", path: "Settings", keywords: "frequently asked questions help support", page: .faq(nil)),
+    ]
 }
 
 struct SettingsSearch {
@@ -209,54 +227,48 @@ struct SettingsSearch {
     }
 }
 
+/// A settings row: its name and, on the pages inside Settings, a short line underneath saying
+/// what it does, so the page explains itself without reading the footers.
 struct SettingsLabel: View {
     @Environment(\.colorScheme) private var colorScheme
     let title: String
     let symbol: String
     let detail: String?
+    /// `.destructive` shows the title and icon in red, as a destructive button would.
+    let role: ButtonRole?
 
-    init(_ title: String, symbol: String, detail: String? = nil) {
+    init(_ title: String, symbol: String, detail: String? = nil, role: ButtonRole? = nil) {
         self.title = title
         self.symbol = symbol
         self.detail = detail
+        self.role = role
     }
 
     var body: some View {
         let theme = NeptoneTheme(colorScheme)
+        let destructive = role == .destructive
 
         Label {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .foregroundStyle(theme.foreground)
+                    .foregroundStyle(destructive ? Color.red : theme.foreground)
                 if let detail {
                     Text(detail)
-                        .font(.footnote)
+                        .font(.caption)
                         .foregroundStyle(theme.secondary)
                 }
             }
         } icon: {
             Image(systemName: symbol)
-                .foregroundStyle(theme.accent)
+                .foregroundStyle(destructive ? Color.red : theme.accent)
         }
     }
 }
 
-struct SettingsPageSearchBar: View {
-    let prompt: String
-    @Binding var query: String
-
-    var body: some View {
-        PinnedSearchBar(prompt: prompt, query: $query)
-            .padding(.horizontal, 18)
-            .padding(.top, 4)
-            .padding(.bottom, 8)
-    }
-}
-
 extension View {
+    /// Default grouped form spacing, as in PowerJack and Wind Run.
     func settingsForm(_ theme: NeptoneTheme) -> some View {
         formStyle(.grouped)
-            .listSectionSpacing(.compact)
             .scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .background(theme.background)

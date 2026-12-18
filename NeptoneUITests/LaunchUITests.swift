@@ -112,19 +112,20 @@ final class SettingsUITests: NeptoneUITestCase {
         waitFor(button("Downloads")).tap()
         waitFor(app.switches.firstMatch)
         // Below Quality, Podcasts and Storage.
-        for _ in 0..<4 where !app.staticTexts["Nothing downloaded yet."].isHittable { app.swipeUp() }
+        for _ in 0..<6 where !app.staticTexts["Nothing downloaded yet."].isHittable { app.swipeUp() }
         XCTAssertTrue(app.staticTexts["Nothing downloaded yet."].exists)
         XCTAssertFalse(app.buttons["storage.removeAll"].isEnabled, "nothing to remove")
         app.navigationBars.buttons.firstMatch.tap()
 
         waitFor(button("FAQ")).tap()
-        waitFor(button("How do I sign in?"))
+        waitFor(button("How do I sign into MediaVault?"))
         XCTAssertFalse(app.staticTexts["What is Podcast Index?"].exists)
         XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'Local Files'")).firstMatch.exists)
         app.navigationBars.buttons.firstMatch.tap()
 
-        waitFor(button("Appearance, Lamplight")).tap()
-        waitFor(button("Observatory, Dark"))
+        waitFor(button("Appearance")).tap()
+        // A native inline picker now: each option is a row whose label starts with its name.
+        waitFor(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Observatory'")).firstMatch)
     }
 
     func testSettingsSearchFindsDownloads() {
@@ -174,6 +175,7 @@ final class SignInUITests: NeptoneUITestCase {
         }
         waitFor(element(containing: "home.example.net"))
         XCTAssertTrue(element(containing: "Dw8P Dw8P Dw8P Dw8P").exists, app.debugDescription)
+        XCTAssertEqual(app.buttons["signInConfirm"].label, "Sign into MediaVault")
         app.buttons["signInConfirm"].tap()
 
         // Back on the account page, signed in.
@@ -521,7 +523,8 @@ final class SettingsPlanUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Downloads"].waitForExistence(timeout: 10))
         let music = app.descendants(matching: .any)["storage.music"]
         let removeAll = app.buttons["storage.removeAll"]
-        if !removeAll.exists { app.swipeUp() }
+        // Default (not compact) section spacing puts Storage further down.
+        for _ in 0..<6 where !(removeAll.exists && removeAll.isHittable) { app.swipeUp() }
         XCTAssertTrue(music.waitForExistence(timeout: 10))
         expectation(for: NSPredicate(format: "label CONTAINS %@", "2 items"), evaluatedWith: music)
         expectation(for: NSPredicate(format: "label CONTAINS %@", "1 item"), evaluatedWith: app.descendants(matching: .any)["storage.audiobooks"])
@@ -545,8 +548,9 @@ final class SettingsPlanUITests: XCTestCase {
         XCTAssertTrue(name.waitForExistence(timeout: 10))
         XCTAssertTrue(app.descendants(matching: .any)["device.expires"].exists)
         XCTAssertTrue(app.descendants(matching: .any)["device.renewAfter"].exists)
-        app.swipeUp()
-        app.buttons["Sign Out"].firstMatch.tap()
+        let signOut = app.buttons["Sign Out"].firstMatch
+        for _ in 0..<4 where !(signOut.exists && signOut.isHittable) { app.swipeUp() }
+        signOut.tap()
         XCTAssertTrue(app.staticTexts["Sign out of this server?"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "downloads on it, will be erased")).firstMatch.exists)
     }

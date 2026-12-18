@@ -607,9 +607,9 @@ private struct LibraryEmptyState: View {
                 ListeningEmptyState(
                     "Not signed in",
                     systemImage: kind.icon,
-                    message: "Sign into your MediaVault server to see your \(kind.title.lowercased())."
+                    message: "Sign into MediaVault to see your \(kind.title.lowercased())."
                 )
-                ListeningActionButton("Sign into MediaVault", icon: "qrcode.viewfinder") {
+                ListeningActionButton(SettingsCopy.signIn, icon: "qrcode.viewfinder") {
                     router.openSignIn()
                 }
                 .accessibilityIdentifier("library.signIn")
